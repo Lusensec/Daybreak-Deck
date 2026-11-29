@@ -1416,6 +1416,7 @@ def _install_closing_hook() -> None:
         h = wintypes.HWND(_handle_int(w))
         WM_CLOSE, WM_SYSCOMMAND, SC_CLOSE = 0x0010, 0x0112, 0xF050
         WMU_BG, WMU_MINSIZE = 0x0400 + 100, 0x0400 + 101
+        WMU_KICK_WEBVIEW = 0x0400 + 103  # 唤回后恢复 WebView2 控制器可见性（UI 线程执行）
 
         hkey = _handle_int(w)
 
@@ -1491,6 +1492,11 @@ def _install_closing_hook() -> None:
                     return 0
                 elif msg == WMU_MINSIZE:
                     _apply_min_size()
+                    return 0
+                elif msg == WMU_KICK_WEBVIEW:
+                    # v2.3.11：最小化还原后 CoreWebView2Controller.IsVisible 可能停在 false
+                    # （页面脚本照常在跑，但浏览器不向窗口合成任何像素 → 整窗空白）
+                    _kick_webview_surface()
                     return 0
                 elif msg == _HOTKEY_APPLY_MSG:
                     # v2.3.6：在 UI 线程注册全局热键（WM_HOTKEY 也会回到本窗口回调）。
@@ -1672,28 +1678,91 @@ def _repaint_window(h) -> None:
 
 #: 第二实例请求「唤回 + 重载界面」的自定义窗口消息（WM_APP + 0x51）
 _WM_WAKE_RELOAD = 0x8000 + 0x51
+_WAKE_FIX_LOCK = threading.Lock()
+_LAST_WAKE_FIX = 0.0
 
 
-def _reload_ui_soon(delay: float = 0.12) -> None:
-    """最小化/隐藏 → 重新显示后强制前端重载，彻底消除 WebView2 白屏。
+def _kick_webview_surface() -> None:
+    """（必须在 UI 线程调用）恢复 WebView2 的渲染表面。
 
-    RedrawWindow 只能触发原生重绘；若 WebView2 合成器在隐藏期间挂起，需重载页面才能恢复首帧。
-    延迟执行让全局热键的 shortcut.trigger（如「回到面板」→ 跳首页）先完成，再按最新路由重载。"""
+    最小化还原后 CoreWebView2Controller.IsVisible 会停在 false：页面脚本、DOM、
+    requestAnimationFrame 全部照常工作，但浏览器不向窗口合成任何像素，用户看到的是
+    窗体底色或纯白。纯重绘 / 伪造 WM_SIZE / JS reload 都改不了这个状态；让 WebView2
+    控件重新走一次 Visible=false→true，控件内部会把控制器 IsVisible 置回 true。"""
+    if sys.platform != "win32":
+        return
+    try:
+        w = _active_window()
+        form = getattr(w, "native", None) if w is not None else None
+        web = getattr(form, "webview", None) if form is not None else None
+        if web is None:
+            return
+        web.Visible = False
+        web.Visible = True
+        try:
+            web.Invalidate()
+        except Exception:
+            pass
+        print("[bridge] WebView2 渲染表面已重启（控件 Visible=false→true）")
+    except Exception as ex:
+        print(f"[bridge] WebView2 渲染表面重启失败（忽略）：{ex}")
+
+
+def _post_webview_kick(h) -> None:
+    """把「恢复 WebView2 渲染表面」投递到 UI 线程（WinForms 属性不能跨线程写）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes as _wt
+        ctypes.windll.user32.PostMessageW(_wt.HWND(h), 0x0400 + 103, 0, 0)
+    except Exception:
+        pass
+
+
+def _reload_ui_soon(delay: float = 0.15) -> None:
+    """最小化 / 隐藏 → 重新显示后修复 WebView2 空白。
+
+    根因（实测）：窗口最小化再还原后，CoreWebView2Controller.IsVisible 会停在 false。
+    此时 evaluate_js 正常、DOM 挂载正常、requestAnimationFrame 也照常回调，但窗口上
+    一个像素都不合成（只剩窗体底色 / 纯白）——所以「检查 DOM / JS reload」救不回来。
+
+    做法：把恢复任务 PostMessage 到 UI 线程，关闭再打开控制器 IsVisible 并重写 Bounds，
+    随后整窗重绘 + 伪造 WM_SIZE；稍后再补一次，覆盖首帧较慢的机器。
+    冷却 2s，避免热键连按反复触发。"""
+    global _LAST_WAKE_FIX
+    now = time.monotonic()
+    with _WAKE_FIX_LOCK:
+        if now - _LAST_WAKE_FIX < 2.0:
+            return
+        _LAST_WAKE_FIX = now
+
     def _do() -> None:
         time.sleep(delay)
         w = _active_window()
         if w is None:
             return
-        try:
-            _repaint_window(_handle_int(w))
-        except Exception:
-            pass
-        try:
-            w.evaluate_js("location.reload()")
-        except Exception as ex:
-            print(f"[bridge] 唤回后重载界面失败（忽略）：{ex}")
+        h = _handle_int(w)
+        _post_webview_kick(h)
+        _repaint_window(h)
+        _send_wm_size(h)
+        time.sleep(0.35)
+        _post_webview_kick(h)
+        _repaint_window(h)
 
     threading.Thread(target=_do, daemon=True).start()
+
+
+def _send_wm_size(h) -> None:
+    """伪造一次尺寸不变的 WM_SIZE：让 WinForms/WebView2 重新走一遍布局。"""
+    try:
+        import ctypes
+        from ctypes import wintypes as _wt
+        user32 = ctypes.windll.user32
+        rc = _wt.RECT()
+        user32.GetClientRect(_wt.HWND(h), ctypes.byref(rc))
+        cw, ch = rc.right - rc.left, rc.bottom - rc.top
+        user32.SendMessageW(_wt.HWND(h), 0x0005, 0, (ch << 16) | (cw & 0xFFFF))  # WM_SIZE
+    except Exception:
+        pass
 
 
 def _restore_window() -> bool:
@@ -1707,11 +1776,17 @@ def _restore_window() -> bool:
             import ctypes
             user32 = ctypes.windll.user32
             h = _handle_int(w)
+            was_iconic = bool(user32.IsIconic(h))
             user32.ShowWindow(h, 9)  # SW_RESTORE
             user32.SetForegroundWindow(h)
+            print(f"[bridge] 窗口唤回（iconic={was_iconic}）→ 重绘 + 白板自愈检查")
+            try:
+                w.show()  # 同步 WinForms 可见性，通知 WebView2 恢复渲染
+            except Exception:
+                pass
             _repaint_window(h)
             threading.Timer(0.08, lambda: _repaint_window(h)).start()
-            _reload_ui_soon()  # WebView2 隐藏后偶发白屏：重载页面恢复渲染
+            _reload_ui_soon()  # 白屏自愈：重启 WebView2 渲染表面 + 重绘 + WM_SIZE
         else:
             w.restore()
         return True

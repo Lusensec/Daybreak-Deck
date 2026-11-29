@@ -174,6 +174,8 @@ def _ensure_visible(main_mod) -> None:
             main_mod._restore_window()  # SW_RESTORE + SetForegroundWindow
         else:
             user32.SetForegroundWindow(h)  # 已显示：只前置，保持最大化状态
+            # 已显示但可能仍是白板（上次恢复失败的残留）→ 重启 WebView2 渲染表面
+            main_mod._reload_ui_soon()
         try:
             main_mod._repaint_window(h)  # 热键唤回后强制重绘，避免 WebView2 白屏
         except Exception:

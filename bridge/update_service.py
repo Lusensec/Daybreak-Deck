@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.10"
+APP_VERSION = "2.3.11"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -283,6 +283,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.11":
+"""
+快捷键唤回空白修复（定位到 WebView2 控制器可见性）：
+1、根因：窗口最小化后 CoreWebView2Controller.IsVisible 停在 false，页面脚本 / DOM 都正常，但浏览器不再向窗口合成像素
+2、唤回时让 WebView2 控件重新走一次 Visible=false→true，把控制器可见性恢复，再整窗重绘并伪造 WM_SIZE
+3、不再用 location.reload()（渲染进程正常时它救不了这种空白），也不再反复重载页面
+4、冷却 2 秒，避免热键连按反复触发
+""",
     "v2.3.10":
 """
 工具与导航优化：
