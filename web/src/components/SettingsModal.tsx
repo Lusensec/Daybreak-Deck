@@ -143,9 +143,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   async function pickPath() {
     const isFolder = tRun === "文件夹打开";
     try {
+      // 原生对话框由用户操作决定时长（可能停留数分钟）→ 传 10 分钟超时，避免选完文件才报 timeout
       const r = await sendCommand(isFolder ? "dialog.pick_folder" : "dialog.pick_file", {
         title: isFolder ? "选择工具文件夹" : "选择工具路径",
-      });
+      }, 600000);
       const path = String(r.path ?? "");
       if (path) {
         setTPath(path);

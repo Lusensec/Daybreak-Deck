@@ -253,3 +253,74 @@
 .side-nav__resizer:hover { background: var(--accent-lo); }
 /* 侧栏需要定位上下文供 resizer 绝对定位 */
 .side-nav { position: relative; }
+
+/* ---- 顶部搜索行：与右侧导航行（32px + 1px 边框）齐平，下方实线分隔 ---- */
+.side-nav__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 33px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  flex: 0 0 auto;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.side-nav__search-icon { color: var(--muted); flex: 0 0 auto; }
+.side-nav__search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 12px;
+  font-family: var(--font-ui);
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.side-nav__search-input::placeholder { color: var(--muted); }
+.side-nav__search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-lo);
+}
+.side-nav__search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.side-nav__search-clear:hover { color: var(--text); background: var(--heading-active); }
+
+/* 搜索结果（替换菜单树展示，避免下拉被侧栏 overflow 裁剪） */
+.side-nav__search-results { display: flex; flex-direction: column; gap: 2px; padding: 6px; }
+.side-nav__search-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.side-nav__search-item:hover { background: var(--accent-lo); color: var(--accent); }
+.side-nav__search-item__menu { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-nav__search-item__sep { color: var(--muted); }
+.side-nav__search-item__nav { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-nav__search-empty { padding: 12px 10px; color: var(--muted); font-size: 12px; }

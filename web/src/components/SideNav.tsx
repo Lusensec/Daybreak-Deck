@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { createPortal } from "react-dom";
 import {
   ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen,
-  PanelLeftClose, PanelLeftOpen, Pin, Plus, Wrench,
+  PanelLeftClose, PanelLeftOpen, Pin, Plus, Search, Wrench, X,
 } from "lucide-react";
 import { useMenuStore } from "../features/menu/store";
 import type { MenuInfo } from "../features/menu/store";
@@ -69,6 +69,22 @@ export function SideNav() {
   }
 
   const visible = menus;
+
+  // 顶部搜索：同时匹配「菜单栏名称」与「导航栏名称」，回车打开首条，Esc 清空
+  const [query, setQuery] = useState("");
+  const searching = !collapsed && query.trim().length > 0;
+  const searchResults = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [] as { menu: MenuInfo; nav?: string }[];
+    const out: { menu: MenuInfo; nav?: string }[] = [];
+    for (const m of visible) {
+      if (m.name.toLowerCase().includes(q)) out.push({ menu: m });
+      for (const n of m.navigation_bar_name) {
+        if (n.toLowerCase().includes(q)) out.push({ menu: m, nav: n });
+      }
+    }
+    return out.slice(0, 40);
+  }, [query, visible]);
 
   // 折叠态持久化
   useEffect(() => { save(COLLAPSE_KEY, collapsed ? "1" : "0"); }, [collapsed]);
@@ -181,8 +197,61 @@ export function SideNav() {
         </div>
       </div>
 
+      {/* 顶部搜索行：高度与右侧导航行（32px）齐平，下方实线分隔（折叠态隐藏） */}
+      {collapsed ? null : (
+        <div className="side-nav__search">
+          <Search size={13} className="side-nav__search-icon" aria-hidden />
+          <input
+            className="side-nav__search-input"
+            value={query}
+            placeholder="搜索菜单 / 导航"
+            spellCheck={false}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") { setQuery(""); e.currentTarget.blur(); return; }
+              if (e.key === "Enter" && searchResults.length > 0) {
+                const r = searchResults[0];
+                openMenu(r.menu, r.nav);
+                setQuery("");
+              }
+            }}
+          />
+          {query ? (
+            <button className="side-nav__search-clear" title="清空搜索" onClick={() => setQuery("")}>
+              <X size={12} />
+            </button>
+          ) : null}
+        </div>
+      )}
+
       <div className="side-nav__list">
-        {visible.length === 0 ? (
+        {searching ? (
+          <div className="side-nav__search-results">
+            {searchResults.length === 0 ? (
+              <div className="side-nav__search-empty">没有匹配的菜单或导航</div>
+            ) : (
+              searchResults.map((r, i) => (
+                <button
+                  key={`${r.menu.name}__${r.nav ?? ""}__${i}`}
+                  className="side-nav__search-item"
+                  title={r.nav ? `打开「${r.menu.name} / ${r.nav}」` : `打开菜单「${r.menu.name}」`}
+                  onClick={() => { openMenu(r.menu, r.nav); setQuery(""); }}
+                >
+                  <span className="side-nav__dot" style={{ background: r.menu.menu_color || "#2980b9" }} />
+                  {r.nav ? (
+                    <>
+                      <span className="side-nav__search-item__menu">{r.menu.name}</span>
+                      <span className="side-nav__search-item__sep">/</span>
+                      <span className="side-nav__search-item__nav">{r.nav}</span>
+                    </>
+                  ) : (
+                    <span className="side-nav__search-item__nav">{r.menu.name}</span>
+                  )}
+                </button>
+              ))
+            )}
+          </div>
+        ) : visible.length === 0 ? (
           collapsed ? null : (
             <div className="side-nav__empty">
               暂无菜单栏

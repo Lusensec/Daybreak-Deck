@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.9"
+APP_VERSION = "2.3.10"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -283,6 +283,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.10":
+"""
+工具与导航优化：
+1、修复添加工具时「选择工具文件 / 文件夹」偶发超时的问题（原生对话框等待时长放宽到 10 分钟）
+2、左侧菜单导航栏顶部新增搜索框：可搜索菜单栏与导航栏名称，回车打开首条结果，Esc 清空
+3、搜索行高度与右侧顶部导航行齐平，并用横向实线与下方菜单列表分隔
+4、折叠菜单栏时自动隐藏搜索框，保持图标条布局
+""",
     "v2.3.9":
 """
 白屏修复：
