@@ -1512,6 +1512,9 @@ def _install_closing_hook() -> None:
                     except Exception as ex:
                         print(f"[bridge] 全局热键派发失败（忽略）：{ex}")
                     return 0
+                elif msg == _WM_WAKE_RELOAD:  # 第二实例请求唤回：首个实例自己重载界面
+                    _reload_ui_soon()
+                    return 0
             except Exception as ex:
                 print(f"[bridge] closing hook 异常，放行：{ex}")
             # 未接管消息 → 按实际安装路径转发原生链（v2.0.19）
@@ -1667,6 +1670,32 @@ def _repaint_window(h) -> None:
         pass
 
 
+#: 第二实例请求「唤回 + 重载界面」的自定义窗口消息（WM_APP + 0x51）
+_WM_WAKE_RELOAD = 0x8000 + 0x51
+
+
+def _reload_ui_soon(delay: float = 0.12) -> None:
+    """最小化/隐藏 → 重新显示后强制前端重载，彻底消除 WebView2 白屏。
+
+    RedrawWindow 只能触发原生重绘；若 WebView2 合成器在隐藏期间挂起，需重载页面才能恢复首帧。
+    延迟执行让全局热键的 shortcut.trigger（如「回到面板」→ 跳首页）先完成，再按最新路由重载。"""
+    def _do() -> None:
+        time.sleep(delay)
+        w = _active_window()
+        if w is None:
+            return
+        try:
+            _repaint_window(_handle_int(w))
+        except Exception:
+            pass
+        try:
+            w.evaluate_js("location.reload()")
+        except Exception as ex:
+            print(f"[bridge] 唤回后重载界面失败（忽略）：{ex}")
+
+    threading.Thread(target=_do, daemon=True).start()
+
+
 def _restore_window() -> bool:
     """v2.0.15 托盘「打开…」菜单项：已有窗口 → 还原显示并前置（最小化驻留态唤回）；
     无窗口（服务形态）→ 返回 False，托盘退回 webbrowser 打开浏览器页（旧行为）。"""
@@ -1682,6 +1711,7 @@ def _restore_window() -> bool:
             user32.SetForegroundWindow(h)
             _repaint_window(h)
             threading.Timer(0.08, lambda: _repaint_window(h)).start()
+            _reload_ui_soon()  # WebView2 隐藏后偶发白屏：重载页面恢复渲染
         else:
             w.restore()
         return True
@@ -1772,8 +1802,13 @@ def _wake_existing_window() -> bool:
         hwnd = user32.FindWindowW(None, "破晓·工具箱")
         if not hwnd:
             return False
+        was_hidden = bool(user32.IsIconic(hwnd)) or not bool(user32.IsWindowVisible(hwnd))
         user32.ShowWindow(wintypes.HWND(hwnd), 9)  # SW_RESTORE
         user32.SetForegroundWindow(wintypes.HWND(hwnd))
+        if was_hidden:
+            _repaint_window(hwnd)
+            # 唤起首个实例自己重载界面（跨进程无法调用 pywebview / evaluate_js）
+            user32.PostMessageW(wintypes.HWND(hwnd), _WM_WAKE_RELOAD, 0, 0)
         return True
     except Exception as e:
         print(f"[bridge] 唤回已有窗口失败：{e}")

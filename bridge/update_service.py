@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.8"
+APP_VERSION = "2.3.9"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -283,6 +283,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.9":
+"""
+白屏修复：
+1、修复通过桌面/开始菜单快捷键再次启动时，唤回已运行窗口后主页仍为白板的问题（首个实例收到唤回消息后自动重载界面）
+2、从托盘 / 全局热键还原窗口时同样执行界面重载，彻底恢复 WebView2 渲染
+3、重载保留当前地址与路由，不丢失版本号与更新源配置
+""",
     "v2.3.8":
 """
 更新与稳定性优化：
