@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useMemo } from "react";
 import { createPortal } from "react-dom";
 import { CheckCircle2, XCircle, Info, X } from "lucide-react";
 import "./toast.css";
@@ -30,14 +31,20 @@ export const useToastStore = create<ToastStore>((set) => ({
   remove: (id) => set((s) => ({ items: s.items.filter((i) => i.id !== id) })),
 }));
 
-/** 便捷 hook：toast.ok("模型已添加") / toast.err(...) / toast.info(...) */
+/** 便捷 hook：toast.ok("模型已添加") / toast.err(...) / toast.info(...)
+ *  v2.3.5：返回值必须稳定（useMemo），否则把它放进 useEffect 依赖的组件
+ *  （如 BrowserPage 的 browser.attach 副作用）会在每次 render（包括地址栏每敲一个字）
+ *  重跑，导致原生 WebView2 反复抢焦点、键盘输入落进网页。 */
 export function useToast() {
   const push = useToastStore((s) => s.push);
-  return {
-    ok: (t: string) => push("ok", t),
-    err: (t: string) => push("err", t),
-    info: (t: string) => push("info", t),
-  };
+  return useMemo(
+    () => ({
+      ok: (t: string) => push("ok", t),
+      err: (t: string) => push("err", t),
+      info: (t: string) => push("info", t),
+    }),
+    [push],
+  );
 }
 
 /** 渲染在 body 右上角的全局提示框堆栈（z-index 高于模态框） */

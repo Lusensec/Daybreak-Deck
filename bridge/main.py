@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import socket
 import sys
 import threading
@@ -28,7 +29,7 @@ from .server import (BridgeBus, BridgeError, make_server, serve_in_thread, wait_
 from .menu_service import (list_menus, add_menu, delete_menu, rename_menu, rename_nav,
                            add_nav, delete_nav,
                           reorder_menus, reorder_navs,
-                          set_visible, set_fixed_visible, list_fixed_visible,
+                          set_fixed_visible, list_fixed_visible,
                           add_tool, delete_tool, list_tools, changed_snapshot,
                           update_tool, reorder_tools, home_tool_add, home_tool_remove,
                           MenuError)
@@ -55,6 +56,11 @@ _MAX_RETRY = 5
 
 # ---- v2.0.14 启动计时：各阶段耗时（ms）打 [perf] 行进 daybreak.log（启动优化的数据基线）----
 _PERF_T0 = time.perf_counter()
+
+# ---- v2.3.6 系统级全局热键：前端整表下发 → 暂存后 PostMessage 到 UI 线程注册 ----
+_HOTKEY_APPLY_MSG = 0x0400 + 102
+_PENDING_HOTKEYS: list = []          # 待注册批次列表（UI 线程处理时取最后一批）
+_PENDING_HOTKEYS_LOCK = threading.Lock()
 
 
 def _perf(stage: str) -> None:
@@ -185,18 +191,12 @@ def _register_builtin_commands() -> None:
         await _bus.broadcast("menu.changed", changed_snapshot())
         return r
 
-    # ---- 菜单栏显隐（菜单栏展示设置 / 固定菜单右键：config.json 参数 1 显示 / 0 隐藏）----
-    async def _menu_set_visible(p, _ws):
-        r = _menu_call(set_visible, str(p.get("name", "")), bool(p.get("visible", True)))
-        await _bus.broadcast("menu.changed", changed_snapshot())
-        return r
-
+    # ---- 固定菜单栏显隐（固定菜单右键：config.json 参数 1 显示 / 0 隐藏）----
     async def _menu_set_fixed_visible(p, _ws):
         r = _menu_call(set_fixed_visible, str(p.get("name", "")), bool(p.get("visible", True)))
         await _bus.broadcast("menu.changed", changed_snapshot())
         return r
 
-    _bus.register("menu.set_visible", _menu_set_visible)
     _bus.register("menu.set_fixed_visible", _menu_set_fixed_visible)
 
     _bus.register("menu.add", _menu_add)
@@ -377,6 +377,28 @@ def _register_builtin_commands() -> None:
     _bus.register("shortcut.get", _shortcut_get)
     _bus.register("shortcut.set", _shortcut_set)
 
+    # ---- 系统级全局热键（v2.3.6）：带 Ctrl/Alt/Shift 的组合交给 Win32 RegisterHotKey，
+    #      应用未聚焦 / 最小化到托盘时也能触发；单键仍由前端应用内监听处理 ----
+    async def _shortcut_global_apply(p, _ws):
+        items = p.get("items")
+        if not isinstance(items, list):
+            return {"ok": False, "error": "items 必须是数组"}
+        w = _active_window()
+        if w is None:
+            return {"ok": False, "error": "窗口尚未就绪"}
+        try:
+            import ctypes as _ct
+            from ctypes import wintypes as _wt
+            with _PENDING_HOTKEYS_LOCK:
+                _PENDING_HOTKEYS.append(items)  # 批次队列：UI 线程每次取最新一批
+            # 注册必须在接收 WM_HOTKEY 的 UI 线程执行 → 投递窗口消息
+            _ct.windll.user32.PostMessageW(_wt.HWND(_handle_int(w)), _HOTKEY_APPLY_MSG, 0, 0)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True}
+
+    _bus.register("shortcut.global_apply", _shortcut_global_apply)
+
     # ---- 通用设置（v2.0.15 config/settings.json：close_to_tray 等前后端共享偏好）----
     from . import settings_service as _settings_mod
 
@@ -511,12 +533,49 @@ def _register_builtin_commands() -> None:
         except nb.NativeBrowserError as e:
             raise BridgeError(e.code, e.message)
 
+    async def _browser_back(p, _ws):
+        nb = _nb()
+        try:
+            return await asyncio.to_thread(nb.back, str(p.get("tab_id", "")))
+        except nb.NativeBrowserError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _browser_forward(p, _ws):
+        nb = _nb()
+        try:
+            return await asyncio.to_thread(nb.forward, str(p.get("tab_id", "")))
+        except nb.NativeBrowserError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _browser_state(p, _ws):
+        nb = _nb()
+        try:
+            return await asyncio.to_thread(nb.state, str(p.get("tab_id", "")))
+        except nb.NativeBrowserError as e:
+            raise BridgeError(e.code, e.message)
+
     _bus.register("browser.attach", _browser_attach)
     _bus.register("browser.set_rect", _browser_set_rect)
     _bus.register("browser.activate", _browser_activate)
     _bus.register("browser.hide", _browser_hide)
+
+    # ---- 用系统默认浏览器打开任意 URL（地址栏「新标签页」标签的外部打开）----
+    async def _shell_open_url(p, _ws):
+        url = str(p.get("url", "")).strip()
+        if not url or not re.match(r"^(https?|mailto):", url, re.I):
+            raise BridgeError("URL_INVALID", "仅支持 http/https/mailto 链接")
+        def _open() -> bool:
+            import webbrowser
+            return webbrowser.open(url)
+
+        ok = await asyncio.to_thread(_open)
+        return {"ok": bool(ok), "message": "已在外部浏览器打开" if ok else "未找到可用的外部浏览器"}
+    _bus.register("shell.open_url", _shell_open_url)
     _bus.register("browser.reload", _browser_reload)
     _bus.register("browser.navigate", _browser_navigate)
+    _bus.register("browser.back", _browser_back)
+    _bus.register("browser.forward", _browser_forward)
+    _bus.register("browser.state", _browser_state)
     _bus.register("browser.close", _browser_close)
 
     # ---- 原生浮动子窗口（v2.3.2，仅 Windows 窗口模式）----
@@ -1398,20 +1457,48 @@ def _install_closing_hook() -> None:
                 if msg == WM_CLOSE or (msg == WM_SYSCOMMAND and (wparam & 0xFFF0) == SC_CLOSE):
                     from . import settings_service
                     if settings_service.get_all().get("close_to_tray") and _active_window() is not None:
-                        # v2.3.4：独立浮窗不属于主窗体，驻留托盘时要一并收起，避免“已关闭”仍留在桌面
+                        # v2.3.5：独立浮窗不属于主窗体，驻留托盘时要一并收起，避免“已关闭”仍留在桌面
                         try:
                             from . import float_service as _float_svc
-                            _float_svc.close_all()
+                            _float_svc.close_all_async()
                         except Exception as _e:
                             print(f"[bridge] 关闭浮窗失败（忽略）：{_e}")
                         _active_window().minimize()
                         print("[bridge] 系统关窗拦截（Alt+F4/任务栏X）：关闭后进入最小化已开启 → 驻留托盘")
                         return 0
+                    # v2.3.5：真正的「关闭退出」也要先收起浮窗。
+                    # 否则主窗体销毁时 BrowserView.instances 里还有浮窗 → pywebview 不会退出消息循环，
+                    # 进程会挂着只剩浮窗，用户也无法再打开主界面。
+                    try:
+                        from . import float_service as _float_svc
+                        _float_svc.close_all_async()
+                    except Exception as _e:
+                        print(f"[bridge] 关闭浮窗失败（忽略）：{_e}")
                 elif msg == WMU_BG:
                     _apply_bg(wparam & 0xFFFFFF)
                     return 0
                 elif msg == WMU_MINSIZE:
                     _apply_min_size()
+                    return 0
+                elif msg == _HOTKEY_APPLY_MSG:
+                    # v2.3.6：在 UI 线程注册全局热键（WM_HOTKEY 也会回到本窗口回调）。
+                    # 连续下发只取最新一批；队列为空（重复消息）直接忽略，避免误清空注册表。
+                    try:
+                        from . import hotkey_service as _hotkey
+                        with _PENDING_HOTKEYS_LOCK:
+                            batches = list(_PENDING_HOTKEYS)
+                            _PENDING_HOTKEYS.clear()
+                        if batches:
+                            _hotkey.apply(batches[-1], hkey)
+                    except Exception as ex:
+                        print(f"[bridge] 全局热键注册失败（忽略）：{ex}")
+                    return 0
+                elif msg == 0x0312:  # WM_HOTKEY
+                    try:
+                        from . import hotkey_service as _hotkey
+                        _hotkey.on_hotkey(int(wparam))
+                    except Exception as ex:
+                        print(f"[bridge] 全局热键派发失败（忽略）：{ex}")
                     return 0
             except Exception as ex:
                 print(f"[bridge] closing hook 异常，放行：{ex}")
@@ -1623,7 +1710,7 @@ def quit_app() -> dict:
             # v2.3.4：驻留托盘前收起独立浮窗（它们不随主窗体最小化）
             try:
                 from . import float_service as _float_svc
-                _float_svc.close_all()
+                _float_svc.close_all_async()
             except Exception as _e:
                 print(f"[bridge] 关闭浮窗失败（忽略）：{_e}")
             w.minimize()

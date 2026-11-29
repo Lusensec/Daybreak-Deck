@@ -50,7 +50,6 @@ class MenuServiceTest(unittest.TestCase):
         self.assertEqual(m["name"], "Windows红队工具箱")
         self.assertEqual(m["navigation_bar_name"], ["首页", "资产收集"])
         self.assertEqual(m["tool_count"], 0)
-        self.assertEqual(m["menu_visible"], 1)
 
     def test_empty_config_returns_empty(self):
         empty = tempfile.TemporaryDirectory()
@@ -67,7 +66,6 @@ class MenuServiceTest(unittest.TestCase):
         menus = {m["name"]: m for m in ms.list_menus()}
         self.assertEqual(menus["新菜单"]["menu_path"], "")  # 不再有工具文件夹
         self.assertEqual(menus["新菜单"]["navigation_bar_name"], ["首页"])
-        self.assertEqual(menus["新菜单"]["menu_visible"], 1)
         # 未创建任何目录
         self.assertFalse(os.path.exists(os.path.join(self.root, "新菜单")))
 
@@ -296,13 +294,7 @@ class MenuServiceTest(unittest.TestCase):
         # 读取时自动剪枝幽灵 pin 并回写
         self.assertEqual(ms.home_tools(), [])
 
-    # ---- 显隐（菜单栏展示：1 显示 / 0 隐藏）----
-    def test_set_visible(self):
-        ms.set_visible("Windows红队工具箱", False)
-        self.assertEqual([m["menu_visible"] for m in ms.list_menus()], [0])
-        ms.set_visible("Windows红队工具箱", True)
-        self.assertEqual([m["menu_visible"] for m in ms.list_menus()], [1])
-
+    # ---- 固定菜单栏显隐（1 显示 / 0 隐藏）----
     def test_set_fixed_visible(self):
         ms.set_fixed_visible("首页", False)
         self.assertEqual(ms.list_fixed_visible().get("首页"), 0)

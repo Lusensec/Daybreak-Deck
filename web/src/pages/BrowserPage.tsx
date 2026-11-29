@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, ExternalLink, Plus, RefreshCw } from "lucide-react";
 import { sendCommand } from "../services/ws";
-import { useBrowserStore } from "../features/browser/store";
+import { BROWSER_MENU, useBrowserStore } from "../features/browser/store";
 import { useSettingsModal } from "../store/settingsModal";
 import { usePromptStore } from "../components/PromptDialog";
 import { useToast } from "../components/toast";
@@ -44,20 +44,28 @@ export function BrowserPage() {
   const [nativeFailed, setNativeFailed] = useState(false);
   // 地址栏草稿：切换标签/页面 URL 变化时同步，回车提交后写回 store
   const [address, setAddress] = useState("");
+  const addressFocused = useRef(false);
+  // 原生模式：WebView2 真实的前进/后退可用性（页面内跳转也会更新）
+  const [navState, setNavState] = useState({ canBack: false, canForward: false });
+  // 主动导航后的短暂窗口：避免轮询把加载中的旧 URL 写回地址栏
+  const urlSyncHoldUntil = useRef(0);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const knownTabsRef = useRef<string[]>([]);
 
   const activeTab = tabs.find((t) => t.menu === menu && t.name === name);
   const activeTabId = activeTab?.id ?? "";
   const nativeMode = nativeEnv === "yes" && !nativeFailed;
+  const canBack = nativeMode ? navState.canBack : !!activeTab && activeTab.hIndex > 0;
+  const canForward = nativeMode ? navState.canForward : !!activeTab && activeTab.hIndex < activeTab.history.length - 1;
 
   // 路由即激活标签：从顶栏入口或直接改地址进入时，让 store.activeId 跟随路由
   useEffect(() => {
     if (activeTabId) useBrowserStore.getState().setActive(activeTabId);
   }, [activeTabId]);
 
-  // 标签切换或 URL 被外部更新时，同步地址栏草稿
+  // 标签切换或 URL 被外部更新时，同步地址栏草稿（正在输入时不覆盖）
   useEffect(() => {
+    if (addressFocused.current) return;
     setAddress(activeTab?.url ?? "");
   }, [activeTabId, activeTab?.url]);
 
@@ -85,6 +93,25 @@ export function BrowserPage() {
     return { x: r.left, y: r.top, width: r.width, height: r.height };
   }, []);
 
+  /** 读取原生页面的真实 URL 与前进/后退状态，并回写地址栏 */
+  const refreshNavState = useCallback(async () => {
+    if (!activeTabId) return;
+    try {
+      const r = await sendCommand("browser.state", { tab_id: activeTabId });
+      const cb = !!r.can_back;
+      const cf = !!r.can_forward;
+      setNavState((prev) => (prev.canBack === cb && prev.canForward === cf ? prev : { canBack: cb, canForward: cf }));
+      const url = typeof r.url === "string" ? r.url : "";
+      if (url && Date.now() >= urlSyncHoldUntil.current) {
+        const st = useBrowserStore.getState();
+        const tab = st.tabs.find((t) => t.id === activeTabId);
+        if (tab && tab.url !== url) st.syncTabUrl(activeTabId, url);
+      }
+    } catch {
+      // 宿主尚未就绪/已释放：保持现状，下个轮询再试
+    }
+  }, [activeTabId]);
+
   // 激活/新建原生标签：后端会隐藏其它标签，并复用已存在的宿主（保留页面状态）
   useEffect(() => {
     if (!nativeMode || !activeTab) return;
@@ -98,6 +125,8 @@ export function BrowserPage() {
       show: true,
     }).catch((e) => {
       if (cancelled) return;
+      // 宿主可能已创建但本次 attach/导航失败：先隐藏，避免原生控件盖住随后的 iframe 回退界面
+      void sendCommand("browser.hide", {}).catch(() => {});
       setNativeFailed(true);
       toast.err(`原生浏览器不可用，已回退 iframe：${e instanceof Error ? e.message : String(e)}`);
     });
@@ -105,6 +134,19 @@ export function BrowserPage() {
       cancelled = true;
     };
   }, [nativeMode, activeTab, readRect, toast]);
+
+  // 原生模式：轮询页面真实 URL 与前进/后退可用性（网页内点击链接也能同步地址栏与按钮）
+  useEffect(() => {
+    if (!nativeMode || !activeTabId) return;
+    void refreshNavState();
+    const timer = window.setInterval(() => { void refreshNavState(); }, 500);
+    const onVis = () => { if (!document.hidden) void refreshNavState(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [nativeMode, activeTabId, refreshNavState]);
 
   // 窗口缩放/布局变化时同步原生控件矩形（CSS 像素；DPI 由后端换算）
   useEffect(() => {
@@ -174,16 +216,58 @@ export function BrowserPage() {
       return;
     }
     setAddress(url);
-    useBrowserStore.getState().updateTabUrl(activeTab.id, url);
+    const st = useBrowserStore.getState();
+    if (nativeMode) {
+      // 短暂抑制轮询回写，避免加载期间把旧 URL 写回地址栏
+      urlSyncHoldUntil.current = Date.now() + 1200;
+      if (url !== activeTab.url) {
+        // 写回 store → attach 副作用导航（后端发现 host.url 已变，只导航一次）
+        st.syncTabUrl(activeTab.id, url);
+        window.setTimeout(() => { void refreshNavState(); }, 250);
+      } else {
+        // 地址未变也强制重新打开（页面内跳转后回到该地址 / 同址回车）
+        void sendCommand("browser.navigate", { tab_id: activeTab.id, url })
+          .then(() => { window.setTimeout(() => { void refreshNavState(); }, 250); })
+          .catch((e) => toast.err(`打开失败：${e instanceof Error ? e.message : String(e)}`));
+      }
+    } else if (url !== activeTab.url) {
+      st.updateTabUrl(activeTab.id, url);
+    } else {
+      // iframe 模式同址回车 = 重新加载
+      setNonces((prev) => ({ ...prev, [activeTab.id]: (prev[activeTab.id] ?? 0) + 1 }));
+    }
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   }
 
-  /** 在系统默认浏览器中打开（tool.run 会按「链接打开」方式交给本机处理） */
+  /** 后退 / 前进：原生模式走 WebView2 会话历史（覆盖网页内链接跳转），iframe 模式用应用内历史 */
+  function goHistory(delta: number) {
+    if (!activeTab) return;
+    if (nativeMode) {
+      urlSyncHoldUntil.current = Date.now() + 300;
+      void sendCommand(delta < 0 ? "browser.back" : "browser.forward", { tab_id: activeTab.id })
+        .then(() => { window.setTimeout(() => { void refreshNavState(); }, 320); })
+        .catch((e) => toast.err(`导航失败：${e instanceof Error ? e.message : String(e)}`));
+      return;
+    }
+    useBrowserStore.getState().goHistory(activeTab.id, delta);
+  }
+
+  /** 用当前窗口的新标签页打开地址栏中的链接 */
+  function openInNewTab() {
+    const url = normalizeUrl(address) || activeTab?.url;
+    if (!url) return;
+    const tab = useBrowserStore.getState().openUrlTab(url);
+    navigate(`/browser/${encodeURIComponent(tab.menu)}/${encodeURIComponent(tab.name)}`);
+  }
+
+  /** 在系统默认浏览器中打开（工具标签走 tool.run；地址栏新标签页直接打开 URL） */
   async function openExternal() {
     if (!activeTab || opening) return;
     setOpening(true);
     try {
-      const r = await sendCommand("tool.run", { menu: activeTab.menu, name: activeTab.name });
+      const r = activeTab.menu === BROWSER_MENU
+        ? await sendCommand("shell.open_url", { url: activeTab.url })
+        : await sendCommand("tool.run", { menu: activeTab.menu, name: activeTab.name });
       toast.ok(String(r.message ?? "已在外部浏览器打开"));
     } catch (e) {
       // sendCommand 超时会抛 "cmd tool.run timeout"，与普通失败一样给出明确提示
@@ -210,11 +294,42 @@ export function BrowserPage() {
   return (
     <div className="browser-page">
       <div className="browser-page__bar">
+        <button
+          className="browser-page__btn browser-page__btn--icon"
+          onClick={() => goHistory(-1)}
+          disabled={!canBack}
+          title="后退"
+        >
+          <ArrowLeft size={15} />
+        </button>
+        <button
+          className="browser-page__btn browser-page__btn--icon"
+          onClick={() => goHistory(1)}
+          disabled={!canForward}
+          title="前进"
+        >
+          <ArrowRight size={15} />
+        </button>
+        <button
+          className="browser-page__btn browser-page__btn--icon"
+          onClick={refresh}
+          title="重新加载当前页面"
+        >
+          <RefreshCw size={14} />
+        </button>
         <input
           className="browser-page__url"
           value={address}
           onChange={(e) => setAddress(e.target.value)}
-          onFocus={(e) => e.currentTarget.select()}
+          onFocus={(e) => {
+            addressFocused.current = true;
+            e.currentTarget.select();
+          }}
+          onBlur={() => {
+            addressFocused.current = false;
+            const t = useBrowserStore.getState().tabs.find((x) => x.id === activeTabId);
+            setAddress(t?.url ?? "");
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -229,18 +344,20 @@ export function BrowserPage() {
           placeholder="输入网址后按回车访问"
           title="输入网址后按回车访问"
         />
-        <button className="browser-page__btn" onClick={refresh} title="重新加载当前页面">
-          <RefreshCw size={14} />
-          刷新
+        <button
+          className="browser-page__btn browser-page__btn--icon"
+          onClick={openInNewTab}
+          title="用当前窗口的新标签页打开该链接"
+        >
+          <Plus size={15} />
         </button>
         <button
-          className="browser-page__btn"
+          className="browser-page__btn browser-page__btn--icon"
           onClick={() => void openExternal()}
           disabled={opening}
           title="用系统默认浏览器打开该链接"
         >
-          <ExternalLink size={14} />
-          在外部浏览器打开
+          <ExternalLink size={15} />
         </button>
       </div>
 

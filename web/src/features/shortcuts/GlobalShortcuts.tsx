@@ -5,6 +5,7 @@ import { FIXED_MENUS } from "../menu/fixedMenus";
 import { launchTool } from "../browser/launch";
 import { useToastStore } from "../../components/toast";
 import { useSettingsModal } from "../../store/settingsModal";
+import { sendCommand, subscribeEvent } from "../../services/ws";
 import { useShortcutsStore } from "./store";
 import { allSlots, effectiveCombo, eventCombo, SLOT_PANEL, toolDefaults } from "./shortcuts";
 
@@ -25,6 +26,11 @@ const FIX_ROUTES: Record<string, string> = {
  */
 export function GlobalShortcuts() {
   const navigate = useNavigate();
+  const menus = useMenuStore((s) => s.menus);
+  const toolsMap = useMenuStore((s) => s.tools);
+  const scMap = useShortcutsStore((s) => s.map);
+  const scLoaded = useShortcutsStore((s) => s.loaded);
+  const settingsOpen = useSettingsModal((s) => s.open);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -55,6 +61,40 @@ export function GlobalShortcuts() {
     window.addEventListener("keydown", onKey, true); // capture：先于页面内其它 keydown 处理
     return () => window.removeEventListener("keydown", onKey, true);
   }, [navigate]);
+
+  // v2.3.6：把「当前生效组合」整表同步给后端 → 带修饰键的组合注册为系统级全局热键。
+  //  设置弹窗打开时下发空表（临时注销）：否则改键时会先被全局热键吞掉，录不进去。
+  useEffect(() => {
+    const items = !scLoaded || settingsOpen
+      ? []
+      : (() => {
+          const dynMenus = menus.map((m) => m.name);
+          const tools = Object.entries(toolsMap)
+            .map(([menu, list]) => list.map((t) => ({ menu, name: t.name })))
+            .flat();
+          const tDefaults = tools.length ? toolDefaults(tools) : undefined;
+          return allSlots(scMap, dynMenus, FIXED_MENUS, tools)
+            .map((slot) => ({ slot, combo: effectiveCombo(scMap, slot, dynMenus, FIXED_MENUS, tDefaults) }))
+            .filter((x) => !!x.combo);
+        })();
+    // 合并连续变更（录键 / 菜单刷新）→ 只注册最后一次
+    const timer = setTimeout(() => {
+      void sendCommand("shortcut.global_apply", { items }).catch(() => { /* 后端未就绪：忽略 */ });
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [scLoaded, settingsOpen, menus, toolsMap, scMap]);
+
+  // 全局热键由后端 WM_HOTKEY 触发 → shortcut.trigger 事件（应用未聚焦 / 托盘驻留也生效）
+  useEffect(
+    () =>
+      subscribeEvent("shortcut.trigger", (payload) => {
+        const slot = String((payload as { slot?: unknown } | null)?.slot ?? "");
+        if (!slot) return;
+        if (useSettingsModal.getState().open) return; // 改键期间不误触发
+        dispatchSlot(slot, useMenuStore.getState(), navigate);
+      }),
+    [navigate],
+  );
 
   return null;
 }

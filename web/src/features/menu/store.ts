@@ -8,8 +8,6 @@ export interface MenuInfo {
   menu_color: string;
   navigation_bar_name: string[];
   tool_count: number;
-  /** 显隐参数（config.json menu_visible）：1 显示 / 0 隐藏，缺省 1 */
-  menu_visible: number;
 }
 
 /** 固定菜单栏（首页/AI 对话/…）显隐表：{名称: 1|0}，缺省视为 1 */

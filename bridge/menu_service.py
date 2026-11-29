@@ -4,7 +4,6 @@
   {
     "Windows红队工具箱": {
       "menu_color": "#ff0000",
-      "menu_visible": 1,                    # 菜单栏展示：1 显示 / 0 隐藏
       "navigation_bar_name": {             # 键序 = 导航栏顺序，值 = 该导航下的工具数组
         "首页":       [ {"工具名称","工具路径","启动方式","工具命令"} ],
         "资产收集":   [ ... ]
@@ -146,7 +145,7 @@ def _maybe_migrate(cfg: dict) -> None:
         old_navs = entry.get("navigation_bar_name")
         if isinstance(old_navs, list):
             entry["navigation_bar_name"] = {n: [] for n in old_navs} or {"首页": []}
-        entry.setdefault("menu_visible", 1)
+        entry.pop("menu_visible", None)
         # 旧 tools.txt → 按「工具使用」分发进对应导航（为空的直接丢弃）
         if old_path:
             txt = _PROJECT_ROOT / old_path / "tools.txt"
@@ -194,7 +193,6 @@ def list_menus() -> list:
             "menu_color": v.get("menu_color", ""),
             "navigation_bar_name": _nav_names(v),
             "tool_count": sum(len(x) for x in _navs(v).values()),
-            "menu_visible": 1 if v.get("menu_visible", 1) else 0,
         })
     return out
 
@@ -215,7 +213,6 @@ def add_menu(name: str, menu_color: str,
     _check_new_name(name, "菜单栏")
     entry = {
         "menu_color": menu_color,
-        "menu_visible": 1,
         "navigation_bar_name": {n: [] for n in (navigation or ["首页"])},
     }
     cfg[name] = entry
@@ -349,18 +346,7 @@ def reorder_navs(menu_name: str, order: list) -> dict:
     return {"menu": menu_name, "navigation_bar_name": [str(x) for x in order]}
 
 
-# ---- 显隐（菜单栏展示设置：1 显示 / 0 隐藏）----
-def set_visible(name: str, visible: bool) -> dict:
-    """用户菜单栏显隐：cfg[菜单]["menu_visible"] = 1|0。"""
-    name = (name or "").strip()
-    cfg = load_config()
-    if name not in dict(_menu_items(cfg)):
-        raise MenuError("MENU_NOT_FOUND", f"菜单 {name} 不存在")
-    cfg[name]["menu_visible"] = 1 if visible else 0
-    _atomic_write_json(_CONFIG_PATH, cfg)
-    return {"name": name, "menu_visible": 1 if visible else 0}
-
-
+# ---- 固定菜单栏显隐（1 显示 / 0 隐藏）----
 def set_fixed_visible(name: str, visible: bool) -> dict:
     """固定菜单栏（首页/AI对话/…）显隐：cfg[__fixed_menu_visible__][名称] = 1|0。"""
     name = (name or "").strip()

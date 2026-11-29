@@ -11,11 +11,12 @@ import { ToastHost, useToast } from "./toast";
 import { PromptDialogHost } from "./PromptDialog";
 import { useSettingsModal } from "../store/settingsModal";
 import { bindMenuEvents, useMenuStore, isFixedVisible } from "../features/menu/store";
+import { FIXED_MENUS } from "../features/menu/fixedMenus";
 import { useBrowserStore } from "../features/browser/store";
 import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
-import { detachToFloat, closeFloat, bindFloatEvents } from "../features/floating/floatClient";
+import { detachToFloat, closeFloat, bindFloatEvents, syncFloats } from "../features/floating/floatClient";
 import { FloatingWindowHost } from "../features/floating/FloatingWindow";
 import { GlobalShortcuts } from "../features/shortcuts/GlobalShortcuts";
 import { bindShortcutEvents } from "../features/shortcuts/store";
@@ -99,6 +100,7 @@ export default function AppShell() {
   const toast = useToast();
   // 固定菜单栏显隐（config.json __fixed_menu_visible__，menu.changed 自动刷新）+ 右键菜单
   const fixedVisible = useMenuStore((s) => s.fixedVisible);
+  const menus = useMenuStore((s) => s.menus);
   const [fixedCtx, setFixedCtx] = useState<CtxState | null>(null);
   // 内置浏览器的已打开标签：存在标签时才在顶栏出现「浏览器」入口。
   // 该入口是普通 NavLink —— 不参与拖出脱离、不写 config.json（纯 UI 状态）。
@@ -176,6 +178,9 @@ export default function AppShell() {
         const wasMaximized = Boolean(r?.maximized);
         const grabRatioX = wasMaximized && rect.width > 0
           ? Math.min(1, Math.max(0, (e.screenX - rect.x) / rect.width)) : 0;
+        // 光标在最大化窗口内的纵向偏移（拖拽起点在顶栏，通常只有几十像素）：
+        // 还原后窗口顶端 = 光标起点 - 该偏移，复刻原生标题栏手感
+        const grabOffsetY = Math.min(rect.height, Math.max(0, e.screenY - rect.y));
         let restored = !wasMaximized;
         let restoreTask: Promise<void> | null = null;  // onUp 需等还原完成再补发最终坐标
         let moved = false;   // 超过阈值才进入拖拽（单击/点 logo 不发命令、不进入拖拽态）
@@ -220,8 +225,10 @@ export default function AppShell() {
                     rect?: { x: number; y: number; width: number; height: number } | null;
                   };
                   if (nr?.rect) {
-                    d.ox = nr.rect.x - grabRatioX * nr.rect.width;
-                    d.oy = nr.rect.y;
+                    // 以「光标起点」为锚：还原后光标仍落在窗口的同一横向比例处。
+                    // 旧实现误用还原后的 rect.x 作为锚点，最大化拖拽会整体向左跳一大截。
+                    d.ox = d.sx - grabRatioX * nr.rect.width;
+                    d.oy = d.sy - grabOffsetY;
                   }
                 } catch { /* 还原失败则维持原基准继续拖 */ }
               }
@@ -279,7 +286,7 @@ export default function AppShell() {
     const show = !isFixedVisible(fixedVisible, name);
     try {
       await sendCommand("menu.set_fixed_visible", { name, visible: show });
-      toast.ok(show ? `菜单栏「${name}」已显示` : `菜单栏「${name}」已隐藏（可在 工具箱设置→菜单栏展示 恢复）`);
+      toast.ok(show ? `菜单栏「${name}」已显示` : `菜单栏「${name}」已隐藏（再次右键可恢复）`);
     } catch (e) {
       toast.err(`操作失败：${e instanceof Error ? e.message : e}`);
     }
@@ -302,6 +309,25 @@ export default function AppShell() {
       useMenuStore.getState().clearActive();
     }
   }, [location]);
+
+  // v2.3.5：菜单/导航被删除或改名后，关闭对应的原生浮窗。
+  // 否则子窗口会残留并显示「该菜单不存在」，而主窗口已没有对应按钮可收回。
+  useEffect(() => {
+    if (!menus.length) return; // 菜单数据未到位（首帧/重连中）不做判断
+    const names = new Set(menus.map((m) => m.name));
+    const navs = new Map(menus.map((m) => [m.name, new Set(m.navigation_bar_name ?? [])]));
+    for (const key of Object.keys(useDetachStore.getState().detached)) {
+      if (key.startsWith("browser::")) continue; // 浏览器标签随标签关闭逻辑清理
+      const sep = key.indexOf("::");
+      if (sep > 0) {
+        const menuName = key.slice(0, sep);
+        const navName = key.slice(sep + 2);
+        if (!names.has(menuName) || !navs.get(menuName)?.has(navName)) closeFloat(key);
+      } else if (!names.has(key) && !FIXED_MENUS.includes(key)) {
+        closeFloat(key);
+      }
+    }
+  }, [menus]);
 
   // 生产模式：挂载时自动取 token + 连接（无需手动粘贴）
   useEffect(() => {
@@ -335,8 +361,10 @@ export default function AppShell() {
     const sub = subscribeOnStatus();
     // 桥接在线后拉取动态菜单 + 订阅 menu.changed（设置改菜单/工具时顶栏同步）
     bindMenuEvents();
-    // v2.3.2：原生浮动窗口关闭 → 收回主窗口菜单按钮的「已脱离」态
+    // v2.3.5：原生浮动窗口关闭 → 收回主窗口菜单按钮的「已脱离」态
     const unbindFloat = bindFloatEvents();
+    // 主窗口重载后与后端现存浮窗对齐状态
+    void syncFloats();
     // 快捷键表：首次加载 + 订阅 shortcut.changed（即时生效）
     bindShortcutEvents();
     // 窗口形态探测：无边框窗口（frameless）才渲染 最大化/关闭X/拖移/拉伸 控件（浏览器/服务形态隐藏）
@@ -397,7 +425,7 @@ export default function AppShell() {
         <div className="content-col">
           <header className="menu-bar" ref={topBarRef} onMouseDown={onHeaderDragStart} onDoubleClick={onHeaderDblClick}>
             <nav className="menu-nav" ref={menuNavRef}>
-          {/* 顺序：首页 → 动态加载的用户菜单（均按 菜单栏展示 参数 1/0 显隐；可拖出顶栏脱离为子窗口）。
+          {/* 顺序：首页 → 动态加载的用户菜单（可拖出顶栏脱离为子窗口）。
               v2.1.3：AI 对话 / 终端管理 / 编解码 / 汉英翻译 / 临时笔记 已移除，固定菜单只剩首页 */}
           {isFixedVisible(fixedVisible, "首页") ? (
             <FixedNavButton
@@ -471,7 +499,7 @@ export default function AppShell() {
           {/* 导航栏行：顶栏正下方第二行（v2.2.2 起位于内容列顶部，仅覆盖内容区宽度） */}
           <NavBarRow />
 
-          <main className="content">
+          <main className={"content" + (location.pathname.startsWith("/browser") ? " content--flush" : "")}>
           <Outlet />
 
         {/* 生产（bridge 自托管）模式下确实断开时给出明确提示（连接中/重连中由状态栏提示） */}

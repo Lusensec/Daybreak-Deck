@@ -121,6 +121,7 @@ class _Host:
         self.form = form  # v2.3.2：记住宿主窗体（主窗口或某个浮动子窗口）
         self.url = ""
         self.ready = False
+        self.visible = False
         self._pending_url = ""
 
         self.container = wf.WinForms.Form()
@@ -201,15 +202,20 @@ class _Host:
         self.container.Size = wf.Size(pw, ph)
 
     def set_visible(self, visible: bool) -> None:
+        # v2.3.5：仅在「隐藏 → 显示」的瞬间抢占焦点。
+        # 之前每次 attach/activate 都 Focus，会把用户正在地址栏输入的键盘焦点抢进网页。
+        was_visible = self.visible
+        self.visible = bool(visible)
         if visible:
             self.container.Show()
         self.container.Visible = bool(visible)
         if visible:
             self.container.BringToFront()
-            try:
-                self.view.Focus()
-            except Exception:
-                pass
+            if not was_visible:
+                try:
+                    self.view.Focus()
+                except Exception:
+                    pass
 
     def dispose(self) -> None:
         try:
@@ -263,7 +269,15 @@ def attach(tab_id: str, url: str, rect: dict, show: bool = True) -> dict:
                 _HOSTS[tab_id] = host
             scale = _dpi_scale(form)
             host.set_rect(x, y, w, h, scale)
-            if host.url != url:
+            # 若页面已经自行跳转到该 URL（链接点击 / 站内跳转），不要再 Navigate，
+            # 否则地址栏同步会触发一次多余的重载，丢失页面状态
+            current = ""
+            try:
+                core = host.view.CoreWebView2
+                current = (core.Source or "") if core is not None else ""
+            except Exception:
+                current = ""
+            if host.url != url and current != url:
                 host.navigate(url)
             if show:
                 _SUSPENDED = False
@@ -339,6 +353,62 @@ def navigate(tab_id: str, url: str) -> dict:
 
     _ui(form, lambda: host.navigate(url))
     return {"ok": True}
+
+
+def _history_move(tab_id: str, back: bool) -> dict:
+    """WebView2 自身的会话前进/后退（能覆盖网页内链接点击产生的历史）。"""
+    form = _require_form()
+    with _LOCK:
+        host = _HOSTS.get(tab_id)
+        if host is None:
+            raise NativeBrowserError("BROWSER_NO_TAB", "浏览器标签不存在")
+
+    def _do():
+        try:
+            core = host.view.CoreWebView2
+            if core is None:
+                return
+            if back and core.CanGoBack:
+                core.GoBack()
+            elif not back and core.CanGoForward:
+                core.GoForward()
+        except Exception:
+            pass
+
+    _ui(form, _do)
+    return {"ok": True}
+
+
+def back(tab_id: str) -> dict:
+    return _history_move(tab_id, back=True)
+
+
+def forward(tab_id: str) -> dict:
+    return _history_move(tab_id, back=False)
+
+
+def state(tab_id: str) -> dict:
+    """当前地址与前进/后退可用性（供地址栏同步与按钮置灰）。"""
+    form = _require_form()
+    with _LOCK:
+        host = _HOSTS.get(tab_id)
+    out = {"url": "", "can_back": False, "can_forward": False}
+    if host is None:
+        return out
+
+    def _do():
+        try:
+            core = host.view.CoreWebView2
+            if core is None:
+                return
+            out["url"] = core.Source or ""
+            out["can_back"] = bool(core.CanGoBack)
+            out["can_forward"] = bool(core.CanGoForward)
+        except Exception:
+            pass
+
+    _ui(form, _do)
+    return out
 
 
 def close(tab_id: str) -> dict:

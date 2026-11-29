@@ -71,3 +71,16 @@ export function bindFloatEvents(): () => void {
     if (key) useDetachStore.getState().close(key);
   });
 }
+
+/** 主窗口重载后与后端现存浮窗对齐「已脱离」状态（否则重载会显示为未脱离） */
+export async function syncFloats(): Promise<void> {
+  try {
+    const r = await sendCommand("float.list", {});
+    for (const k of (r.keys ?? []) as unknown[]) {
+      const key = String(k);
+      if (key) useDetachStore.getState().markNative(key);
+    }
+  } catch {
+    /* 非窗口形态 / 桥接未就绪 → 忽略 */
+  }
+}

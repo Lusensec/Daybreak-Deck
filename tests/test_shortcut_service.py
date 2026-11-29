@@ -63,9 +63,10 @@ def test_invalid_slot_key_rejected():
 
 
 def test_invalid_combo_rejected():
-    # 纯修饰键 / 顺序错误 / 小写 / 非法键 / 不支持的键 仍拒绝
+    # 纯修饰键 / 顺序错误 / 小写 / 非法键 / 非法 code 仍拒绝
     for bad in ("Ctrl", "Alt", "Shift", "Ctrl+Alt", "Ctrl+", "ctrl+1",
-                "Ctrl+ctrl+A", "Ctrl+F13", "Ctrl+!", "Shift+Ctrl+K", "F13", "A B"):
+                "Ctrl+ctrl+A", "Ctrl+!", "Shift+Ctrl+K", "A B",
+                "Ctrl+ControlLeft", "Alt+ShiftLeft", "Meta+Alt"):
         with pytest.raises(ShortcutError):
             set_shortcuts({"panel": bad})
     # 空串（显式停用）合法
@@ -76,7 +77,11 @@ def test_valid_combo_variants_accepted():
     # 任意键或组合（Ctrl 非必须；修饰键顺序固定 Ctrl<Alt<Shift）
     for good in ("Ctrl+Space", "Ctrl+1", "Ctrl+Alt+K", "Ctrl+Shift+9",
                  "Ctrl+Alt+Shift+F5", "Ctrl+A",
-                 "K", "F5", "Space", "1", "Shift+K", "Alt+1", "Alt+Shift+P"):
+                 "K", "F5", "Space", "1", "Shift+K", "Alt+1", "Alt+Shift+P",
+                 # v2.3.6：任意键（F13-F24 / 方向键 / 标点 / 小键盘 / 媒体键）
+                 "F24", "Ctrl+F13", "ArrowUp", "Ctrl+ArrowDown",
+                 "Ctrl+Slash", "Ctrl+Numpad1", "Ctrl+Backquote",
+                 "MediaPlayPause", "Ctrl+Shift+PageDown"):
         assert set_shortcuts({"panel": good})["ok"] is True
 
 

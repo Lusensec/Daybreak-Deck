@@ -205,3 +205,26 @@
 
 .spin { animation: tc-rot 0.8s linear infinite; }
 @keyframes tc-rot { to { transform: rotate(360deg); } }
+
+/* 工具页右上角「添加工具」：直达 工具箱设置 → 工具管理（预选当前菜单/导航） */
+.tool-canvas__add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent-lo);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  flex: 0 0 auto;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.tool-canvas__add-btn:hover {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}

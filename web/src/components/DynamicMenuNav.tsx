@@ -6,7 +6,6 @@ import { sendCommand } from "../services/ws";
 import { useToastStore } from "./toast";
 import { useSettingsModal } from "../store/settingsModal";
 import { promptOpen } from "./PromptDialog";
-import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
 import { detachToFloat, closeFloat } from "../features/floating/floatClient";
@@ -195,8 +194,7 @@ export function DynamicMenuNav({ barRef }: { barRef?: React.RefObject<HTMLElemen
 
   // v2.2.0：顶栏只渲染「已上架」的菜单（默认空 → 顶栏仅剩固定菜单「首页」），
   // 全部用户菜单在左侧导航栏；点左侧菜单/导航 → 该菜单上架到顶栏并展开其导航行。
-  // 菜单栏展示参数（config.json menu_visible）：0 = 顶栏不渲染该菜单栏（即便已上架）。
-  const visibleMenus = menus.filter((m) => (m.menu_visible ?? 1) !== 0 && pinned.includes(m.name));
+  const visibleMenus = menus.filter((m) => pinned.includes(m.name));
 
   if (visibleMenus.length === 0) return null;
 
@@ -357,7 +355,6 @@ export function NavBarRow() {
   // hook 必须无条件调用：先订阅标签列表，再统一决定滚动监听与渲染分支。
   const isBrowserRoute = loc.pathname.startsWith("/browser");
   const browserTabs = useBrowserStore((s) => s.tabs);
-  useWheelScrollHorizontal(rowRef, isBrowserRoute || enabled);
 
   if (isBrowserRoute) return <BrowserTabsRow rowRef={rowRef} tabs={browserTabs} />;
   if (!enabled) return null;
@@ -387,7 +384,16 @@ export function NavBarRow() {
   const canvasNav = loc.pathname.startsWith("/tools/") ? decodeURIComponent(loc.pathname.split("/").pop() || "") : "";
 
   return (
-    <div className="nav-bar-row" ref={rowRef}>
+    <div
+      className="nav-bar-row"
+      ref={rowRef}
+      onWheel={(e) => {
+        // 垂直滚轮 → 横向滚动（单行溢出时）；直接挂在当前 DOM 上，避免路由切换后监听丢失
+        const el = e.currentTarget;
+        if (el.scrollWidth <= el.clientWidth) return;
+        el.scrollLeft += e.deltaY || e.deltaX;
+      }}
+    >
       {menu!.navigation_bar_name.map((n) => (
         <NavButton
           key={n}
@@ -525,6 +531,8 @@ function BrowserTabsRow({ rowRef, tabs }: {
   }
 
   function closeTab(tab: BrowserTab) {
+    // 该标签若已拖出为独立子窗口，关闭标签时一并收起（否则会留下还在显示网页的孤儿窗口）
+    closeFloat(`browser::${tab.id}`);
     // 先记住关闭前是否激活：closeTab 会改写 activeId，关闭后再判断就晚了
     const wasActive = tab.menu === route.menu && tab.name === route.name;
     const st = useBrowserStore.getState();
@@ -541,8 +549,15 @@ function BrowserTabsRow({ rowRef, tabs }: {
   }
 
   return (
-    <div className="nav-bar-row" ref={rowRef}>
-      <span className="nav-bar-row__label">浏览器</span>
+    <div
+      className="nav-bar-row"
+      ref={rowRef}
+      onWheel={(e) => {
+        const el = e.currentTarget;
+        if (el.scrollWidth <= el.clientWidth) return;
+        el.scrollLeft += e.deltaY || e.deltaX;
+      }}
+    >
       {tabs.map((tab) => {
         const active = tab.menu === route.menu && tab.name === route.name;
         return (

@@ -180,6 +180,17 @@ def test_close_removes_and_emits_fallback(monkeypatch, fake_webview):
     assert events == [("float.closed", {"key": "MenuA"})]
 
 
+def test_create_same_key_replaces_old_window(monkeypatch, fake_webview):
+    """同一 key 再次建窗：旧窗口先销毁，记录换成新窗口（销毁在锁外，避免与 closed 回调死锁）。"""
+    _enable(monkeypatch)
+    fs.create("MenuA", "MenuA", "menu", "MenuA", "NavA", 10, 10, 760, 480)
+    old = fake_webview[0]["window"]
+    fs.create("MenuA", "MenuA", "menu", "MenuA", "NavA", 10, 10, 760, 480)
+    assert old.destroyed is True
+    assert fs.list_keys()["keys"] == ["MenuA"]
+    assert fs._FLOATS["MenuA"]["window"] is fake_webview[1]["window"]
+
+
 def test_norm_size_clamps_to_min(monkeypatch):
     assert fs._norm_size(10, 10) == (420, 300)
     assert fs._norm_size(4000, 4000) == (1400, 900)

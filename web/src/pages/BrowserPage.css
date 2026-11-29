@@ -4,33 +4,39 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  gap: 8px;
+  gap: 4px;
 }
 
-/* 顶部工具条：可编辑 URL（回车访问）+ 刷新 + 外部打开 */
+/* 顶部工具条：后退/前进/刷新 + URL 输入框 + 新标签页打开 + 外部打开，合并为一条紧凑的连体地址栏 */
 .browser-page__bar {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 2px 8px;
-  border-bottom: 1px solid var(--border);
+  align-items: stretch;
+  gap: 0;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--heading-bg);
+  overflow: hidden;
   flex: 0 0 auto;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.browser-page__bar:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-lo);
 }
 .browser-page__url {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--text);
   font-size: 12.5px;
   font-family: var(--font-mono);
   outline: none;
-}
-.browser-page__url:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-lo);
 }
 .browser-page__url::placeholder { color: var(--muted); }
 .browser-page__btn {
@@ -38,17 +44,30 @@
   align-items: center;
   gap: 5px;
   flex: 0 0 auto;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
   color: var(--text);
   font-size: 12.5px;
   font-family: var(--font-ui);
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
 }
-.browser-page__btn:hover { border-color: var(--accent); color: var(--accent); }
-.browser-page__btn:disabled { opacity: 0.55; cursor: default; }
+.browser-page__btn:not(:disabled):hover {
+  background: var(--accent-lo);
+  color: var(--accent);
+}
+.browser-page__btn:disabled { opacity: 0.45; cursor: default; }
+/* 图标按钮：仅图标，左右内边距收窄 */
+.browser-page__btn--icon {
+  justify-content: center;
+  padding: 0 9px;
+}
+/* 首个按钮不画左边框，避免与工具条外边框叠成双线 */
+.browser-page__btn:first-child { border-left: 0; }
 
 /* iframe 容器：占满工具条之外的剩余高度 */
 .browser-page__frames {

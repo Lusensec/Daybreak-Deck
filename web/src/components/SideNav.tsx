@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { createPortal } from "react-dom";
 import {
@@ -16,7 +16,6 @@ import "./SideNav.css";
  *  - 点菜单 → 该菜单**上架到顶栏**（pin）并展开顶栏导航行，同时跳到首个导航；
  *  - 点导航 → 上架所属菜单并直接定位到该导航；
  *  - 整栏可折叠为图标条（状态存 localStorage，刷新保持）；
- *  - 「菜单栏展示」= 0 的菜单不在此列出（与顶栏同一份可见性语义，设置页可恢复）。
  *  顶栏默认只剩固定菜单「首页」，用户菜单按需上架 → 顶栏不再被菜单挤满。
  */
 
@@ -69,7 +68,7 @@ export function SideNav() {
     setCtx({ state: { x: e.clientX, y: e.clientY, target }, menuName });
   }
 
-  const visible = useMemo(() => menus.filter((m) => (m.menu_visible ?? 1) !== 0), [menus]);
+  const visible = menus;
 
   // 折叠态持久化
   useEffect(() => { save(COLLAPSE_KEY, collapsed ? "1" : "0"); }, [collapsed]);

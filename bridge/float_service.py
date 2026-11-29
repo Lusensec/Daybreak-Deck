@@ -228,12 +228,16 @@ def create(key: str, label: str, kind: str, menu: str, nav: str,
 
     with _LOCK:
         old = _FLOATS.pop(key, None)
-        if old is not None:
-            _dispose_browser(key)
-            try:
-                old["window"].destroy()
-            except Exception as e:
-                print(f"[bridge] 旧浮动窗口销毁失败（忽略）：{e}")
+    if old is not None:
+        # 销毁旧窗口必须放在 _LOCK 外：pywebview 的 destroy() 会同步 Invoke UI 线程，
+        # 而 UI 线程上的 closed 回调（_closed_cb）需要拿 _LOCK —— 持锁销毁会互相等待死锁。
+        _dispose_browser(key)
+        try:
+            old["window"].destroy()
+        except Exception as e:
+            print(f"[bridge] 旧浮动窗口销毁失败（忽略）：{e}")
+
+    with _LOCK:
         win = _webview.create_window(
             label, url,
             x=int(sx), y=int(sy), width=w, height=h,
@@ -292,6 +296,16 @@ def close_all() -> dict:
     for key, rec in recs:
         _destroy_and_notify(key, rec)
     return {"ok": True}
+
+
+def close_all_async() -> None:
+    """后台收起全部浮窗（供主窗口 WM_CLOSE 的 UI 线程调用）。
+
+    不能在 UI 线程里同步 close_all：若此刻正好有 float.create 持有 `_LOCK` 并正在
+    Invoke UI 线程建窗，UI 线程再等 `_LOCK` 就会死锁。放到后台线程后，主窗可以先关，
+    浮窗随后销毁；pywebview 在最后一个窗体关闭时自然退出消息循环。
+    """
+    threading.Thread(target=close_all, name="float-close-all", daemon=True).start()
 
 
 def focus(key: str) -> dict:

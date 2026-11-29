@@ -9,7 +9,8 @@
  *   tool:<菜单>__<工具>  工具快捷键
  *
  * 组合串规范化：[Ctrl+][Alt+][Shift+]<Key>（修饰键固定序 Ctrl<Alt<Shift；
- * 可全省略 → 单键也算组合，如 "K" / "F5"；Key ∈ A-Z / 0-9 / F1-F12 / Space）。
+ * 可全省略 → 单键也算组合，如 "K" / "F5"；Key 为任意非修饰键：字母 / 数字 / F1-F24 /
+ * 空格 / 方向键 / 标点 / 小键盘 / 媒体键…，统一用 KeyboardEvent.code 归一化）。
  * Ctrl 非必须；须含至少一个普通键（纯修饰键不算）。
  */
 import { FIXED_MENUS } from "../menu/fixedMenus";
@@ -87,20 +88,29 @@ export function allSlots(
   ];
 }
 
-/** 键盘事件 → 组合串（不满足条件返回 null：无普通键 / 不支持的键）。
- *  任意键或组合均可（Ctrl 非必须，如单键 "K" / "F5"；修饰键顺序固定 Ctrl<Alt<Shift）。
- *  键位用 e.code 归一化（Shift+数字 时 e.key 会变成 !@#…，e.code 才是稳定语义）。 */
+/** 纯修饰键（左右版本）：只按下它们不构成组合，需等待普通键 */
+const MODIFIER_CODES = new Set([
+  "ControlLeft", "ControlRight",
+  "AltLeft", "AltRight",
+  "ShiftLeft", "ShiftRight",
+  "MetaLeft", "MetaRight",
+]);
+
+/** 键盘事件 → 组合串（不满足条件返回 null：无普通键 / 无法识别）。
+ *  任意键或组合均可（Ctrl 非必须，如单键 "K" / "F5" / "ArrowUp"；修饰键顺序固定 Ctrl<Alt<Shift）。
+ *  键位用 e.code 归一化（Shift+数字 时 e.key 会变成 !@#…，e.code 才是稳定语义；
+ *  字母/数字/F键保持旧格式，其余（方向键/标点/小键盘/媒体键等）直接用 e.code 原名）。 */
 export function eventCombo(e: KeyboardEvent): string | null {
   const mods: string[] = [];
   if (e.ctrlKey) mods.push("Ctrl");
   if (e.altKey) mods.push("Alt");
   if (e.shiftKey) mods.push("Shift");
-  let key = "";
-  if (e.code.startsWith("Digit")) key = e.code.slice(5);        // Digit1 → "1"（前缀 5 字符）
-  else if (e.code.startsWith("Key")) key = e.code.slice(3);     // KeyZ → "Z"（前缀 3 字符）
-  else if (e.code === "Space") key = "Space";
-  else if (/^F\d{1,2}$/.test(e.code)) key = e.code;             // F1-F12
-  else return null;                                             // 其余键（修饰键/符号/方向键…）不支持
+  const code = e.code;
+  if (!code || code === "Unidentified" || MODIFIER_CODES.has(code)) return null;
+  let key: string;
+  if (code.startsWith("Digit")) key = code.slice(5);        // Digit1 → "1"（前缀 5 字符）
+  else if (code.startsWith("Key")) key = code.slice(3);     // KeyZ → "Z"（前缀 3 字符）
+  else key = code;                                         // Space / F1-F24 / ArrowUp / Slash / Numpad1 …
   return [...mods, key].join("+");
 }
 

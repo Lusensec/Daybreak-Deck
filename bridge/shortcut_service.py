@@ -15,7 +15,8 @@
       tool:<菜单>__<工具>  工具快捷键（工具名菜单内唯一）
   - 组合串规范化格式：[Ctrl+][Alt+][Shift+]<Key>（任意键或组合，Ctrl 非必须；
       须含至少一个普通键，避免与输入法/普通输入冲突；修饰键顺序固定 Ctrl<Alt<Shift）
-      * Key ∈ A-Z / 0-9 / F1-F12 / Space
+      * Key ∈ A-Z / 0-9 / F1-F24 / Space / 方向键 / 标点 / 小键盘 / 媒体键等任意非修饰键
+        （字母/数字/F键用短名，其余用 KeyboardEvent.code 原名：ArrowUp / Slash / Numpad1 …）
       * 空串 = 该槽位快捷键显式停用（区别于「未设置→用默认」）
   - 原子写：临时文件 + os.replace，防截断。
   - 遗留兼容（v2.0.7 起）：悬浮球功能已移除；读盘时静默丢弃旧版本 ball:* 槽位条目，
@@ -37,10 +38,18 @@ _CONFIG_FILE = _PROJECT_ROOT / "config" / "shortcuts.json"
 
 # 槽位键：panel / dyn:x / fix:x / nav:数字 / tool:菜单__工具（v2.0.7 起移除 ball:* 槽位）
 _SLOT_RE = re.compile(r"^(panel|dyn:.+|fix:.+|nav:[0-9]+|tool:.+)$")
-# 组合串：[Ctrl+][Alt+][Shift+]+(F1-F12 | 单字母 | 数字 | Space)——任意键或组合
+# 组合串：[Ctrl+][Alt+][Shift+]+(F1-F24 | 单字母 | 数字 | Space | KeyboardEvent.code 原名)——任意键或组合
 # （Ctrl 非必须；须含普通键；修饰键顺序固定 Ctrl<Alt<Shift，与前端 eventCombo 归一化一致）
 _COMBO_RE = re.compile(
-    r"^(Ctrl\+)?(Alt\+)?(Shift\+)?(F([1-9]|1[0-2])|[A-Z]|[0-9]|Space)$")
+    r"^(Ctrl\+)?(Alt\+)?(Shift\+)?(F([1-9]|1[0-9]|2[0-4])|[A-Z]|[0-9]|Space|[A-Za-z][A-Za-z0-9]{1,24})$")
+
+# 纯修饰键（含左右版本）：组合串的「普通键」段不允许是它们（否则 "Alt" / "Ctrl+ShiftLeft"
+# 会绕过上面的正则——修饰键自身不能作为触发键）
+_MODIFIER_KEYS = {
+    "Ctrl", "Control", "Alt", "Shift", "Meta", "Win", "Super",
+    "ControlLeft", "ControlRight", "AltLeft", "AltRight",
+    "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight",
+}
 
 
 class ShortcutError(Exception):
@@ -92,8 +101,10 @@ def validate_shortcuts(shortcuts) -> None:
         if not _SLOT_RE.match(str(k)):
             raise ShortcutError("SHORTCUT_INVALID", f"非法槽位键：{k}")
         v = str(v)
-        if v and not _COMBO_RE.match(v):
-            raise ShortcutError("SHORTCUT_INVALID", f"非法组合键：{v}（须 [Ctrl+][Alt+][Shift+]+字母/数字/F键/空格，可省略修饰键）")
+        if v:
+            key = v.rsplit("+", 1)[-1]
+            if not _COMBO_RE.match(v) or key in _MODIFIER_KEYS:
+                raise ShortcutError("SHORTCUT_INVALID", f"非法组合键：{v}（须 [Ctrl+][Alt+][Shift+]+任意非修饰键，可省略修饰键）")
 
 
 def get_shortcuts() -> dict:

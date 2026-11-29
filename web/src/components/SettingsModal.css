@@ -6,7 +6,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(8, 10, 14, 0.55);
+  backdrop-filter: blur(4px);
   padding: 24px;
 }
 
@@ -19,8 +20,8 @@
   position: relative;   /* 定位上下文：右下角拉伸把手（.resize-grip）锚定面板角而非 mask 角 */
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+  border-radius: 14px;
+  box-shadow: 0 26px 72px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(0, 0, 0, 0.22);
   overflow: hidden;
 }
 
@@ -28,8 +29,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
+  padding: 15px 18px;
   border-bottom: 1px solid var(--border);
+  background: var(--panel);
   flex: 0 0 auto;
   cursor: move;        /* 拖拽把手（useDraggable）：标题栏即可拖动，关闭按钮仍优先 */
   user-select: none;
@@ -37,26 +39,44 @@
 }
 /* 拖拽进行中：提亮阴影强调「浮起」 */
 .settings-modal.is-dragging {
-  box-shadow: 0 26px 64px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
 }
 .settings-modal__title {
   margin: 0;
-  font-size: 16px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
   color: var(--text);
+}
+.settings-modal__title::before {
+  content: "";
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--accent);
+  flex: 0 0 auto;
 }
 .settings-modal__close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--panel);
   color: var(--muted);
   cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
-.settings-modal__close:hover { color: var(--text); border-color: var(--accent); }
+.settings-modal__close:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-lo);
+}
 
 /* 标题栏右上按钮组（全屏 + 关闭并排） */
 .settings-modal__head-btns {
@@ -70,18 +90,23 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--panel);
   color: var(--muted);
   cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
-.settings-modal__full:hover { color: var(--accent); border-color: var(--accent); }
+.settings-modal__full:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-lo); }
 
-/* 全屏态：铺满视口，直角贴近「窗口最大化」观感（100vw×100vh 自动跟随窗口 resize） */
-.settings-modal.is-fs { border-radius: 0; }
+/* 全屏态：铺满视口，直角贴近「窗口最大化」观感（100vw×100vh 自动跟随窗口 resize）
+   transform: none !important —— 取消拖拽残留的 translate，否则全屏面板会被拖拽偏移带到左/右屏外 */
+.settings-modal.is-fs {
+  border-radius: 0;
+  transform: none !important;
+}
 
 .settings-modal__body {
   display: flex;
@@ -95,10 +120,10 @@
 .settings-rail {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  width: 172px;
+  gap: 3px;
+  width: 178px;
   flex: 0 0 auto;
-  padding: 14px 10px;
+  padding: 16px 12px;
   border-right: 1px solid var(--border);
   background: var(--panel);
   overflow-y: auto;
@@ -106,10 +131,10 @@
 .settings-tab {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 9px;
+  padding: 9px 12px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   color: var(--muted);
   font-size: 13px;
@@ -117,30 +142,42 @@
   text-align: left;
   white-space: nowrap;
   font-family: var(--font-ui);
+  transition: background 0.15s, color 0.15s;
 }
 .settings-tab:hover { color: var(--text); background: var(--heading-active); }
 .settings-tab.active {
   background: var(--accent-lo);
   color: var(--accent);
-  border-color: var(--accent);
+  border-color: transparent;
   font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 /* 右侧内容区：铺满剩余宽度，内部滚动 */
 .settings-content {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 14px 18px 18px;
+  gap: 16px;
+  padding: 16px 22px 24px;
   overflow: auto;
   flex: 1 1 auto;
   min-width: 0;
+  scrollbar-gutter: stable;
 }
+.settings-content::-webkit-scrollbar { width: 10px; }
+.settings-content::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.settings-content::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: content-box; }
+.settings-content::-webkit-scrollbar-track { background: transparent; }
 
 .settings-notice {
-  font-size: 12px;
-  padding: 8px 12px;
-  border-radius: 6px;
+  font-size: 12.5px;
+  padding: 9px 12px;
+  border-radius: 8px;
   flex: 0 0 auto;
 }
 .settings-notice.ok { background: var(--accent-lo); color: var(--success); }
@@ -253,12 +290,28 @@
   gap: 10px;
 }
 .settings-sub__title {
-  margin: 6px 0 2px;
+  margin: 10px 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-size: 13px;
   font-weight: 700;
   color: var(--text);
 }
+.settings-sub__title::before {
+  content: "";
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
 .settings-sub__hint { font-weight: 400; color: var(--muted); font-size: 12px; }
+
+/* 设置页容器与分组标题（通用设置等页面复用） */
+.settings-display { padding-top: 4px; }
+.menu-vis-group { margin-top: 14px; }
+.menu-vis-group__title { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
 
 .menu-list {
   display: flex;
@@ -280,11 +333,17 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 10px 12px;
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   font-size: 13px;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+.menu-item:hover,
+.tool-item:hover {
+  border-color: var(--border-strong, var(--accent));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 .menu-item__dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
 .menu-item__name { font-weight: 600; color: var(--text); flex: 0 0 auto; }
@@ -465,26 +524,6 @@
 .tool-item__name { font-weight: 600; color: var(--text); flex: 0 0 auto; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-item__meta { flex: 1 1 auto; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-item__use { flex: 0 0 auto; max-width: 240px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* ================= 菜单栏展示（1 显示 / 0 隐藏 开关列表） ================= */
-.settings-display { padding-top: 4px; }
-.menu-vis-group { margin-top: 14px; }
-.menu-vis-group__title { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
-.menu-vis-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--entry-bg);
-  margin-bottom: 6px;
-  cursor: pointer;
-}
-.menu-vis-row:hover { border-color: var(--accent); }
-.menu-vis-row input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
-.menu-vis-row__name { flex: 0 0 auto; font-size: 13px; font-weight: 600; color: var(--text); }
-.menu-vis-row__hint { margin-left: auto; font-size: 11px; color: var(--muted); }
 
 /* ================= 快捷键设置（槽位→组合 录入行 + 录键控件） ================= */
 .settings-shortcuts { padding-top: 4px; display: flex; flex-direction: column; gap: 4px; }
@@ -722,3 +761,14 @@
   background: var(--accent);
   transition: width 0.2s ease;
 }
+
+/* ================= 统一控件焦点与勾选样式（设置各页通用） ================= */
+.settings-modal input:not([type="checkbox"]):not([type="color"]):not([type="radio"]):focus,
+.settings-modal select:focus,
+.settings-modal textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-lo);
+}
+.settings-modal input[type="checkbox"],
+.settings-modal input[type="radio"] { accent-color: var(--accent); }

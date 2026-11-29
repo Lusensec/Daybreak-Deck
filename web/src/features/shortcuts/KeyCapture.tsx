@@ -37,7 +37,7 @@ export function KeyCapture({ slotKey, dynMenus, fixMenus, conflict, toolCombo }:
       if (e.key === "Escape") { setRecording(false); setHint(""); return; }
       const combo = eventCombo(e);
       if (!combo) {
-        setHint("请按有效键（如 K / F5 / 空格，或 带修饰键组合；Esc 取消）");
+        setHint("请按一个非修饰键（Esc 取消）");
         return;
       }
       setRecording(false);

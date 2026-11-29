@@ -1,12 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { X } from "lucide-react";
 import { connectBridge, fetchBridgeToken, sendCommand } from "../../services/ws";
-import { bindMenuEvents } from "../menu/store";
-import { FloatingMenuCanvas, renderMenuContent, isFixedMenu, menuDotColor } from "./menuContent";
+import { bindMenuEvents, useMenuStore } from "../menu/store";
+import { ToastHost } from "../../components/toast";
+import { PromptDialogHost } from "../../components/PromptDialog";
+import { useSettingsModal } from "../../store/settingsModal";
+import { FloatingMenuCanvas, renderMenuContent, isFixedMenu } from "./menuContent";
 import { FLOAT_MIN } from "./detachStore";
 import "./FloatingWindow.css";
 
 const BRIDGE_HOSTED = !import.meta.env.DEV;
+/** 设置模态框与主窗口同源懒加载（浮窗里点「＋添加工具」/右键重命名也要能正常工作） */
+const SettingsModalLazy = lazy(() =>
+  import("../../components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
 
 /**
  * 原生浮动子窗口页面（v2.3.2）。
@@ -20,15 +28,30 @@ const BRIDGE_HOSTED = !import.meta.env.DEV;
  *  - 正文复用 FloatingMenuCanvas（kind=nav 时定位到该导航）或固定菜单页面。
  */
 export default function FloatShell() {
-  const q = new URLSearchParams(window.location.search);
-  const key = q.get("key") ?? "";
-  const rawKind = q.get("kind");
+  // 参数在挂载时冻结：浮窗内若发生路由跳转（如首页卡片），window.location.search 变化
+  // 也不会把 kind/key/menu 冲掉导致窗口内容错乱。
+  const [params] = useState(() => new URLSearchParams(window.location.search));
+  const key = params.get("key") ?? "";
+  const rawKind = params.get("kind");
   const kind = rawKind === "nav" ? "nav" : rawKind === "browser" ? "browser" : "menu";
-  const menu = q.get("menu") ?? "首页";
-  const nav = q.get("nav") ?? "首页";
-  const url = q.get("url") ?? "";
-  const label = q.get("label") ?? (key || menu);
+  const menu = params.get("menu") ?? "首页";
+  const nav = params.get("nav") ?? "首页";
+  const url = params.get("url") ?? "";
+  const label = params.get("label") ?? (key || menu);
+  // 订阅菜单数据：首帧菜单未加载时先显示默认蓝点，数据到达/改色后自动更新
+  const menus = useMenuStore((s) => s.menus);
+  const dotColor = menus.find((m) => m.name === menu)?.menu_color || "#2980b9";
+  const { open: settingsOpen, closeModal } = useSettingsModal();
   const closeAfterResize = useRef<null | (() => void)>(null);
+  const loc = useLocation();
+  const navigate = useNavigate();
+
+  // 浮窗内的 SPA 跳转（如「首页」卡片）会丢掉查询串；补回 float=1，避免刷新后把
+  // 独立子窗口变回主界面（内容仍由上面冻结的参数决定，这里只是保住 URL 身份）。
+  useEffect(() => {
+    if (loc.search.includes("float=1")) return;
+    navigate({ pathname: loc.pathname, search: `?${params.toString()}` }, { replace: true });
+  }, [loc.pathname, loc.search, navigate, params]);
 
   // 桥接引导：取 token → 连 SSE → 拉菜单数据（与 AppShell 的生产模式逻辑一致）
   useEffect(() => {
@@ -204,7 +227,7 @@ export default function FloatShell() {
         }}
         title="按住拖动窗口 · 双击 全屏/还原"
       >
-        <span className="float-window__dot" style={{ background: menuDotColor(menu) }} />
+        <span className="float-window__dot" style={{ background: dotColor }} />
         <span className="float-window__title">{label}</span>
         <button className="float-window__close" title="关闭子窗口" onClick={closeSelf}>
           <X size={15} />
@@ -229,6 +252,14 @@ export default function FloatShell() {
         onPointerDown={startResize}
         title="拖动拉伸（最小 420×300）"
       />
+      {/* v2.3.5：与主窗口一致的全局宿主 —— 否则浮窗里的「＋添加工具」、右键重命名、操作提示都无反应 */}
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsModalLazy open={settingsOpen} onClose={closeModal} />
+        </Suspense>
+      ) : null}
+      <ToastHost />
+      <PromptDialogHost />
     </div>
   );
 }
@@ -263,6 +294,8 @@ function FloatBrowser({ floatKey, url }: { floatKey: string; url: string }) {
         return;
       }
       void sendCommand("browser.attach_float", { key: floatKey, url, rect }).catch(() => {
+        // 宿主可能已创建但本次 attach/navigate 失败：先隐藏，避免原生控件盖住 iframe 回退
+        void sendCommand("browser.hide_float", { key: floatKey }).catch(() => {});
         if (alive) setFailed(true);
       });
     };

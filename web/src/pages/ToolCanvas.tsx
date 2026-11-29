@@ -264,6 +264,14 @@ export function ToolCanvas() {
           <span className="tool-canvas__sep">/</span>
           <span>{nav}</span>
         </span>
+        <button
+          className="tool-canvas__add-btn"
+          title={`在「${menu} / ${nav}」下添加工具`}
+          onClick={() => openSettings({ tab: "tools", menu, nav })}
+        >
+          <Plus size={14} />
+          添加工具
+        </button>
       </div>
 
       {loading ? (

@@ -16,7 +16,7 @@
   padding: 0 12px;
   height: var(--top-row-h);   /* 与左侧侧栏头部同行高，保证上下边界严格对齐 */
   flex: 0 0 auto;
-  background: var(--bg);
+  background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
 /* v2.2.4：原顶栏品牌区（.menu-brand —— logo / 破晓·工具箱 / 版本号 / 已连接状态）
@@ -348,6 +348,29 @@
   min-height: 0;
   overflow: auto;
   padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+/* 主壳层：侧栏右边框交给内容列各行绘制，避免与内容区左边框叠加成 2px 双线 */
+.app-body > .side-nav { border-right: 0; }
+/* 内容区圆角容器：顶栏/导航行的下边框交给内容区边框承担，避免圆角处出现双线 */
+.content-col > .menu-bar {
+  border-bottom: 0;
+  border-left: 1px solid var(--border);
+}
+.content-col > .nav-bar-row {
+  border-top: 1px solid var(--border);
+  border-left: 1px solid var(--border);
+  border-bottom: 0;
+  background: var(--panel);
+}
+
+/* 浏览器页：地址栏与网页铺满内容区（取消内边距、外框与圆角，仅保留左侧分隔线） */
+.content--flush {
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
 }
 
 /* v2.2.2：隐藏滚动条滑块（滚动功能保留）。

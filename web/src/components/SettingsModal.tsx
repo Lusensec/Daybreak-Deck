@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Eye, Wrench, Keyboard, Download, Star, Menu, List, Settings, Sun, Moon, Monitor } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Keyboard, Download, Star, Menu, List, Settings, Sun, Moon, Monitor } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { AboutDialog } from "./AboutDialog";
 import { useToast } from "./toast";
@@ -17,7 +17,7 @@ import { useShortcutsStore } from "../features/shortcuts/store";
 import { findConflicts, SLOT_PANEL, defaultToolCombo, slotDyn, slotNav, slotTool } from "../features/shortcuts/shortcuts";
 import "./SettingsModal.css";
 
-export type TabKey = "general" | "menus" | "navs" | "tools" | "display" | "shortcuts" | "update";
+export type TabKey = "general" | "menus" | "navs" | "tools" | "shortcuts" | "update";
 
 /** 更新检查的固定 GitHub 仓库（「更新设置」已无仓库配置 UI；
  *  必须与 bridge/update_service.DEFAULT_REPO 保持一致 —— 后端回退链的最终兜底）。 */
@@ -29,8 +29,6 @@ interface MenuInfo {
   menu_color: string;
   navigation_bar_name: string[];
   tool_count: number;
-  /** 显隐参数：1 显示 / 0 隐藏（缺省 1） */
-  menu_visible?: number;
 }
 
 interface ToolInfo {
@@ -48,7 +46,7 @@ const RUN_TYPES = ["直接打开", "命令行打开", "文件夹打开", "链接
 /**
  * 工具箱设置模态框（可拖拽/单向拉伸，右侧按钮 / 首页卡 点击打开）。
  * 标签页：
- *  通用设置（默认打开页） → 菜单栏管理 → 导航栏管理 → 工具管理 → 菜单栏展示 → 快捷键设置 → 更新检查
+ *  通用设置（默认打开页） → 菜单栏管理 → 导航栏管理 → 工具管理 → 快捷键设置 → 更新检查
  *  - 菜单栏管理页：菜单栏列表（行点击选中 / 改名 / 删除）+ 新增菜单栏行
  *  - 导航栏管理页：菜单栏下拉（选归属）+ 导航列表（行点击选中 / 改名 / 删除）+ 新增导航行
  *  - 工具管理页：菜单/导航 双下拉 + 新增表单 + 按导航过滤列表；改名删除亦可走顶栏右键菜单
@@ -450,7 +448,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "menus", label: "菜单栏管理", icon: Menu },
     { key: "navs", label: "导航栏管理", icon: List },
     { key: "tools", label: "工具管理", icon: Wrench },
-    { key: "display", label: "菜单栏展示", icon: Eye },
     { key: "shortcuts", label: "快捷键设置", icon: Keyboard },
     { key: "update", label: "更新检查", icon: Download },
   ];
@@ -832,7 +829,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               默认组合按当前菜单顺序生成（Ctrl+N / Ctrl+Alt+N / Ctrl+Shift+N / Ctrl+Space），改键落盘 */}
           {tab === "shortcuts" ? (
             <div className="settings-shortcuts">
-              <h3 className="settings-sub__title">快捷键设置 <span className="settings-sub__hint">（任意键或组合键均可，Ctrl 非必须；点按键重新录制，点 ✕ 停用；⚠ 表示多槽位撞车，后按者先响应）</span></h3>
+              <h3 className="settings-sub__title">快捷键设置 <span className="settings-sub__hint">（任意键或组合键均可，Ctrl 非必须；点按键重新录制，点 ✕ 停用；⚠ 表示多槽位撞车，后按者先响应；带 Ctrl/Alt/Shift 的组合为系统全局热键，应用未聚焦也生效，单键仅应用内生效）</span></h3>
 
               <div className="sc-group">
                 <div className="sc-group__title">面板</div>
@@ -890,34 +887,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     </div>
                   );
                 })}
-              </div>
-            </div>
-          ) : null}
-
-          {/* ================= 菜单栏展示（config.json 参数：1 显示 / 0 隐藏，即时生效） =================
-              v2.1.3：系统固定菜单栏已移除（固定入口只剩首页，不可隐藏）；
-              此处只管理用户菜单栏的各项 menu_visible */}
-          {tab === "display" ? (
-            <div className="settings-display">
-              <h3 className="settings-sub__title">菜单栏展示 <span className="settings-sub__hint">（参数 1 显示 / 0 隐藏，保存于 config.json，即时生效）</span></h3>
-
-              <div className="menu-vis-group">
-                <div className="menu-vis-group__title">用户菜单栏</div>
-                {menus.length === 0 ? <div className="menu-list__empty">暂无菜单栏（先到「工具管理」添加）</div> : null}
-                {menus.map((m) => (
-                  <label key={m.name} className="menu-vis-row">
-                    <input
-                      type="checkbox"
-                      checked={(m.menu_visible ?? 1) !== 0}
-                      onChange={(e) => void run(
-                        () => sendCommand("menu.set_visible", { name: m.name, visible: e.target.checked }),
-                        `菜单栏「${m.name}」已${e.target.checked ? "显示" : "隐藏"}`
-                      )}
-                    />
-                    <span className="menu-vis-row__name">{m.name}</span>
-                    <span className="menu-vis-row__hint">{m.tool_count} 个工具 · menu_visible = {(m.menu_visible ?? 1) ? 1 : 0}</span>
-                  </label>
-                ))}
               </div>
             </div>
           ) : null}
