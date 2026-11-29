@@ -21,7 +21,13 @@ export type TabKey = "general" | "menus" | "navs" | "tools" | "shortcuts" | "upd
 
 /** 更新检查的固定 GitHub 仓库（「更新设置」已无仓库配置 UI；
  *  必须与 bridge/update_service.DEFAULT_REPO 保持一致 —— 后端回退链的最终兜底）。 */
-const UPDATE_REPO = "Lusensec/Daybreak-Toolbox";
+// 更新源 → 仓库（GitHub 为主，Gitee 为镜像；与 bridge/update_service.py 默认值一致）
+const UPDATE_REPOS = {
+  github: "Lusensec/Daybreak-Toolbox",
+  gitee: "lusensec/Daybreak-Toolbox",
+} as const;
+type UpdateSource = keyof typeof UPDATE_REPOS;
+const UPDATE_REPO = UPDATE_REPOS.github;
 
 interface MenuInfo {
   name: string;
@@ -271,6 +277,31 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [upPercent, setUpPercent] = useState(0);
   const [upPath, setUpPath] = useState("");
   const [upInstalling, setUpInstalling] = useState(false);
+  // 更新源：默认 GitHub；可在下方切换为 Gitee（镜像仓库，解决 GitHub 网络不可达）
+  const [upSource, setUpSource] = useState<UpdateSource>("github");
+
+  // 打开设置时读取已保存的更新源
+  useEffect(() => {
+    if (!open) return;
+    void sendCommand("update.repo.get", {})
+      .then((r) => {
+        const s = String((r as { source?: string }).source ?? "");
+        if (s === "github" || s === "gitee") setUpSource(s);
+      })
+      .catch(() => { /* 读取失败用默认 GitHub */ });
+  }, [open]);
+
+  async function changeSource(src: UpdateSource) {
+    if (src === upSource) return;
+    setUpSource(src);
+    setUpResult({ kind: "idle" });
+    setUpPath("");
+    try {
+      await sendCommand("update.source.save", { source: src });
+    } catch (e) {
+      toast.err(`保存更新源失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
 
   async function checkUpdate() {
     setUpChecking(true);
@@ -278,14 +309,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     setUpDownloading(false);
     setUpPercent(0);
     try {
-      const r = await sendCommand("update.check", {});
+      const r = await sendCommand("update.check", { source: upSource });
       if (r.has_update) {
         // 取可自动安装的 Windows 资产（后端按命名约定筛选；非 win 平台仅给链接）
         let asset: UpAsset | null = null;
         let platform = "";
         try {
           const [pick, env] = await Promise.all([
-            sendCommand("update.pick_asset", {}) as Promise<{ asset?: UpAsset | null }>,
+            sendCommand("update.pick_asset", { source: upSource }) as Promise<{ asset?: UpAsset | null }>,
             sendCommand("app.env", {}) as Promise<{ platform?: string }>,
           ]);
           asset = pick.asset ?? null;
@@ -297,7 +328,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           url: String(r.release_url ?? ""), asset, platform,
         });
       } else {
-        setUpResult({ kind: "ok", msg: `已是最新版本 ${String(r.local_version)}${r.latest_version ? `（GitHub 最新 ${String(r.latest_version)}）` : ""}` });
+        const name = upSource === "gitee" ? "Gitee" : "GitHub";
+        setUpResult({ kind: "ok", msg: `已是最新版本 ${String(r.local_version)}${r.latest_version ? `（${name} 最新 ${String(r.latest_version)}）` : ""}` });
       }
     } catch (e) {
       setUpResult({ kind: "err", msg: e instanceof Error ? e.message : String(e) });
@@ -895,13 +927,31 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}
           {tab === "update" ? (
             <div className="settings-update">
-              <h3 className="settings-sub__title">检查更新 <span className="settings-sub__hint">（检查内置仓库 {UPDATE_REPO} 的最新 Release，与本地版本对比）</span></h3>
+              <h3 className="settings-sub__title">检查更新 <span className="settings-sub__hint">（默认 GitHub，可切换 Gitee 镜像；与本地版本对比）</span></h3>
+
+              <div className="up-source">
+                <span className="up-source__label">更新源</span>
+                <div className="up-source__seg">
+                  {(["github", "gitee"] as const).map((src) => (
+                    <button
+                      key={src}
+                      type="button"
+                      className={"up-source__btn" + (upSource === src ? " is-active" : "")}
+                      onClick={() => void changeSource(src)}
+                      title={src === "gitee" ? "使用 Gitee 镜像仓库检查（适合无法访问 GitHub 的网络）" : "使用 GitHub 官方仓库检查"}
+                    >
+                      {src === "gitee" ? "Gitee" : "GitHub"}
+                    </button>
+                  ))}
+                </div>
+                <span className="settings-sub__hint">{UPDATE_REPOS[upSource]}</span>
+              </div>
 
               <div className="form-row">
                 <button
                   className="form-btn primary"
                   disabled={upChecking}
-                  title="检查 GitHub 是否有新版本"
+                  title={`检查 ${upSource === "gitee" ? "Gitee" : "GitHub"} 是否有新版本`}
                   onClick={() => void checkUpdate()}
                 >
                   {upChecking ? <RefreshCw size={13} className="spin" /> : <Download size={13} />} 检查更新
@@ -934,7 +984,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                           <button
                             className="form-btn primary"
                             disabled={upDownloading}
-                            title="从 GitHub 下载安装包到应用 updates/ 目录"
+                            title="从当前更新源下载安装包到应用 updates/ 目录"
                             onClick={() => void startDownload()}
                           >
                             {upDownloading ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
@@ -966,7 +1016,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     </>
                   ) : (
                     <p className="up-install__note">
-                      当前平台暂不支持程序内自动安装，请点上方「查看更新内容」前往 GitHub 手动下载。
+                      当前平台暂不支持程序内自动安装，请点上方「查看更新内容」前往 {upSource === "gitee" ? "Gitee" : "GitHub"} 手动下载。
                     </p>
                   )}
                 </div>

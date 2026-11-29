@@ -772,3 +772,38 @@
 }
 .settings-modal input[type="checkbox"],
 .settings-modal input[type="radio"] { accent-color: var(--accent); }
+
+/* ================= 更新源选择（GitHub / Gitee 分段按钮） ================= */
+.up-source {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 0 4px;
+  flex-wrap: wrap;
+}
+.up-source__label { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.up-source__seg {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+}
+.up-source__btn {
+  height: 26px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.up-source__btn:hover { color: var(--text); }
+.up-source__btn.is-active {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}

@@ -13,12 +13,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-#: 应用当前版本（检查更新时与 GitHub latest Release 对比）
-APP_VERSION = "2.3.7"
+#: 应用当前版本（检查更新时与 Release latest 对比）
+APP_VERSION = "2.3.8"
 
-#: 内置默认 GitHub 仓库（检查更新回退值）。前端「更新设置」不再提供仓库配置 UI，
-#: 未传/未配置仓库时检查此仓库；与 web 端 SettingsModal 的 UPDATE_REPO 常量保持一致。
-DEFAULT_REPO = "Lusensec/Daybreak-Toolbox"
+#: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
+DEFAULT_SOURCE = "github"
+_SOURCES = ("github", "gitee")
+
+#: 内置默认仓库（检查更新回退值）。未配置仓库时按更新源检查对应仓库。
+DEFAULT_REPO = "Lusensec/Daybreak-Toolbox"          # GitHub
+GITEE_REPO = "lusensec/Daybreak-Toolbox"            # Gitee（镜像仓库）
 
 import sys as _sys
 
@@ -52,38 +56,71 @@ def set_root(root: str) -> None:
 
 # ---------------------------------------------------------------- 仓库配置
 
-def get_repo() -> str:
-    """已配置的 GitHub 仓库（owner/repo）；未配置返回空串。"""
+def _read_cfg() -> dict:
+    """读 config/update.json（repo / source）；缺失→空表，损坏→抛错。"""
     try:
         with open(_UPDATE_FILE, encoding="utf-8") as f:
-            return str((json.load(f) or {}).get("repo") or "")
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except FileNotFoundError:
-        return ""
+        return {}
     except (json.JSONDecodeError, OSError):
         raise UpdateError("UPDATE_CONFIG_CORRUPT", "更新配置损坏（config/update.json）")
 
 
-def save_repo(repo: str) -> str:
-    """保存 GitHub 仓库地址（owner/repo；空串 = 清空配置）。"""
-    repo = (repo or "").strip()
-    if repo and not _REPO_RE.match(repo):
-        raise UpdateError("UPDATE_REPO_INVALID", "仓库地址须为 owner/repo 形式（如 myuser/daybreak-toolbox）")
+def _write_cfg(cfg: dict) -> None:
     os.makedirs(os.path.dirname(_UPDATE_FILE), exist_ok=True)
     tmp = _UPDATE_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"repo": repo}, f, ensure_ascii=False, indent=2)
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
     os.replace(tmp, _UPDATE_FILE)
+
+
+def get_source() -> str:
+    """当前更新源：github（默认）/ gitee。"""
+    src = str(_read_cfg().get("source") or "").strip().lower()
+    return src if src in _SOURCES else DEFAULT_SOURCE
+
+
+def save_source(source: str) -> str:
+    """保存更新源（github / gitee）。"""
+    src = (source or "").strip().lower()
+    if src not in _SOURCES:
+        raise UpdateError("UPDATE_SOURCE_INVALID", "更新源仅支持 github / gitee")
+    cfg = _read_cfg()
+    cfg["source"] = src
+    _write_cfg(cfg)
+    return src
+
+
+def default_repo(source: str) -> str:
+    return GITEE_REPO if source == "gitee" else DEFAULT_REPO
+
+
+def get_repo() -> str:
+    """已配置的仓库（owner/repo）；未配置返回空串。"""
+    return str(_read_cfg().get("repo") or "")
+
+
+def save_repo(repo: str) -> str:
+    """保存仓库地址（owner/repo；空串 = 清空配置），保留更新源设置。"""
+    repo = (repo or "").strip()
+    if repo and not _REPO_RE.match(repo):
+        raise UpdateError("UPDATE_REPO_INVALID", "仓库地址须为 owner/repo 形式（如 myuser/daybreak-toolbox）")
+    cfg = _read_cfg()
+    cfg["repo"] = repo
+    _write_cfg(cfg)
     return repo
 
 
 # ---------------------------------------------------------------- 检查更新
 
-def _http_get_json(url: str, timeout: int = 15) -> dict:
-    """GET JSON（GitHub API）。抽出来便于测试 monkeypatch。"""
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "daybreak-toolbox-update-check",
-        "Accept": "application/vnd.github+json",
-    })
+def _http_get_json(url: str, source: str = "github", timeout: int = 15) -> dict:
+    """GET JSON（GitHub / Gitee OpenAPI）。抽出来便于测试 monkeypatch。"""
+    headers = {"User-Agent": "daybreak-toolbox-update-check"}
+    if source == "github":
+        headers["Accept"] = "application/vnd.github+json"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
@@ -94,14 +131,20 @@ def _parse_version(v) -> tuple | None:
     return tuple(int(n) for n in nums) if nums else None
 
 
-def check_update(repo: str) -> dict:
-    """对比本地 APP_VERSION 与 GitHub latest Release（阻塞调用，main 里走 to_thread）。
+def check_update(repo: str = "", source: str = "") -> dict:
+    """对比本地 APP_VERSION 与所选更新源的 latest Release（阻塞调用，main 里走 to_thread）。
 
-    仓库回退链：入参 repo → 已存配置（config/update.json）→ 内置 DEFAULT_REPO。
-    前端「更新设置」已无仓库配置 UI，通常发空入参走 DEFAULT_REPO。"""
-    repo = (repo or "").strip() or get_repo().strip() or DEFAULT_REPO
+    仓库回退链：入参 repo → 已存配置（config/update.json）→ 对应内置仓库。
+    更新源回退链：入参 source → 已存配置 → 默认 github。"""
+    src = (source or "").strip().lower()
+    if src not in _SOURCES:
+        src = get_source()
+    repo = (repo or "").strip() or get_repo().strip() or default_repo(src)
+    platform = "Gitee" if src == "gitee" else "GitHub"
+    api = (f"https://gitee.com/api/v5/repos/{repo}/releases/latest" if src == "gitee"
+           else f"https://api.github.com/repos/{repo}/releases/latest")
     try:
-        data = _http_get_json(f"https://api.github.com/repos/{repo}/releases/latest")
+        data = _http_get_json(api, src)
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -109,12 +152,13 @@ def check_update(repo: str) -> dict:
         except Exception:
             pass
         if e.code == 404:
-            raise UpdateError("UPDATE_FETCH_FAILED", "仓库不存在 / 私有 / 尚无 Release（在 GitHub 仓库的 Releases 里发布一个后重试）")
+            raise UpdateError("UPDATE_FETCH_FAILED",
+                              f"{platform} 仓库不存在 / 私有 / 尚无 Release（请先发布一个 Release 后重试）")
         if e.code == 403 and "rate limit" in body:
-            raise UpdateError("UPDATE_FETCH_FAILED", "GitHub API 限流（未认证 60 次/小时），稍后再试")
-        raise UpdateError("UPDATE_FETCH_FAILED", f"GitHub API 请求失败（HTTP {e.code}）")
+            raise UpdateError("UPDATE_FETCH_FAILED", f"{platform} API 限流，稍后再试")
+        raise UpdateError("UPDATE_FETCH_FAILED", f"{platform} API 请求失败（HTTP {e.code}）")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise UpdateError("UPDATE_FETCH_FAILED", f"无法连接 GitHub：{e}")
+        raise UpdateError("UPDATE_FETCH_FAILED", f"无法连接 {platform}：{e}")
 
     tag = str(data.get("tag_name") or data.get("name") or "").strip()
     lv, gv = _parse_version(APP_VERSION), _parse_version(tag)
@@ -122,16 +166,19 @@ def check_update(repo: str) -> dict:
         has_update = gv > lv
     else:  # 版本号不可解析：不做判断，UI 展示两侧版本由用户自行比较
         has_update = False
+    site = "gitee.com" if src == "gitee" else "github.com"
+    rel_url = str(data.get("html_url") or "").strip() or f"https://{site}/{repo}/releases/tag/{tag}"
     return {
         "ok": True,
+        "source": src,
         "local_version": APP_VERSION,
         "repo": repo,
         "latest_version": tag,
         "release_name": data.get("name"),
-        "release_url": data.get("html_url"),
-        "published_at": data.get("published_at"),
+        "release_url": rel_url,
+        "published_at": data.get("published_at") or data.get("released_at") or data.get("created_at"),
         "has_update": has_update,
-        "repo_url": f"https://github.com/{repo}",
+        "repo_url": f"https://{site}/{repo}",
         # v2.2.4：Release 资产清单（供程序内一键下载安装；仅暴露必要字段）
         "assets": [
             {
@@ -172,13 +219,13 @@ def installer_dest(asset_name: str) -> str:
 def _http_download_file(url: str, dest: str, progress) -> str:
     """流式 GET → dest；progress(downloaded, total) 回调（阻塞调用，main 里走 to_thread）。
 
-    只接受 https + GitHub 官方下载域名，防止 Release 资产 URL 被篡改后下载任意文件执行。"""
+    只接受 https + GitHub / Gitee 官方下载域名，防止 Release 资产 URL 被篡改后下载任意文件执行。"""
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or not (
-        host == "github.com" or host.endswith(".githubusercontent.com")
-    ):
-        raise UpdateError("UPDATE_URL_INVALID", "下载链接不是 GitHub 官方地址，已拒绝")
+    allowed = host == "github.com" or host.endswith(".githubusercontent.com") \
+        or host == "gitee.com" or host.endswith(".gitee.com")
+    if parsed.scheme != "https" or not allowed:
+        raise UpdateError("UPDATE_URL_INVALID", "下载链接不是 GitHub / Gitee 官方地址，已拒绝")
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     tmp = dest + ".part"
     req = urllib.request.Request(url, headers={"User-Agent": "daybreak-toolbox-updater"})
@@ -236,6 +283,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.8":
+"""
+更新与稳定性优化：
+1、新增 Gitee 公开镜像仓库（https://gitee.com/lusensec/Daybreak-Toolbox），后续版本同步推送 GitHub / Gitee
+2、更新设置新增「更新源」切换（GitHub / Gitee，默认 GitHub），适合无法直连 GitHub 的网络环境
+3、检查更新、程序内下载安装、Release 链接均跟随所选更新源
+4、修复最小化到托盘后用全局快捷键唤回主窗口偶发白屏的问题（强制重绘 WebView2）
+5、工具页「添加工具」入口与导航栏滚轮横向滚动等 v2.3.7 优化一并纳入
+""",
     "v2.3.7":
 """
 工具页与交互优化：

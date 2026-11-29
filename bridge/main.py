@@ -44,8 +44,10 @@ from .update_service import (
     download_installer,
     start_install,
     get_repo,
+    get_source,
     get_update_record_content,
     save_repo,
+    save_source,
 )
 from .shortcut_service import get_shortcuts, set_shortcuts, ShortcutError
 from .tray import start_tray
@@ -288,7 +290,7 @@ def _register_builtin_commands() -> None:
 
     # ---- 更新设置（config/update.json 仓库配置 + GitHub latest Release 检查）----
     async def _update_repo_get(p, _ws):
-        return {"repo": get_repo(), "local_version": APP_VERSION}
+        return {"repo": get_repo(), "source": get_source(), "local_version": APP_VERSION}
 
     async def _update_repo_save(p, _ws):
         try:
@@ -297,10 +299,18 @@ def _register_builtin_commands() -> None:
             raise BridgeError(e.code, e.message)
         return {"ok": True, "repo": repo}
 
+    async def _update_source_save(p, _ws):
+        try:
+            src = save_source(str(p.get("source") or ""))
+        except UpdateError as e:
+            raise BridgeError(e.code, e.message)
+        return {"ok": True, "source": src}
+
     async def _update_check(p, _ws):
         try:
-            # 仓库回退链在 service 内（入参 → 已存配置 → 内置 DEFAULT_REPO）；前端通常发空入参
-            return await asyncio.to_thread(check_update, (p.get("repo") or ""))  # 阻塞 HTTP → worker 线程
+            # 仓库/更新源回退链在 service 内（入参 → 已存配置 → 内置默认）
+            return await asyncio.to_thread(check_update, (p.get("repo") or ""),
+                                           str(p.get("source") or ""))
         except UpdateError as e:
             raise BridgeError(e.code, e.message)
 
@@ -336,7 +346,8 @@ def _register_builtin_commands() -> None:
 
     async def _update_pick_asset(p, _ws):
         try:
-            r = await asyncio.to_thread(check_update, (p.get("repo") or ""))
+            r = await asyncio.to_thread(check_update, (p.get("repo") or ""),
+                                        str(p.get("source") or ""))
             return {"ok": True, "asset": pick_installer_asset(r.get("assets") or []),
                     "latest_version": r.get("latest_version")}
         except UpdateError as e:
@@ -354,6 +365,7 @@ def _register_builtin_commands() -> None:
 
     _bus.register("update.repo.get", _update_repo_get)
     _bus.register("update.repo.save", _update_repo_save)
+    _bus.register("update.source.save", _update_source_save)
     _bus.register("update.check", _update_check)
     _bus.register("update.pick_asset", _update_pick_asset)
     _bus.register("update.download", _update_download)
@@ -1638,6 +1650,23 @@ def set_window_background(r, g, b) -> dict:
     return {"ok": True, "rgb": [int(r), int(g), int(b)], "applied": "async(ui-thread)"}
 
 
+def _repaint_window(h) -> None:
+    """WebView2 在「最小化 / 隐藏 → 重新显示」后偶发白屏：请求整窗（含子窗口）重绘。
+
+    不改窗口几何，避免破坏最大化状态；显示后延迟再补一次，覆盖 WebView2 恢复首帧较慢的情况。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        RDW = 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400  # INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW|FRAME
+        SWP = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
+        user32.RedrawWindow(h, None, None, RDW)
+        user32.SetWindowPos(h, 0, 0, 0, 0, 0, SWP)
+    except Exception:
+        pass
+
+
 def _restore_window() -> bool:
     """v2.0.15 托盘「打开…」菜单项：已有窗口 → 还原显示并前置（最小化驻留态唤回）；
     无窗口（服务形态）→ 返回 False，托盘退回 webbrowser 打开浏览器页（旧行为）。"""
@@ -1651,6 +1680,8 @@ def _restore_window() -> bool:
             h = _handle_int(w)
             user32.ShowWindow(h, 9)  # SW_RESTORE
             user32.SetForegroundWindow(h)
+            _repaint_window(h)
+            threading.Timer(0.08, lambda: _repaint_window(h)).start()
         else:
             w.restore()
         return True

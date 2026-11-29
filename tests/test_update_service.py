@@ -65,6 +65,19 @@ class RepoConfigTest(_IsolatedTestCase):
             us.get_repo()
         self.assertEqual(cm.exception.code, "UPDATE_CONFIG_CORRUPT")
 
+    def test_source_default_and_roundtrip(self):
+        self.assertEqual(us.get_source(), "github")
+        us.save_source("gitee")
+        self.assertEqual(us.get_source(), "gitee")
+        us.save_repo("owner/repo")  # 保存仓库不应覆盖更新源
+        with open(os.path.join(self._tmp.name, "config", "update.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"source": "gitee", "repo": "owner/repo"})
+
+    def test_invalid_source_rejected(self):
+        with self.assertRaises(us.UpdateError) as cm:
+            us.save_source("gitlab")
+        self.assertEqual(cm.exception.code, "UPDATE_SOURCE_INVALID")
+
 
 class CheckUpdateTest(_IsolatedTestCase):
     def test_newer_release_has_update(self):
@@ -127,6 +140,13 @@ class CheckUpdateTest(_IsolatedTestCase):
         with self.assertRaises(us.UpdateError) as cm:
             us.check_update("owner/repo")
         self.assertEqual(cm.exception.code, "UPDATE_FETCH_FAILED")
+
+    def test_gitee_source_switches_api_and_repo_url(self):
+        self._fake_http({"owner/repo": {"tag_name": "v1.0.0"}})
+        r = us.check_update("owner/repo", "gitee")
+        self.assertEqual(r["source"], "gitee")
+        self.assertEqual(r["repo_url"], "https://gitee.com/owner/repo")
+        self.assertTrue(r["release_url"].startswith("https://gitee.com/owner/repo/releases/tag/"))
 
 
 class InstallAssetTest(_IsolatedTestCase):
