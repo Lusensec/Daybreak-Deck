@@ -55,7 +55,9 @@ Name: "{group}\Daybreak Toolbox"; Filename: "{app}\DaybreakToolbox.exe"
 Name: "{autodesktop}\Daybreak Toolbox"; Filename: "{app}\DaybreakToolbox.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\DaybreakToolbox.exe"; Description: "现在运行 破晓·工具箱"; Flags: nowait postinstall skipifsilent
+; v2.3.14：去掉 skipifsilent —— 应用内更新走 /VERYSILENT 静默安装，装完必须自动拉起新版本；
+; 交互安装时该行仍作为「现在运行」复选框（postinstall）。
+Filename: "{app}\DaybreakToolbox.exe"; Description: "现在运行 破晓·工具箱"; Flags: nowait postinstall
 
 [UninstallDelete]
 ; 有意不自动清理 config/ 与 daybreak.log（用户数据：菜单/工具配置）——卸载后保留在安装目录，可手动删除

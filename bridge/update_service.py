@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.13"
+APP_VERSION = "2.3.14"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -263,11 +263,11 @@ def download_installer(asset: dict, progress=None) -> str:
 
 
 def start_install(path: str) -> None:
-    """启动 Inno Setup 安装包（静默 / 关闭占用进程 / 装完不自动重启），随即返回。
+    """启动 Inno Setup 安装包（静默 / 关闭占用进程 / 装完自动重启应用），随即返回。
 
     调用方（main）负责在启动后延迟退出自身，避免旧 exe 占用安装目录文件。
     Inno Setup 静默参数：/VERYSILENT 无界面；/CLOSEAPPLICATIONS 关闭占用文件的进程；
-    /NORESTART 不强制系统重启。"""
+    /NORESTART 不强制重启系统（应用自身的重启由 setup.iss 的 [Run] 负责，不再 skipifsilent）。"""
     if not os.path.isfile(path):
         raise UpdateError("UPDATE_FILE_MISSING", "安装包文件不存在，请重新下载")
     if not path.lower().endswith(_INSTALLER_SUFFIX):
@@ -283,6 +283,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.14":
+"""
+应用内更新修复：
+1、修复「立即安装」静默安装完成后不自动重启的问题：安装包 [Run] 不再 skipifsilent，装完自动拉起新版本
+2、更新页安装提示同步为「安装完成后会自动重新启动新版本」
+""",
     "v2.3.13":
 """
 工具卡与首页调整：

@@ -932,7 +932,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                           </div>
                         ) : null}
                         <p className="up-install__note">
-                          点「立即安装」后将启动静默安装并自动退出应用；安装完成重新打开即为新版本。若安装失败可到上方「查看更新内容」手动下载。
+                          点「立即安装」后将启动静默安装并自动退出应用；安装完成后会自动重新启动新版本。若安装失败可到上方「查看更新内容」手动下载。
                         </p>
                       </>
                     ) : (
