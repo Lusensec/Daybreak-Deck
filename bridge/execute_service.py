@@ -243,14 +243,31 @@ def _run_local(tool: dict, run_type: str, target: str, menu: str, nav: str) -> d
 
 def tool_grid(menu: str, nav: str) -> dict:
     """按导航栏取工具：新结构下 导航键 即 工具归属（旧版 首页 index==1 特判消失，
-    首页只是普通导航键）。菜单不存在 → MenuError(MENU_NOT_FOUND) 由 handler 转 BridgeError。"""
+    首页只是普通导航键）。菜单不存在 → MenuError(MENU_NOT_FOUND) 由 handler 转 BridgeError。
+
+    v2.3.13：「加入首页」= 固定到**本菜单的 首页导航**。这里把 pin 作为引用合并进首页网格，
+    不复制工具数据 —— 工具名在本菜单内唯一，复制会产生同名冲突。"""
     entry = get_menu_entry(menu)  # 菜单不存在抛 MENU_NOT_FOUND
-    tools = (entry.get("navigation_bar_name") or {}).get(nav, []) or []
+    navs = entry.get("navigation_bar_name") or {}
+    tools = list(navs.get(nav, []) or [])
+    if nav == "首页":
+        pinned = {str(p["name"]) for p in home_tools() if str(p["menu"]) == menu}
+        existing = {str(t.get("工具名称", "")) for t in tools}
+        for group in navs.values():
+            for t in group:
+                name = str(t.get("工具名称", ""))
+                if name in pinned and name not in existing:
+                    tools.append(t)
+                    existing.add(name)
     out = []
     for t in tools:
+        name = str(t.get("工具名称", ""))
+        # 引用进来的 pinned 工具用其真实归属导航（置灰判定/用途提示都以真实位置为准）
+        real_nav = next((n for n, g in navs.items()
+                         if any(str(x.get("工具名称", "")) == name for x in g)), nav)
         out.append({
-            **{k: t.get(k, "") for k in ("工具名称", "工具路径", "启动方式", "工具命令")},
-            "工具使用": nav,   # 前端展示用：归属导航（新结构中由键位体现，显式回带）
-            "active": tool_active(t, menu, nav),
+            **{k: t.get(k, "") for k in ("工具名称", "工具路径", "启动方式", "工具命令", "备注")},
+            "工具使用": real_nav,   # 前端展示用：归属导航（新结构中由键位体现，显式回带）
+            "active": tool_active(t, menu, real_nav),
         })
     return {"menu": menu, "nav": nav, "tools": out}

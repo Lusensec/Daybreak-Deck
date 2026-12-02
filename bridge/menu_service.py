@@ -383,7 +383,7 @@ def _resolved_dir(entry_menu: str, nav: str, tool_path: str) -> Path:
 
 
 def add_tool(name: str, path: str, menu: str, use: str,
-             run_type: str, command: str = "") -> dict:
+             run_type: str, command: str = "", remark: str = "") -> dict:
     """新增工具：写入 cfg[菜单].navigation_bar_name[use]。
     - 工具名全菜单唯一（跨导航）
     - use 必须是该菜单已有导航（前端只会传已有导航）
@@ -422,6 +422,7 @@ def add_tool(name: str, path: str, menu: str, use: str,
         "工具路径": path,
         "启动方式": run_type,
         "工具命令": command or "",
+        "备注": (remark or "").strip() or "无备注",
     }
     navs[use].append(tool_info)
     entry["navigation_bar_name"] = navs

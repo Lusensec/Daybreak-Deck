@@ -113,6 +113,31 @@
 }
 .tool-btn__name { font-weight: 600; word-break: break-all; }
 .tool-btn__meta { font-size: 11px; color: var(--muted); }
+/* v2.3.13：卡片顶部行（图标 + 右上角启动方式） / 名称下方备注 */
+.tool-btn__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+.tool-btn__run {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.tool-btn__remark {
+  width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 
 /* ===== v2.2.5：修改运行方式单选组 / 工具属性 ===== */
 .tool-radios {

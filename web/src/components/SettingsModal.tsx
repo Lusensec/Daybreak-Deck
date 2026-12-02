@@ -129,6 +129,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [tPath, setTPath] = useState("");
   const [tRun, setTRun] = useState(RUN_TYPES[0]);
   const [tCmd, setTCmd] = useState("");
+  const [tRemark, setTRemark] = useState("");
   const isLink = tRun === "链接打开" || tRun === "下载链接"; // 链接类：路径为 http(s)，不弹文件管理器
   // 当前菜单的导航栏名列表（② 段列表数据源）
   const activeNavs = menus.find((m) => m.name === activeMenu)?.navigation_bar_name ?? [];
@@ -729,6 +730,15 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 <input placeholder="工具名称" value={tName} onChange={(e) => setTName(e.target.value)} />
               </div>
               <div className="form-row">
+                {/* v2.3.13：备注（工具卡名称下方展示；留空即「无备注」） */}
+                <input
+                  placeholder="备注（选填，默认：无备注）"
+                  value={tRemark}
+                  onChange={(e) => setTRemark(e.target.value)}
+                  maxLength={80}
+                />
+              </div>
+              <div className="form-row">
                 <input
                   placeholder={isLink ? "http(s) 链接" : "工具路径（相对路径基于「菜单/导航」目录，如 test/test.exe）"}
                   value={tPath}
@@ -763,8 +773,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                       await sendCommand("menu.add_tool", {
                         name: tName.trim(), path: tPath.trim(), menu: activeMenu,
                         use: activeNav || "首页", run_type: tRun, command: tCmd.trim(),
+                        remark: tRemark.trim(),
                       });
-                      setTName(""); setTPath(""); setTCmd("");
+                      setTName(""); setTPath(""); setTCmd(""); setTRemark("");
                       // v2.2.0：主动拉一次全局菜单/工具数据（menu.changed 事件是异步的，
                       // 这里先刷新保证关闭弹框后顶栏/左侧栏已是新数据）
                       await useMenuStore.getState().refresh();

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.12"
+APP_VERSION = "2.3.13"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -283,6 +283,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.13":
+"""
+工具卡与首页调整：
+1、「加入首页」改为加入工具所在菜单栏的「首页」导航栏（不再进入固定首页菜单；首页导航中的工具不再重复显示该操作）
+2、工具卡的启动方式移到卡片右上角，名称下方改为显示备注
+3、添加工具时新增「备注」输入框，留空默认「无备注」，并在工具卡上展示
+""",
     "v2.3.12":
 """
 设置页调整：

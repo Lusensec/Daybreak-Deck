@@ -16,6 +16,8 @@ interface ToolItem {
   工具使用: string;
   启动方式: string;
   工具命令: string;
+  /** v2.3.13：备注（工具卡名称下方展示，缺省「无备注」） */
+  备注?: string;
   active: boolean;
   index: number;
 }
@@ -109,14 +111,16 @@ export function ToolCanvas() {
   function toolCtxItems(t: ToolItem): CtxItem[] {
     const noop = () => {};
     const pinned = pins.has(`${menu}::${t.工具名称}`);
-    return [
-      pinned
+    // v2.3.13：首页导航里的工具本身就在首页，不再显示「加入/移除首页」
+    const pinItem: CtxItem | null = nav === "首页"
+      ? null
+      : pinned
         ? {
             label: "移除首页", icon: "star",
             run: async () => {
               try {
                 await sendCommand("home.tools.remove", { menu, name: t.工具名称 });
-                toast.ok(`已从首页移除「${t.工具名称}」`);
+                toast.ok(`已从「${menu} / 首页」移除「${t.工具名称}」`);
               } catch (e) { errToast(e); }
             },
           }
@@ -125,11 +129,12 @@ export function ToolCanvas() {
             run: async () => {
               try {
                 await sendCommand("home.tools.add", { menu, name: t.工具名称 });
-                toast.ok(`「${t.工具名称}」已固定到首页`);
+                toast.ok(`「${t.工具名称}」已加入「${menu} / 首页」`);
               } catch (e) { errToast(e); }
             },
-          },
-      { label: "", sep: true, run: noop },
+          };
+    return [
+      ...(pinItem ? [pinItem, { label: "", sep: true, run: noop } as CtxItem] : []),
       {
         label: "打开所在文件夹", icon: "folder",
         run: async () => {
@@ -318,9 +323,12 @@ export function ToolCanvas() {
                 setCtx({ x: e.clientX, y: e.clientY, target: { kind: "menu", name: t.工具名称 }, tool: t });
               }}
             >
-              {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <Package size={14} />}
+              <span className="tool-btn__top">
+                {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <Package size={14} />}
+                <span className="tool-btn__run">{t.启动方式}</span>
+              </span>
               <span className="tool-btn__name">{t.工具名称}</span>
-              <span className="tool-btn__meta">[{t.启动方式}]</span>
+              <span className="tool-btn__remark">{t.备注?.trim() || "无备注"}</span>
             </button>
           ))}
         </div>

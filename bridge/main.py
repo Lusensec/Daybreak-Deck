@@ -163,7 +163,8 @@ def _register_builtin_commands() -> None:
     async def _menu_add_tool(p, _ws):
         _menu_call(add_tool, str(p.get("name", "")), str(p.get("path", "")),
                    str(p.get("menu", "")), str(p.get("use", "")),
-                   str(p.get("run_type", "直接打开")), str(p.get("command", "")))
+                   str(p.get("run_type", "直接打开")), str(p.get("command", "")),
+                   str(p.get("remark", "")))
         await _bus.broadcast("menu.changed", changed_snapshot())
         return {"ok": True}
 

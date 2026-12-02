@@ -49,6 +49,7 @@ interface ToolItem {
   工具使用: string;
   启动方式: string;
   工具命令: string;
+  备注?: string;
   active: boolean;
 }
 
@@ -209,9 +210,12 @@ export function FloatingMenuCanvas({ menu, initialNav, showNav = true }: {
               disabled={!t.active || busy !== ""}
               onClick={() => void runTool(t.工具名称)}
             >
-              {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <Package size={14} />}
+              <span className="tool-btn__top">
+                {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <Package size={14} />}
+                <span className="tool-btn__run">{t.启动方式}</span>
+              </span>
               <span className="tool-btn__name">{t.工具名称}</span>
-              <span className="tool-btn__meta">[{t.启动方式}]</span>
+              <span className="tool-btn__remark">{t.备注?.trim() || "无备注"}</span>
             </button>
           ))}
         </div>
