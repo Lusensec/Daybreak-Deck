@@ -144,6 +144,27 @@ export function ToolCanvas() {
           } catch (e) { errToast(e); }
         },
       },
+      {
+        label: "复制备注", icon: "copy",
+        run: async () => {
+          const text = t.备注?.trim() || "无备注";
+          try {
+            await navigator.clipboard.writeText(text);
+            toast.ok(`已复制备注：${text}`);
+          } catch {
+            // WebView2 下剪贴板 API 不可用时，退化为临时 textarea + execCommand
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand("copy"); } catch { /* 忽略 */ }
+            document.body.removeChild(ta);
+            toast.ok(`已复制备注：${text}`);
+          }
+        },
+      },
       { label: "", sep: true, run: noop },
       {
         label: "修改工具名称", icon: "pencil",

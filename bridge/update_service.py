@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.15"
+APP_VERSION = "2.3.16"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.16":
+"""
+工具右键：
+1、「打开所在文件夹」下方新增「复制备注」，一键复制该工具备注（无备注时复制「无备注」）
+""",
     "v2.3.15":
 """
 工具右键与更新注册：
