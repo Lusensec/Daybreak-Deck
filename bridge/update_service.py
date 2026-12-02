@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.16"
+APP_VERSION = "2.3.17"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.17":
+"""
+设置窗口：
+1、去掉左侧当前页签左边那条窄的浅蓝高亮条，仅保留深蓝底色高亮
+""",
     "v2.3.16":
 """
 工具右键：

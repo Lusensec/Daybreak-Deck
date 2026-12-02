@@ -150,7 +150,6 @@
   color: var(--accent);
   border-color: transparent;
   font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 /* 右侧内容区：铺满剩余宽度，内部滚动 */
