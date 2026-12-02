@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.11"
+APP_VERSION = "2.3.12"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -283,6 +283,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.12":
+"""
+设置页调整：
+1、移除「快捷键设置」页签及其相关展示与配置界面（已配置的全局快捷键仍按原表生效）
+2、更新检查页重新排版：检查更新、更新源、检查结果收进独立卡片，介绍与点赞并排，版本记录单独成卡并可滚动
+""",
     "v2.3.11":
 """
 快捷键唤回空白修复（定位到 WebView2 控制器可见性）：

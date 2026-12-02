@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Keyboard, Download, Star, Menu, List, Settings, Sun, Moon, Monitor } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { AboutDialog } from "./AboutDialog";
 import { useToast } from "./toast";
@@ -9,15 +9,11 @@ import { useMenuStore } from "../features/menu/store";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeChoice } from "../theme/ThemeProvider";
 import { promptOpen, usePromptStore } from "./PromptDialog";
-import { FIXED_MENUS } from "../features/menu/fixedMenus";
 import { useDraggable } from "../hooks/useDraggable";
 import { useResize } from "../hooks/useResize";
-import { KeyCapture } from "../features/shortcuts/KeyCapture";
-import { useShortcutsStore } from "../features/shortcuts/store";
-import { findConflicts, SLOT_PANEL, defaultToolCombo, slotDyn, slotNav, slotTool } from "../features/shortcuts/shortcuts";
 import "./SettingsModal.css";
 
-export type TabKey = "general" | "menus" | "navs" | "tools" | "shortcuts" | "update";
+export type TabKey = "general" | "menus" | "navs" | "tools" | "update";
 
 /** 更新检查的固定 GitHub 仓库（「更新设置」已无仓库配置 UI；
  *  必须与 bridge/update_service.DEFAULT_REPO 保持一致 —— 后端回退链的最终兜底）。 */
@@ -52,7 +48,7 @@ const RUN_TYPES = ["直接打开", "命令行打开", "文件夹打开", "链接
 /**
  * 工具箱设置模态框（可拖拽/单向拉伸，右侧按钮 / 首页卡 点击打开）。
  * 标签页：
- *  通用设置（默认打开页） → 菜单栏管理 → 导航栏管理 → 工具管理 → 快捷键设置 → 更新检查
+ *  通用设置（默认打开页） → 菜单栏管理 → 导航栏管理 → 工具管理 → 更新检查
  *  - 菜单栏管理页：菜单栏列表（行点击选中 / 改名 / 删除）+ 新增菜单栏行
  *  - 导航栏管理页：菜单栏下拉（选归属）+ 导航列表（行点击选中 / 改名 / 删除）+ 新增导航行
  *  - 工具管理页：菜单/导航 双下拉 + 新增表单 + 按导航过滤列表；改名删除亦可走顶栏右键菜单
@@ -234,34 +230,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   function navToolCount(n: string): number {
     return tools.filter((t) => (t.nav ?? "首页") === n).length;
   }
-
-  // ---- 快捷键设置状态（config/shortcuts.json 槽位→组合表；整表覆盖保存即时生效）----
-  const scMap = useShortcutsStore((s) => s.map);
-  const [scTools, setScTools] = useState<{ menu: string; nav: string; name: string }[]>([]);
-  const [scToolQ, setScToolQ] = useState("");
-  const dynNames = useMemo(() => menus.map((m) => m.name), [menus]);
-  // 工具列表（扁平化：菜单序 × 列表序）——工具默认编号与冲突检测共用
-  const scToolList = useMemo(() => scTools.map((t) => ({ menu: t.menu, name: t.name })), [scTools]);
-  // 冲突集合：两个以上槽位生效同一组合（含默认组合之间的撞车；工具默认 Ctrl+Alt+N 亦参与）
-  const scConflicts = useMemo(() => findConflicts(scMap, dynNames, FIXED_MENUS, scToolList), [scMap, dynNames, scToolList]);
-  const scFiltered = scTools.filter((t) => !scToolQ || `${t.menu}/${t.nav}/${t.name}`.toLowerCase().includes(scToolQ.toLowerCase()));
-
-  // 打开快捷键标签：按需拉全量工具（逐菜单 menu.list_tools）+ 确保快捷键表已加载
-  useEffect(() => {
-    if (tab !== "shortcuts") return;
-    void useShortcutsStore.getState().load();
-    let cancel = false;
-    (async () => {
-      const all = await Promise.all(menus.map(async (m) => {
-        try {
-          const r = await sendCommand("menu.list_tools", { menu: m.name });
-          return ((r.tools ?? []) as ToolInfo[]).map((t) => ({ menu: m.name, nav: String(t.nav ?? ""), name: t.工具名称 }));
-        } catch { return [] as { menu: string; nav: string; name: string }[]; }
-      }));
-      if (!cancel) setScTools(all.flat());
-    })();
-    return () => { cancel = true; };
-  }, [tab, menus]);
 
   // ---- 更新设置状态（检查更新结果；仓库不再可配置——固定检查 UPDATE_REPO，
   //      与 bridge/update_service.DEFAULT_REPO 同值，后端回退链兜底）----
@@ -481,7 +449,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "menus", label: "菜单栏管理", icon: Menu },
     { key: "navs", label: "导航栏管理", icon: List },
     { key: "tools", label: "工具管理", icon: Wrench },
-    { key: "shortcuts", label: "快捷键设置", icon: Keyboard },
     { key: "update", label: "更新检查", icon: Download },
   ];
 
@@ -857,195 +824,140 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           ) : null}
 
 
-          {/* ================= 快捷键设置（config/shortcuts.json 槽位→组合表；整表覆盖保存，即时生效） =================
-              槽位体系：panel / dyn:菜单 / fix:菜单 / nav:n / tool:菜单__工具；
-              默认组合按当前菜单顺序生成（Ctrl+N / Ctrl+Alt+N / Ctrl+Shift+N / Ctrl+Space），改键落盘 */}
-          {tab === "shortcuts" ? (
-            <div className="settings-shortcuts">
-              <h3 className="settings-sub__title">快捷键设置 <span className="settings-sub__hint">（任意键或组合键均可，Ctrl 非必须；点按键重新录制，点 ✕ 停用；⚠ 表示多槽位撞车，后按者先响应；带 Ctrl/Alt/Shift 的组合为系统全局热键，应用未聚焦也生效，单键仅应用内生效）</span></h3>
-
-              <div className="sc-group">
-                <div className="sc-group__title">面板</div>
-                <div className="sc-row">
-                  <span className="sc-row__label">回到面板</span>
-                  <KeyCapture slotKey={SLOT_PANEL} dynMenus={dynNames} fixMenus={FIXED_MENUS} conflict={scConflicts.has(SLOT_PANEL)} />
-                </div>
-              </div>
-
-              <div className="sc-group">
-                <div className="sc-group__title">动态菜单栏（用户菜单，默认 Ctrl+N）</div>
-                {menus.map((m, i) => (
-                  <div className="sc-row" key={m.name}>
-                    <span className="sc-row__label"><em className="sc-idx">{i + 1}</em>{m.name}</span>
-                    <KeyCapture slotKey={slotDyn(m.name)} dynMenus={dynNames} fixMenus={FIXED_MENUS} conflict={scConflicts.has(slotDyn(m.name))} />
-                  </div>
-                ))}
-              </div>
-
-              <div className="sc-group">
-                <div className="sc-group__title">导航栏（当前菜单下第 N 项，默认 Ctrl+Shift+N；仅当正处于某用户菜单时生效）</div>
-                {Array.from({ length: 9 }, (_, i) => i + 1).map((n) => (
-                  <div className="sc-row" key={n}>
-                    <span className="sc-row__label"><em className="sc-idx">{n}</em>{n === 1 ? "第 1 项导航（首页）" : `第 ${n} 项导航`}</span>
-                    <KeyCapture slotKey={slotNav(n)} dynMenus={dynNames} fixMenus={FIXED_MENUS} conflict={scConflicts.has(slotNav(n))} />
-                  </div>
-                ))}
-              </div>
-
-              <div className="sc-group">
-                <div className="sc-group__title">工具快捷键（默认按列表顺序 Ctrl+Alt+1、2、3…；点组合键可自定义，✕ 停用，启动即在本机执行对应工具）</div>
-                <input
-                  className="sc-search"
-                  placeholder="筛选：菜单 / 导航 / 工具名"
-                  value={scToolQ}
-                  onChange={(e) => setScToolQ(e.target.value)}
-                />
-                {scFiltered.length === 0 ? (
-                  <div className="sc-empty">{scToolQ ? "没有匹配的工具" : "（暂无工具）"}</div>
-                ) : scFiltered.map((t) => {
-                  // 全局编号 = 完整列表顺序（从左到右、从上到下），不受筛选影响
-                  const idx = scTools.findIndex((x) => x.menu === t.menu && x.name === t.name);
-                  return (
-                    <div className="sc-row" key={slotTool(t.menu, t.name)}>
-                      <span className="sc-row__label" title={`${t.menu} / ${t.nav}`}>
-                        {t.name} <small>{t.menu} / {t.nav}</small>
-                      </span>
-                      <KeyCapture
-                        slotKey={slotTool(t.menu, t.name)}
-                        dynMenus={dynNames}
-                        fixMenus={FIXED_MENUS}
-                        toolCombo={idx >= 0 ? defaultToolCombo(idx + 1) : undefined}
-                        conflict={scConflicts.has(slotTool(t.menu, t.name))}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ) : null}
-
           {/* ================= 更新设置（GitHub 检查更新 + 工具箱介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}
           {tab === "update" ? (
             <div className="settings-update">
-              <h3 className="settings-sub__title">检查更新 <span className="settings-sub__hint">（默认 GitHub，可切换 Gitee 镜像；与本地版本对比）</span></h3>
+              <header className="update-head">
+                <h3 className="settings-sub__title">检查更新</h3>
+                <p className="update-head__desc">
+                  默认从 GitHub 检查，网络受限时可切换 Gitee 镜像；检查结果会与本地版本对比，有新版可直接下载安装。
+                </p>
+              </header>
 
-              <div className="up-source">
-                <span className="up-source__label">更新源</span>
-                <div className="up-source__seg">
-                  {(["github", "gitee"] as const).map((src) => (
-                    <button
-                      key={src}
-                      type="button"
-                      className={"up-source__btn" + (upSource === src ? " is-active" : "")}
-                      onClick={() => void changeSource(src)}
-                      title={src === "gitee" ? "使用 Gitee 镜像仓库检查（适合无法访问 GitHub 的网络）" : "使用 GitHub 官方仓库检查"}
-                    >
-                      {src === "gitee" ? "Gitee" : "GitHub"}
-                    </button>
-                  ))}
+              <section className="update-card">
+                <div className="update-source">
+                  <div className="update-source__info">
+                    <span className="update-source__label">更新源</span>
+                    <code className="update-source__repo">{UPDATE_REPOS[upSource]}</code>
+                  </div>
+                  <div className="up-source__seg">
+                    {(["github", "gitee"] as const).map((src) => (
+                      <button
+                        key={src}
+                        type="button"
+                        className={"up-source__btn" + (upSource === src ? " is-active" : "")}
+                        onClick={() => void changeSource(src)}
+                        title={src === "gitee" ? "使用 Gitee 镜像仓库检查（适合无法访问 GitHub 的网络）" : "使用 GitHub 官方仓库检查"}
+                      >
+                        {src === "gitee" ? "Gitee" : "GitHub"}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <span className="settings-sub__hint">{UPDATE_REPOS[upSource]}</span>
-              </div>
 
-              <div className="form-row">
-                <button
-                  className="form-btn primary"
-                  disabled={upChecking}
-                  title={`检查 ${upSource === "gitee" ? "Gitee" : "GitHub"} 是否有新版本`}
-                  onClick={() => void checkUpdate()}
-                >
-                  {upChecking ? <RefreshCw size={13} className="spin" /> : <Download size={13} />} 检查更新
-                </button>
-              </div>
-
-              {upResult.kind !== "idle" ? (
-                <div className={`up-status up-status--${upResult.kind}`}>
-                  {upResult.kind === "update" ? (
-                    <>
-                      <span>{upResult.msg}</span>
-                      {upResult.url ? (
-                        <a className="up-status__link" href={upResult.url} target="_blank" rel="noreferrer">查看更新内容 →</a>
-                      ) : null}
-                    </>
+                <div className="update-actions">
+                  <button
+                    className="form-btn primary"
+                    disabled={upChecking}
+                    title={`检查 ${upSource === "gitee" ? "Gitee" : "GitHub"} 是否有新版本`}
+                    onClick={() => void checkUpdate()}
+                  >
+                    {upChecking ? <RefreshCw size={13} className="spin" /> : <Download size={13} />} 检查更新
+                  </button>
+                  {upResult.kind !== "idle" ? (
+                    <div className={`up-status up-status--${upResult.kind}`}>
+                      {upResult.kind === "update" ? (
+                        <>
+                          <span>{upResult.msg}</span>
+                          {upResult.url ? (
+                            <a className="up-status__link" href={upResult.url} target="_blank" rel="noreferrer">查看更新内容 →</a>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span>{upResult.msg}</span>
+                      )}
+                    </div>
                   ) : (
-                    <span>{upResult.msg}</span>
+                    <span className="update-actions__tip">尚未检查，点击「检查更新」获取最新版本信息。</span>
                   )}
                 </div>
-              ) : null}
 
-              {/* v2.2.4：程序内一键下载安装。仅 Windows 且 Release 含 win-setup.exe 时可用；
-                  其它平台提示前往 GitHub 手动下载。 */}
-              {upResult.kind === "update" ? (
-                <div className="up-install">
-                  {upResult.platform.includes("win") && upResult.asset ? (
-                    <>
-                      <div className="form-row">
-                        {!upPath ? (
-                          <button
-                            className="form-btn primary"
-                            disabled={upDownloading}
-                            title="从当前更新源下载安装包到应用 updates/ 目录"
-                            onClick={() => void startDownload()}
-                          >
-                            {upDownloading ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
-                            {upDownloading ? `下载中 ${upPercent}%` : "下载并安装"}
-                          </button>
-                        ) : (
-                          <button
-                            className="form-btn primary"
-                            disabled={upInstalling}
-                            title="启动静默安装，应用将自动退出以完成更新"
-                            onClick={() => void startInstall()}
-                          >
-                            {upInstalling ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
-                            {upInstalling ? "正在安装…" : "立即安装"}
-                          </button>
-                        )}
-                        <span className="settings-sub__hint">
-                          {upPath ? `已下载：${upResult.asset.name}` : `安装包：${upResult.asset.name}（${(upResult.asset.size / 1048576).toFixed(1)} MB）`}
-                        </span>
-                      </div>
-                      {upDownloading ? (
-                        <div className="up-progress">
-                          <div className="up-progress__bar" style={{ width: `${upPercent}%` }} />
+                {/* v2.2.4：程序内一键下载安装。仅 Windows 且 Release 含 win-setup.exe 时可用；
+                    其它平台提示前往 GitHub 手动下载。 */}
+                {upResult.kind === "update" ? (
+                  <div className="up-install">
+                    {upResult.platform.includes("win") && upResult.asset ? (
+                      <>
+                        <div className="form-row">
+                          {!upPath ? (
+                            <button
+                              className="form-btn primary"
+                              disabled={upDownloading}
+                              title="从当前更新源下载安装包到应用 updates/ 目录"
+                              onClick={() => void startDownload()}
+                            >
+                              {upDownloading ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
+                              {upDownloading ? `下载中 ${upPercent}%` : "下载并安装"}
+                            </button>
+                          ) : (
+                            <button
+                              className="form-btn primary"
+                              disabled={upInstalling}
+                              title="启动静默安装，应用将自动退出以完成更新"
+                              onClick={() => void startInstall()}
+                            >
+                              {upInstalling ? <RefreshCw size={13} className="spin" /> : <Download size={13} />}
+                              {upInstalling ? "正在安装…" : "立即安装"}
+                            </button>
+                          )}
+                          <span className="settings-sub__hint">
+                            {upPath ? `已下载：${upResult.asset.name}` : `安装包：${upResult.asset.name}（${(upResult.asset.size / 1048576).toFixed(1)} MB）`}
+                          </span>
                         </div>
-                      ) : null}
+                        {upDownloading ? (
+                          <div className="up-progress">
+                            <div className="up-progress__bar" style={{ width: `${upPercent}%` }} />
+                          </div>
+                        ) : null}
+                        <p className="up-install__note">
+                          点「立即安装」后将启动静默安装并自动退出应用；安装完成重新打开即为新版本。若安装失败可到上方「查看更新内容」手动下载。
+                        </p>
+                      </>
+                    ) : (
                       <p className="up-install__note">
-                        点「立即安装」后将启动静默安装并自动退出应用；安装完成重新打开即为新版本。若安装失败可到上方「查看更新内容」手动下载。
+                        当前平台暂不支持程序内自动安装，请点上方「查看更新内容」前往 {upSource === "gitee" ? "Gitee" : "GitHub"} 手动下载。
                       </p>
-                    </>
-                  ) : (
-                    <p className="up-install__note">
-                      当前平台暂不支持程序内自动安装，请点上方「查看更新内容」前往 {upSource === "gitee" ? "Gitee" : "GitHub"} 手动下载。
-                    </p>
-                  )}
-                </div>
-              ) : null}
+                    )}
+                  </div>
+                ) : null}
+              </section>
 
               {/* 工具箱介绍 + GitHub 点赞推荐 */}
-              <div className="update-intro">
-                <div className="update-intro__badge">破晓 · 工具箱</div>
-                <p className="update-intro__text">
-                  Daybreak Toolbox 是一款面向 Windows 渗透测试的工具箱：菜单栏/导航栏/工具全可配置，
-                  支持全局快捷键一键启动本机工具，本地运行、数据不出机器。
-                  若觉得好用，欢迎去 GitHub 点个 Star 支持持续更新！
-                </p>
-                <div className="update-intro__star">
-                  <a
-                    className="update-star"
-                    href={`https://github.com/${UPDATE_REPO}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="在新标签页打开仓库并点赞（Star）"
-                  >
-                    <Star size={15} /> 去 GitHub 点赞
-                  </a>
+              <section className="update-card update-card--intro">
+                <div className="update-intro">
+                  <div className="update-intro__badge">破晓 · 工具箱</div>
+                  <p className="update-intro__text">
+                    Daybreak Toolbox 是一款面向 Windows 渗透测试的工具箱：菜单栏/导航栏/工具全可配置，
+                    支持全局快捷键一键启动本机工具，本地运行、数据不出机器。
+                    若觉得好用，欢迎去 GitHub 点个 Star 支持持续更新！
+                  </p>
                 </div>
-              </div>
+                <a
+                  className="update-star"
+                  href={`https://github.com/${UPDATE_REPO}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="在新标签页打开仓库并点赞（Star）"
+                >
+                  <Star size={15} /> 去 GitHub 点赞
+                </a>
+              </section>
 
               {/* 版本更新记录（历史静态数据） */}
-              <AboutDialog />
+              <section className="update-card update-card--log">
+                <AboutDialog />
+              </section>
             </div>
           ) : null}
           </div>
