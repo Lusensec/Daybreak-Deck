@@ -129,7 +129,7 @@ class _Host:
         self.container.FormBorderStyle = getattr(wf.WinForms.FormBorderStyle, "None")
         self.container.TopLevel = False
         self.container.AutoScaleMode = getattr(wf.WinForms.AutoScaleMode, "None")
-        self.container.BackColor = wf.Color.White
+        self.container.BackColor = wf.Color.FromArgb(0x1E, 0x1F, 0x24)
         self.container.Visible = False
         form.Controls.Add(self.container)
 
@@ -164,6 +164,17 @@ class _Host:
                 settings.IsSwipeNavigationEnabled = False
             except Exception as e:
                 print(f"[bridge] 原生浏览器设置项应用失败（忽略）：{e}")
+            try:
+                # 隐藏网页默认滚动条轨道（保留滚动能力），避免深色主题下露出白条
+                script = (
+                    "(() => { const s = document.createElement('style'); "
+                    "s.textContent = ':root{scrollbar-width:none;-ms-overflow-style:none}"
+                    "::-webkit-scrollbar{width:0;height:0;display:none}'; "
+                    "document.documentElement.appendChild(s); })();"
+                )
+                core.AddScriptToExecuteOnDocumentCreated(script)
+            except Exception as e:
+                print(f"[bridge] 滚动条样式注入失败（忽略）：{e}")
             if self._pending_url:
                 core.Navigate(self._pending_url)
                 self._pending_url = ""

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.18"
+APP_VERSION = "2.3.19"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.19":
+"""
+侧栏与内置浏览器：
+1、左侧导航栏展开态标题右侧展示当前版本号（随更新自动变化）
+2、收缩态品牌字由「破」改为「晓」
+3、修复深色主题下内置浏览器页右侧刺眼白条：原生 WebView2 宿主底色改为深色、网页滚动条轨道隐藏（滚动能力保留），iframe 回退底色同步改为深色
+""",
     "v2.3.18":
 """
 侧栏拖拽热区：

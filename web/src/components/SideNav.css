@@ -46,7 +46,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* v2.2.6：收缩为图标条时的品牌标识「破」——与展开按钮同行，点击等同展开按钮 */
+/* 展开态标题右侧版本号：小号等宽字，不参与伸缩，避免挤压右侧按钮 */
+.side-nav__ver {
+  flex: 0 0 auto;
+  margin-left: 2px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+/* v2.2.6：收缩为图标条时的品牌标识「晓」——与展开按钮同行，点击等同展开按钮 */
 .side-nav__brand-mark {
   flex: 0 0 auto;
   padding: 0;
@@ -61,7 +70,7 @@
 }
 .side-nav__brand-mark:hover { color: var(--accent); }
 .side-nav__head-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
-/* 收缩态：左右 4px、gap 归零，让「破」字与展开按钮能塞进 52px 且不换行 */
+/* 收缩态：左右 4px、gap 归零，让「晓」字与展开按钮能塞进 52px 且不换行 */
 .side-nav[data-collapsed="1"] .side-nav__head { justify-content: center; padding: 0 4px; gap: 0; }
 .side-nav__icon-btn {
   display: inline-flex;

@@ -8,6 +8,7 @@ import {
 import { useMenuStore } from "../features/menu/store";
 import type { MenuInfo } from "../features/menu/store";
 import { useSettingsModal } from "../store/settingsModal";
+import { sendCommand } from "../services/ws";
 import { CtxMenu, ctxItemsFor, type CtxState, type CtxTarget } from "./DynamicMenuNav";
 import "./SideNav.css";
 
@@ -54,6 +55,7 @@ export function SideNav() {
   const navigate = useNavigate();
   const openSettings = useSettingsModal((s) => s.openModal);
 
+  const [version, setVersion] = useState("");
   const [collapsed, setCollapsed] = useState(loadCollapsed);
   const [expanded, setExpanded] = useState<Record<string, boolean>>(loadExpanded);
   // v2.2.1：侧栏宽度（拖右边缘拉伸）
@@ -88,6 +90,17 @@ export function SideNav() {
 
   // 折叠态持久化
   useEffect(() => { save(COLLAPSE_KEY, collapsed ? "1" : "0"); }, [collapsed]);
+  // 顶栏标题右侧展示版本号：向后端取一次 app.env.version（v 前缀统一去掉，失败静默）
+  useEffect(() => {
+    sendCommand("app.env", {})
+      .then((r) => {
+        const raw = (r as { version?: unknown }).version;
+        if (typeof raw !== "string") return;
+        const v = raw.replace(/^[vV]/, "").trim();
+        if (v) setVersion(v);
+      })
+      .catch(() => {});
+  }, []);
   // 展开态持久化
   useEffect(() => { save(EXPAND_KEY, JSON.stringify(expanded)); }, [expanded]);
   // 宽度持久化（折叠态不写，展开时恢复用户设定值）
@@ -158,17 +171,18 @@ export function SideNav() {
     >
       <div className="side-nav__head">
         {collapsed ? (
-          /* v2.2.6：收缩态保留「破」字作品牌标识；点击等同于展开按钮 */
+          /* v2.2.6：收缩态保留「晓」字作品牌标识；点击等同于展开按钮 */
           <button
             className="side-nav__brand-mark"
             title="展开导航栏"
             onClick={() => setCollapsed(false)}
           >
-            破
+            晓
           </button>
         ) : (
           <span className="side-nav__title" title="破晓·工具箱">
             <span className="side-nav__brand">破晓·工具箱</span>
+            {version ? <span className="side-nav__ver">v{version}</span> : null}
           </span>
         )}
         <div className="side-nav__head-actions">
