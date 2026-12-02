@@ -325,7 +325,7 @@ export function SideNav() {
           title="打开工具箱设置（菜单栏 / 导航栏 / 工具管理）"
           onClick={() => openSettings({ tab: "menus" })}
         >
-          {collapsed ? <Plus size={14} /> : <><Wrench size={13} /> 管理菜单</>}
+          {collapsed ? <Wrench size={14} /> : <><Wrench size={13} /> 管理菜单</>}
         </button>
       </div>
 

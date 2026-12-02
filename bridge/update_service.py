@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.14"
+APP_VERSION = "2.3.15"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -267,7 +267,8 @@ def start_install(path: str) -> None:
 
     调用方（main）负责在启动后延迟退出自身，避免旧 exe 占用安装目录文件。
     Inno Setup 静默参数：/VERYSILENT 无界面；/CLOSEAPPLICATIONS 关闭占用文件的进程；
-    /NORESTART 不强制重启系统（应用自身的重启由 setup.iss 的 [Run] 负责，不再 skipifsilent）。"""
+    /NORESTART 不强制重启系统（应用自身的重启由 setup.iss 的 [Run] 负责，不再 skipifsilent）；
+    /MERGETASKS=desktopicon 让更新后重新登记桌面快捷方式（开始菜单项/卸载项每次安装都会刷新）。"""
     if not os.path.isfile(path):
         raise UpdateError("UPDATE_FILE_MISSING", "安装包文件不存在，请重新下载")
     if not path.lower().endswith(_INSTALLER_SUFFIX):
@@ -275,7 +276,8 @@ def start_install(path: str) -> None:
     try:
         # DETACHED_PROCESS：父进程退出后安装程序仍继续；CREATE_NEW_PROCESS_GROUP 隔离信号
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen([path, "/VERYSILENT", "/CLOSEAPPLICATIONS", "/NORESTART"],
+        subprocess.Popen([path, "/VERYSILENT", "/CLOSEAPPLICATIONS", "/NORESTART",
+                          "/MERGETASKS=desktopicon"],
                          creationflags=flags if os.name == "nt" else 0,
                          close_fds=True)
     except OSError as e:
@@ -283,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.15":
+"""
+工具右键与更新注册：
+1、工具右键新增「修改备注」，属性的弹窗中也展示备注内容
+2、应用内更新安装时显式重新登记桌面快捷方式（开始菜单项、卸载项随安装自动刷新）
+3、左侧导航栏收缩后，底部按钮图标由「+」改为与展开态一致的扳手
+""",
     "v2.3.14":
 """
 应用内更新修复：

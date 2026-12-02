@@ -182,6 +182,18 @@ export function ToolCanvas() {
           } catch (e) { errToast(e); }
         },
       },
+      {
+        label: "修改备注", icon: "pencil",
+        run: async () => {
+          const cur = t.备注 && t.备注 !== "无备注" ? t.备注 : "";
+          const nr = await promptOpen(`修改备注（工具：${t.工具名称}）`, cur);
+          if (nr === null) return;
+          try {
+            await sendCommand("tool.update", { menu, name: t.工具名称, remark: nr });
+            toast.ok(nr.trim() ? "备注已更新" : "备注已清空（显示为无备注）");
+          } catch (e) { errToast(e); }
+        },
+      },
       { label: "", sep: true, run: noop },
       {
         label: "删除工具", icon: "trash", danger: true,
@@ -378,6 +390,7 @@ export function ToolCanvas() {
               <div className="tool-props__row"><span className="tool-props__k">所属菜单</span><span className="tool-props__v">{menu}</span></div>
               <div className="tool-props__row"><span className="tool-props__k">所属导航</span><span className="tool-props__v">{nav}</span></div>
               <div className="tool-props__row"><span className="tool-props__k">运行方式</span><span className="tool-props__v">{propsTool.启动方式}</span></div>
+              <div className="tool-props__row"><span className="tool-props__k">备注</span><span className="tool-props__v tool-props__v--wrap">{propsTool.备注?.trim() || "无备注"}</span></div>
               <div className="tool-props__row"><span className="tool-props__k">工具路径</span><span className="tool-props__v tool-props__v--wrap">{propsTool.工具路径 || "（空）"}</span></div>
               <div className="tool-props__row"><span className="tool-props__k">启动命令</span><span className="tool-props__v tool-props__v--wrap">{propsTool.工具命令 || "（空）"}</span></div>
               <div className="tool-props__row">

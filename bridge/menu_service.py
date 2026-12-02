@@ -485,8 +485,8 @@ def changed_snapshot() -> dict:
 # ---- v2.2.5：工具右键编辑 / 栏内排序 / 首页固定 ----
 def update_tool(menu: str, name: str, new_name: str | None = None,
                 new_path: str | None = None, run_type: str | None = None,
-                command: str | None = None) -> dict:
-    """编辑工具右键四项：名称 / 路径 / 运行方式 / 启动命令（只改传入的字段）。
+                command: str | None = None, remark: str | None = None) -> dict:
+    """编辑工具右键项：名称 / 路径 / 运行方式 / 启动命令 / 备注（只改传入的字段）。
     校验语义与 add_tool 一致：名称全菜单唯一；命令行打开需 * 占位；链接类需 http。
     注意：工具名在 add_tool 时即全菜单唯一，这里按名定位必然只命中一条。"""
     cfg = load_config()
@@ -526,9 +526,12 @@ def update_tool(menu: str, name: str, new_name: str | None = None,
     hit["工具路径"] = eff_path
     hit["启动方式"] = eff_type
     hit["工具命令"] = eff_cmd
+    if remark is not None:
+        hit["备注"] = (remark or "").strip() or "无备注"
     _atomic_write_json(_CONFIG_PATH, cfg)
     return {"menu": menu, "old_name": name, "name": eff_name,
-            "工具路径": eff_path, "启动方式": eff_type, "工具命令": eff_cmd}
+            "工具路径": eff_path, "启动方式": eff_type, "工具命令": eff_cmd,
+            "备注": str(hit.get("备注", ""))}
 
 
 def reorder_tools(menu: str, nav: str, order: list[str]) -> dict:
