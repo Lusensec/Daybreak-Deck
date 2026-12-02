@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.20"
+APP_VERSION = "2.3.21"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.21":
+"""
+首页与工具属性：
+1、首页「破晓·工具箱」标题右侧展示当前版本号
+2、工具属性弹窗支持按住标题栏拖动位置（打开时回到默认位置）
+""",
     "v2.3.20":
 """
 空白处右键入口：

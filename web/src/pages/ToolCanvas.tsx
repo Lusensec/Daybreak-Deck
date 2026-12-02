@@ -106,6 +106,8 @@ export function ToolCanvas() {
   const [runPick, setRunPick] = useState<ToolItem | null>(null);
   const [runSel, setRunSel] = useState<string>(RUN_TYPE_OPTIONS[0]);
   const [propsTool, setPropsTool] = useState<ToolItem | null>(null);
+  // 工具属性弹窗位置偏移（按住标题栏可拖动；打开时归零）
+  const [propsPos, setPropsPos] = useState({ x: 0, y: 0 });
 
   const errToast = (e: unknown, prefix = "操作失败") =>
     toast.err(`${prefix}：${e instanceof Error ? e.message : String(e)}`);
@@ -227,7 +229,7 @@ export function ToolCanvas() {
           } catch (e) { errToast(e); }
         },
       },
-      { label: "属性", icon: "info", run: () => setPropsTool(t) },
+      { label: "属性", icon: "info", run: () => { setPropsPos({ x: 0, y: 0 }); setPropsTool(t); } },
     ];
   }
 
@@ -291,6 +293,25 @@ export function ToolCanvas() {
     dragState.current = { idx, x: e.clientX, y: e.clientY, armed: false };
     window.addEventListener("pointermove", onDragMove);
     window.addEventListener("pointerup", onDragUp, { once: true });
+  }
+
+  /** 工具属性弹窗拖拽：按住标题栏移动（点击关闭按钮除外） */
+  function startPropsDrag(e: React.PointerEvent) {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    const ox = propsPos.x;
+    const oy = propsPos.y;
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const move = (ev: PointerEvent) => {
+      setPropsPos({ x: ox + (ev.clientX - sx), y: oy + (ev.clientY - sy) });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up, { once: true });
   }
 
   return (
@@ -423,8 +444,17 @@ export function ToolCanvas() {
       {/* 属性：只读展示工具全部字段 */}
       {propsTool ? (
         <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setPropsTool(null); }}>
-          <div className="prompt-dialog" role="dialog" aria-modal="true">
-            <div className="prompt-dialog__title">
+          <div
+            className="prompt-dialog"
+            role="dialog"
+            aria-modal="true"
+            style={{ transform: `translate(${propsPos.x}px, ${propsPos.y}px)` }}
+          >
+            <div
+              className="prompt-dialog__title"
+              style={{ cursor: "move", userSelect: "none" }}
+              onPointerDown={startPropsDrag}
+            >
               工具属性「{propsTool.工具名称}」
               <button className="prompt-dialog__close" title="关闭" onClick={() => setPropsTool(null)}><X size={14} /></button>
             </div>

@@ -12,6 +12,16 @@
   margin: 0 0 4px;
   font-size: 20px;
   color: var(--text);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+/* 标题右侧版本号：小号等宽字，避免与主标题抢视觉 */
+.home-title__ver {
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--font-mono);
+  color: var(--muted);
 }
 
 .home-sub {

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import {
   Settings,
@@ -6,7 +7,7 @@ import {
   FolderOpen,
   RefreshCw,
 } from "lucide-react";
-import { useConnStore } from "../services/ws";
+import { sendCommand, useConnStore } from "../services/ws";
 import { useSettingsModal } from "../store/settingsModal";
 import { useMenuStore } from "../features/menu/store";
 import "./HomePage.css";
@@ -34,6 +35,18 @@ export function HomePage() {
   const menuLoading = useMenuStore((s) => s.loading);
   const refreshMenus = useMenuStore((s) => s.refresh);
   const online = conn === "online";
+  // 标题右侧版本号：与侧栏一致，取后端单一来源 app.env.version（失败静默）
+  const [version, setVersion] = useState("");
+  useEffect(() => {
+    sendCommand("app.env", {})
+      .then((r) => {
+        const raw = (r as { version?: unknown }).version;
+        if (typeof raw !== "string") return;
+        const v = raw.replace(/^[vV]/, "").trim();
+        if (v) setVersion(v);
+      })
+      .catch(() => {});
+  }, []);
 
   // 点菜单卡 → 该菜单上架到顶栏（v2.2.0）+ 进该菜单第一个导航的工具画布页
   function openMenu(name: string, navs: string[]) {
@@ -47,7 +60,10 @@ export function HomePage() {
   return (
     <div className="home">
       <div className="card home-card">
-        <h1 className="home-title">破晓·工具箱</h1>
+        <h1 className="home-title">
+          破晓·工具箱
+          {version ? <span className="home-title__ver">v{version}</span> : null}
+        </h1>
         <p className="home-sub">Daybreak Toolbox · Web 端</p>
 
         <div className="home-status" data-state={online ? "online" : "offline"}>
