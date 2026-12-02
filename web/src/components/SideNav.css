@@ -238,7 +238,7 @@
    .side-nav 是 overflow:hidden，若让手柄探出边界，超出部分会被裁剪；
    且 WebView2 真实鼠标命中与 elementFromPoint 存在 ~1px 亚像素偏差，
    太窄的命中区容易点空 → 这里留足 12px 保证稳定命中。
-   悬停时高亮为强调色，视觉上仍像一条可拖的分隔线。 */
+   悬停/拖动时保持透明，仅以 col-resize 光标提示可拖拽。 */
 .side-nav__resizer {
   position: absolute;
   top: 0;
@@ -248,9 +248,7 @@
   cursor: col-resize;
   z-index: 5;
   background: transparent;
-  transition: background 0.12s ease;
 }
-.side-nav__resizer:hover { background: var(--accent-lo); }
 /* 侧栏需要定位上下文供 resizer 绝对定位 */
 .side-nav { position: relative; }
 

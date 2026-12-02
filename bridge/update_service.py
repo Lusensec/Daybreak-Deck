@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.17"
+APP_VERSION = "2.3.18"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.18":
+"""
+侧栏拖拽热区：
+1、取消鼠标悬停/拖动时 12px 热区的整块浅蓝高亮，边条视觉粗细始终与静止一致，仅保留 col-resize 光标提示
+""",
     "v2.3.17":
 """
 设置窗口：
