@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.19"
+APP_VERSION = "2.3.20"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.20":
+"""
+空白处右键入口：
+1、修复导航栏右键菜单误显示「添加菜单栏」，现为「添加导航栏」
+2、左侧导航栏空白处右键：增加菜单栏 / 增加导航栏 / 增加工具
+3、顶部菜单栏空白处右键增加菜单栏；顶部导航栏空白处右键增加导航栏
+4、工具界面空白处右键增加工具
+""",
     "v2.3.19":
 """
 侧栏与内置浏览器：

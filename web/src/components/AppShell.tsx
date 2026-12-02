@@ -102,6 +102,8 @@ export default function AppShell() {
   const fixedVisible = useMenuStore((s) => s.fixedVisible);
   const menus = useMenuStore((s) => s.menus);
   const [fixedCtx, setFixedCtx] = useState<CtxState | null>(null);
+  // 顶部菜单栏/导航栏空白处右键 → 新增入口
+  const [blankCtx, setBlankCtx] = useState<CtxState | null>(null);
   // 内置浏览器的已打开标签：存在标签时才在顶栏出现「浏览器」入口。
   // 该入口是普通 NavLink —— 不参与拖出脱离、不写 config.json（纯 UI 状态）。
   const browserTabs = useBrowserStore((s) => s.tabs);
@@ -424,7 +426,17 @@ export default function AppShell() {
 
         <div className="content-col">
           <header className="menu-bar" ref={topBarRef} onMouseDown={onHeaderDragStart} onDoubleClick={onHeaderDblClick}>
-            <nav className="menu-nav" ref={menuNavRef}>
+            <nav
+              className="menu-nav"
+              ref={menuNavRef}
+              onContextMenu={(e) => {
+                // 仅菜单栏空白区（含中部拖动垫片）响应；菜单按钮有自己的右键菜单
+                const t = e.target as HTMLElement;
+                if (t !== e.currentTarget && !t.classList.contains("menu-nav__pad")) return;
+                e.preventDefault();
+                setBlankCtx({ x: e.clientX, y: e.clientY, target: { kind: "menu", name: "" } });
+              }}
+            >
           {/* 顺序：首页 → 动态加载的用户菜单（可拖出顶栏脱离为子窗口）。
               v2.1.3：AI 对话 / 终端管理 / 编解码 / 汉英翻译 / 临时笔记 已移除，固定菜单只剩首页 */}
           {isFixedVisible(fixedVisible, "首页") ? (
@@ -468,6 +480,16 @@ export default function AppShell() {
                 },
               ]}
               onClose={() => setFixedCtx(null)}
+            />
+          ) : null}
+          {blankCtx ? (
+            <CtxMenu
+              state={blankCtx}
+              items={[{
+                label: "增加菜单栏", icon: "plus",
+                run: () => useSettingsModal.getState().openModal({ tab: "menus" }),
+              }]}
+              onClose={() => setBlankCtx(null)}
             />
           ) : null}
             </nav>

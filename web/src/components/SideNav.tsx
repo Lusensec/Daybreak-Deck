@@ -10,6 +10,8 @@ import type { MenuInfo } from "../features/menu/store";
 import { useSettingsModal } from "../store/settingsModal";
 import { sendCommand } from "../services/ws";
 import { CtxMenu, ctxItemsFor, type CtxState, type CtxTarget } from "./DynamicMenuNav";
+import { promptOpen } from "./PromptDialog";
+import { useToast } from "./toast";
 import "./SideNav.css";
 
 /** v2.2.0 左侧导航栏（文件夹式）：
@@ -63,6 +65,9 @@ export function SideNav() {
   const resizingRef = useRef(false);
   // 右键菜单：菜单项/导航项复用顶栏同一套动作；menuName 记录导航所属菜单
   const [ctx, setCtx] = useState<{ state: CtxState; menuName: string } | null>(null);
+  // 侧栏列表空白处右键：增加菜单栏 / 导航栏 / 工具
+  const [blankCtx, setBlankCtx] = useState<{ x: number; y: number } | null>(null);
+  const toast = useToast();
 
   function openCtx(e: React.MouseEvent, target: CtxTarget, menuName: string) {
     e.preventDefault();
@@ -238,7 +243,15 @@ export function SideNav() {
         </div>
       )}
 
-      <div className="side-nav__list">
+      <div
+        className="side-nav__list"
+        onContextMenu={(e) => {
+          // 只响应列表空白处（菜单/导航行已有自己的右键菜单）
+          if (e.target !== e.currentTarget) return;
+          e.preventDefault();
+          setBlankCtx({ x: e.clientX, y: e.clientY });
+        }}
+      >
         {searching ? (
           <div className="side-nav__search-results">
             {searchResults.length === 0 ? (
@@ -364,6 +377,51 @@ export function SideNav() {
                 omitUnpin: ctx.state.target.kind === "menu",
               })}
               onClose={() => setCtx(null)}
+            />,
+            document.body,
+          )
+        : null}
+
+      {/* 列表空白处右键：增加菜单栏 / 导航栏 / 工具 */}
+      {blankCtx
+        ? createPortal(
+            <CtxMenu
+              state={{ ...blankCtx, target: { kind: "menu", name: "" } }}
+              items={[
+                {
+                  label: "增加菜单栏", icon: "plus",
+                  run: () => openSettings({ tab: "menus" }),
+                },
+                {
+                  label: "增加导航栏", icon: "plus",
+                  run: async () => {
+                    const targetMenu = activeMenu || menus[0]?.name || "";
+                    const m = menus.find((x) => x.name === targetMenu);
+                    if (!m) { openSettings({ tab: "menus" }); return; }
+                    const nn = await promptOpen(`在菜单栏「${m.name}」下添加导航栏`, "");
+                    if (nn === null) return;
+                    const name = nn.trim();
+                    if (!name) return;
+                    try {
+                      await sendCommand("menu.add_nav", { menu: m.name, nav: name });
+                      toast.ok(`导航栏「${name}」已添加`);
+                    } catch (e) {
+                      toast.err(`添加失败：${e instanceof Error ? e.message : String(e)}`);
+                    }
+                  },
+                },
+                {
+                  label: "增加工具", icon: "plus",
+                  run: () => {
+                    const targetMenu = activeMenu || menus[0]?.name || "";
+                    const m = menus.find((x) => x.name === targetMenu);
+                    if (!m) { openSettings({ tab: "menus" }); return; }
+                    const nv = m.name === activeMenu && activeNav ? activeNav : (m.navigation_bar_name[0] || "首页");
+                    openSettings({ tab: "tools", menu: m.name, nav: nv });
+                  },
+                },
+              ]}
+              onClose={() => setBlankCtx(null)}
             />,
             document.body,
           )

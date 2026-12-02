@@ -154,9 +154,16 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
       },
     },
     {
-      label: "添加菜单栏", icon: "plus",
-      run: () => {
-        useSettingsModal.getState().openModal({ tab: "menus" });
+      label: "添加导航栏", icon: "plus",
+      run: async () => {
+        const nn = await promptOpen(`在菜单栏「${menuName}」下添加导航栏`, "");
+        if (nn === null) return;
+        const name = nn.trim();
+        if (!name) return;
+        try {
+          await sendCommand("menu.add_nav", { menu: menuName, nav: name });
+          toast.ok(`导航栏「${name}」已添加`);
+        } catch (e) { err(e); }
       },
     },
     {
@@ -348,6 +355,8 @@ export function NavBarRow() {
   const loc = useLocation();
   const rowRef = useRef<HTMLDivElement>(null);
   const [ctx, setCtx] = useState<CtxState | null>(null);
+  // 导航行空白处右键：只提供「添加导航栏」（当前菜单下）
+  const [blankCtx, setBlankCtx] = useState<{ x: number; y: number } | null>(null);
 
   const menu = menus.find((m) => m.name === activeMenu);
   const enabled = !!(menu && menu.navigation_bar_name.length > 0);
@@ -387,6 +396,12 @@ export function NavBarRow() {
     <div
       className="nav-bar-row"
       ref={rowRef}
+      onContextMenu={(e) => {
+        // 只响应导航行自身的空白区域（导航按钮有自己的右键菜单）
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        setBlankCtx({ x: e.clientX, y: e.clientY });
+      }}
       onWheel={(e) => {
         // 垂直滚轮 → 横向滚动（单行溢出时）；直接挂在当前 DOM 上，避免路由切换后监听丢失
         const el = e.currentTarget;
@@ -411,6 +426,27 @@ export function NavBarRow() {
           state={ctx}
           items={ctxItemsFor(ctx.target, { menuName: menu!.name, navigate })}
           onClose={() => setCtx(null)}
+        />
+      ) : null}
+      {blankCtx ? (
+        <CtxMenu
+          state={{ ...blankCtx, target: { kind: "nav", name: "" } }}
+          items={[{
+            label: "添加导航栏", icon: "plus",
+            run: async () => {
+              const nn = await promptOpen(`在菜单栏「${menu!.name}」下添加导航栏`, "");
+              if (nn === null) return;
+              const name = nn.trim();
+              if (!name) return;
+              try {
+                await sendCommand("menu.add_nav", { menu: menu!.name, nav: name });
+                useToastStore.getState().push("ok", `导航栏「${name}」已添加`);
+              } catch (e) {
+                useToastStore.getState().push("err", `添加失败：${e instanceof Error ? e.message : String(e)}`);
+              }
+            },
+          }]}
+          onClose={() => setBlankCtx(null)}
         />
       ) : null}
     </div>

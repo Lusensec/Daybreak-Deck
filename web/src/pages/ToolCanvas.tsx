@@ -101,6 +101,8 @@ export function ToolCanvas() {
 
   // ================= v2.2.5：右键菜单 =================
   const [ctx, setCtx] = useState<(CtxState & { tool: ToolItem }) | null>(null);
+  // 画布空白处右键：展开「增加工具」入口
+  const [blankCtx, setBlankCtx] = useState<{ x: number; y: number } | null>(null);
   const [runPick, setRunPick] = useState<ToolItem | null>(null);
   const [runSel, setRunSel] = useState<string>(RUN_TYPE_OPTIONS[0]);
   const [propsTool, setPropsTool] = useState<ToolItem | null>(null);
@@ -292,7 +294,16 @@ export function ToolCanvas() {
   }
 
   return (
-    <div className="tool-canvas">
+    <div
+      className="tool-canvas"
+      onContextMenu={(e) => {
+        // 卡片与按钮各有自己的右键/点击行为，只有画布空白处才弹「增加工具」
+        const t = e.target as HTMLElement;
+        if (t.closest(".tool-btn") || t.closest("button") || t.closest(".ctx-menu")) return;
+        e.preventDefault();
+        setBlankCtx({ x: e.clientX, y: e.clientY });
+      }}
+    >
       <div className="tool-canvas__head">
         <span className="tool-canvas__crumb">
           {menuInfo ? (
@@ -369,6 +380,17 @@ export function ToolCanvas() {
 
       {ctx ? (
         <CtxMenu state={ctx} items={toolCtxItems(ctx.tool)} onClose={() => setCtx(null)} />
+      ) : null}
+
+      {blankCtx ? (
+        <CtxMenu
+          state={{ ...blankCtx, target: { kind: "menu", name: "" } }}
+          items={[{
+            label: "增加工具", icon: "plus",
+            run: () => openSettings({ tab: "tools", menu, nav }),
+          }]}
+          onClose={() => setBlankCtx(null)}
+        />
       ) : null}
 
       {/* 修改运行方式：单选弹窗（5 种启动方式；校验在后端 tool.update） */}
