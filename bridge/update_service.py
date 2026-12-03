@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.25"
+APP_VERSION = "2.3.26"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.26":
+"""
+工具右键与删除确认：
+1、工具右键「修改所属导航栏」调整到「复制备注」下方，便于快速调整归属
+2、删除工具统一弹出红色确认框（链接工具 / 本地工具一致），明确提示仅移除工具箱配置、不删除源文件，确认后才执行删除
+""",
     "v2.3.25":
 """
 设置体验与浏览器单实例：

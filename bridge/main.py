@@ -226,7 +226,8 @@ def _register_builtin_commands() -> None:
                                     run_type=str(p["run_type"]) if p.get("run_type") else None,
                                     command=str(p["command"]) if p.get("command") is not None else None,
                                     remark=str(p["remark"]) if p.get("remark") is not None else None,
-                                    icon_source=str(p["icon_source"]) if p.get("icon_source") is not None else None)
+                                    icon_source=str(p["icon_source"]) if p.get("icon_source") is not None else None,
+                                    use=str(p["use"]) if p.get("use") else None)
         await _bus.broadcast("menu.changed", changed_snapshot())
         return r
 

@@ -554,20 +554,23 @@ def changed_snapshot() -> dict:
 def update_tool(menu: str, name: str, new_name: str | None = None,
                 new_path: str | None = None, run_type: str | None = None,
                 command: str | None = None, remark: str | None = None,
-                icon_source: str | None = None) -> dict:
-    """编辑工具右键项：名称 / 路径 / 运行方式 / 启动命令 / 备注（只改传入的字段）。
+                icon_source: str | None = None, use: str | None = None) -> dict:
+    """编辑工具右键项：名称 / 路径 / 运行方式 / 启动命令 / 备注 / 所属导航（只改传入的字段）。
     校验语义与 add_tool 一致：名称全菜单唯一；命令行打开需 * 占位；链接类需 http。
     icon_source：None = 不改；"" = 移除图标；图片路径 = 复制替换。
+    use：目标导航栏名（None = 不改）；工具从原导航数组移出并追加到目标导航。
     注意：工具名在 add_tool 时即全菜单唯一，这里按名定位必然只命中一条。"""
     cfg = load_config()
     entry = cfg.get(menu)
     if entry is None:
         raise MenuError("MENU_NOT_FOUND", f"菜单 {menu} 不存在")
     hit: dict | None = None
-    for tools in _navs(entry).values():
+    cur_nav = ""
+    for nav_name, tools in _navs(entry).items():
         for t in tools:
             if t.get("工具名称") == name:
                 hit = t
+                cur_nav = nav_name
                 break
         if hit:
             break
@@ -607,8 +610,17 @@ def update_tool(menu: str, name: str, new_name: str | None = None,
             hit["图标"] = _save_icon(src)  # 先落新文件；校验失败抛错，旧图标原样保留
         if old_icon and old_icon != str(hit.get("图标", "")):
             _remove_icon_file(old_icon)
+    target_nav = (use or "").strip() if use is not None else ""
+    if target_nav and target_nav != cur_nav:
+        navs = _navs(entry)
+        if target_nav not in navs:
+            raise MenuError("NAV_NAME_EXISTS", f"导航栏 {target_nav} 不存在")
+        navs[cur_nav].remove(hit)
+        navs[target_nav].append(hit)
+        entry["navigation_bar_name"] = navs
     _atomic_write_json(_CONFIG_PATH, cfg)
     return {"menu": menu, "old_name": name, "name": eff_name,
+            "nav": target_nav or cur_nav,
             "工具路径": eff_path, "启动方式": eff_type, "工具命令": eff_cmd,
             "备注": str(hit.get("备注", "")), "图标": str(hit.get("图标", ""))}
 

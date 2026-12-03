@@ -76,3 +76,17 @@
   color: #fff;
 }
 .prompt-dialog__btn.primary:hover { filter: brightness(1.08); }
+/* 危险操作确认：红色确认按钮（删除工具等不可逆操作） */
+.prompt-dialog__btn.danger {
+  background: var(--error, #e5484d);
+  border-color: var(--error, #e5484d);
+  color: #fff;
+}
+.prompt-dialog__btn.danger:hover { filter: brightness(1.08); }
+.prompt-dialog--danger { border-color: var(--error, #e5484d); }
+.prompt-dialog__warn {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--error, #e5484d);
+}

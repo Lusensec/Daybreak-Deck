@@ -108,6 +108,9 @@ export function ToolCanvas() {
   const [blankCtx, setBlankCtx] = useState<{ x: number; y: number } | null>(null);
   const [runPick, setRunPick] = useState<ToolItem | null>(null);
   const [runSel, setRunSel] = useState<string>(RUN_TYPE_OPTIONS[0]);
+  const [navPick, setNavPick] = useState<ToolItem | null>(null);
+  const [navSel, setNavSel] = useState<string>("");
+  const [delPick, setDelPick] = useState<ToolItem | null>(null);
   const [propsTool, setPropsTool] = useState<ToolItem | null>(null);
   // 工具属性弹窗位置偏移（按住标题栏可拖动；打开时归零）
   const [propsPos, setPropsPos] = useState({ x: 0, y: 0 });
@@ -170,6 +173,18 @@ export function ToolCanvas() {
             document.body.removeChild(ta);
             toast.ok(`已复制备注：${text}`);
           }
+        },
+      },
+      {
+        label: "修改所属导航栏", icon: "pencil",
+        run: () => {
+          const navs = menuInfo?.navigation_bar_name ?? [];
+          if (navs.length === 0) {
+            toast.info("该菜单下暂无导航栏");
+            return;
+          }
+          setNavSel(nav);
+          setNavPick(t);
         },
       },
       { label: "", sep: true, run: noop },
@@ -251,12 +266,8 @@ export function ToolCanvas() {
       { label: "", sep: true, run: noop },
       {
         label: "删除工具", icon: "trash", danger: true,
-        run: async () => {
-          try {
-            await sendCommand("menu.remove_tool", { menu, name: t.工具名称 });
-            toast.ok(`已删除「${t.工具名称}」`);
-          } catch (e) { errToast(e); }
-        },
+        // 不直接删除：统一弹红色确认框（仅移除工具箱配置，源文件保留）
+        run: () => { setDelPick(t); },
       },
       { label: "属性", icon: "info", run: () => { setPropsPos({ x: 0, y: 0 }); setPropsTool(t); } },
     ];
@@ -269,6 +280,30 @@ export function ToolCanvas() {
       toast.ok(`运行方式已改为「${runSel}」`);
     } catch (e) { errToast(e); }
     setRunPick(null);
+  }
+
+  /** 修改所属导航栏：tool.update 带 use（后端把工具从原导航数组移到目标导航数组） */
+  async function submitNav() {
+    if (!navPick || !navSel || navSel === nav) {
+      setNavPick(null);
+      return;
+    }
+    try {
+      await sendCommand("tool.update", { menu, name: navPick.工具名称, use: navSel });
+      toast.ok(`「${navPick.工具名称}」已移动到「${menu} / ${navSel}」`);
+      setNavPick(null);
+    } catch (e) { errToast(e, "移动失败"); }
+  }
+
+  /** 确认删除：仅从 config 移除工具（menu.remove_tool），不触碰磁盘源文件 */
+  async function submitDelete() {
+    if (!delPick) return;
+    const name = delPick.工具名称;
+    try {
+      await sendCommand("menu.remove_tool", { menu, name });
+      toast.ok(`已删除「${name}」（仅移除工具箱配置，源文件保留）`);
+      setDelPick(null);
+    } catch (e) { errToast(e, "删除失败"); }
   }
 
   // ================= v2.2.5：卡片拖拽排序 =================
@@ -464,6 +499,54 @@ export function ToolCanvas() {
               <div className="prompt-dialog__btns">
                 <button className="prompt-dialog__btn primary" onClick={() => void submitRunType()}>确定</button>
                 <button className="prompt-dialog__btn" onClick={() => setRunPick(null)}>取消</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 修改所属导航栏：单选弹窗（列出当前菜单的导航；移动逻辑在后端 tool.update） */}
+      {navPick ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setNavPick(null); }}>
+          <div className="prompt-dialog" role="dialog" aria-modal="true">
+            <div className="prompt-dialog__title">
+              修改所属导航栏「{navPick.工具名称}」
+              <button className="prompt-dialog__close" title="取消" onClick={() => setNavPick(null)}><X size={14} /></button>
+            </div>
+            <div className="tool-radios">
+              {(menuInfo?.navigation_bar_name ?? []).map((n) => (
+                <label key={n} className={"tool-radio" + (navSel === n ? " is-active" : "")}>
+                  <input type="radio" name="tool-nav" checked={navSel === n} onChange={() => setNavSel(n)} />
+                  {n}
+                  {n === nav ? <span className="prompt-dialog__hint">（当前）</span> : null}
+                </label>
+              ))}
+            </div>
+            <div className="prompt-dialog__row">
+              <span className="prompt-dialog__hint">相对路径工具移动后会按新导航目录解析，请确认路径仍然有效</span>
+              <div className="prompt-dialog__btns">
+                <button className="prompt-dialog__btn primary" disabled={!navSel || navSel === nav} onClick={() => void submitNav()}>确定</button>
+                <button className="prompt-dialog__btn" onClick={() => setNavPick(null)}>取消</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 删除工具：统一红色确认（链接/本地工具一致；仅移除配置，不删源文件） */}
+      {delPick ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setDelPick(null); }}>
+          <div className="prompt-dialog prompt-dialog--danger" role="alertdialog" aria-modal="true">
+            <div className="prompt-dialog__title">
+              删除工具「{delPick.工具名称}」？
+              <button className="prompt-dialog__close" title="取消" onClick={() => setDelPick(null)}><X size={14} /></button>
+            </div>
+            <p className="prompt-dialog__warn">仅删除工具箱中的配置信息，不会删除工具的源文件。确定要删除吗？</p>
+            <div className="prompt-dialog__row">
+              <span className="prompt-dialog__hint">来源：{delPick.启动方式} · {delPick.工具路径}</span>
+              <div className="prompt-dialog__btns">
+                <button className="prompt-dialog__btn" onClick={() => setDelPick(null)}>取消</button>
+                <button className="prompt-dialog__btn danger" onClick={() => void submitDelete()}>确认删除</button>
               </div>
             </div>
           </div>

@@ -256,6 +256,19 @@ class MenuServiceTest(unittest.TestCase):
             ms.update_tool("Windows红队工具箱", "幽灵", new_name="x")
         self.assertEqual(cm.exception.code, "TOOL_NOT_FOUND")
 
+    def test_update_tool_move_nav(self):
+        ms.add_tool("t1", "t1.exe", "Windows红队工具箱", "首页", "直接打开")
+        r = ms.update_tool("Windows红队工具箱", "t1", use="资产收集")
+        self.assertEqual(r["nav"], "资产收集")
+        tools = ms.list_tools("Windows红队工具箱")
+        self.assertEqual([(t["nav"], t["工具名称"]) for t in tools], [("资产收集", "t1")])
+
+    def test_update_tool_move_nav_missing(self):
+        ms.add_tool("t1", "t1.exe", "Windows红队工具箱", "首页", "直接打开")
+        with self.assertRaises(ms.MenuError) as cm:
+            ms.update_tool("Windows红队工具箱", "t1", use="不存在的导航")
+        self.assertEqual(cm.exception.code, "NAV_NAME_EXISTS")
+
     def test_reorder_tools(self):
         ms.add_tool("a", "a.exe", "Windows红队工具箱", "首页", "直接打开")
         ms.add_tool("b", "b.exe", "Windows红队工具箱", "首页", "直接打开")
