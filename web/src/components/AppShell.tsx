@@ -448,6 +448,16 @@ export default function AppShell() {
               onCtx={(e, name) => setFixedCtx({ x: e.clientX, y: e.clientY, target: { kind: "menu", name } })}
             />
           ) : null}
+          {/* 固定入口「工作流」：独立路由 /workflows，不参与拖出脱离、不写 config.json */}
+          <NavLink
+            to="/workflows"
+            className={"nav-link" + (location.pathname.startsWith("/workflows") ? " active" : "")}
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
+            title="工作流画布（节点编排）"
+          >
+            工作流
+          </NavLink>
           {/* 内置浏览器入口（有标签时才显示）：指向当前激活标签，便于从任意页面一键切回。
               固定顺序、不可拖拽、不参与脱离子窗口（普通 NavLink，不经过 FixedNavButton）。 */}
           {browserTab ? (

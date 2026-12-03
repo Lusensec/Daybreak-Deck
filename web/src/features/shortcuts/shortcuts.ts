@@ -22,8 +22,9 @@ export const slotNav = (n: number) => `nav:${n}`;
 export const slotTool = (menu: string, tool: string) => `tool:${menu}__${tool}`;
 
 /** 固定菜单栏参与快捷键的菜单：「首页」不配快捷键（「回到面板」槽位即可到达，无需独占组合键）。
- *  v2.1.3：五个固定功能面板已移除，固定菜单只剩「首页」→ 本列表为空，fix: 槽位不再产生默认组合。 */
-export const SHORTCUT_FIX_MENUS = FIXED_MENUS.filter((n) => n !== "首页");
+ *  v2.1.3：五个固定功能面板已移除，固定菜单只剩「首页」→ 本列表为空，fix: 槽位不再产生默认组合。
+ *  v2.4.0：「工作流」是纯路由固定入口（无工具菜单），同样不占用 fix: 槽位。 */
+export const SHORTCUT_FIX_MENUS = FIXED_MENUS.filter((n) => n !== "首页" && n !== "工作流");
 
 /** 工具槽（tool:<菜单>__<工具>）默认组合：按工具列表顺序（从左到右、从上到下）Ctrl+Alt+1、2、3… */
 export const defaultToolCombo = (i: number) => `Ctrl+Alt+${i}`;

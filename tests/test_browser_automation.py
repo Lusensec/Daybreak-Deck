@@ -1,0 +1,218 @@
+"""bridge.browser_automation —— 纯逻辑测试（不创建真实 WebView2）。"""
+import json
+import sys
+import threading
+
+import pytest
+
+from bridge import browser_automation as ba
+from bridge import native_browser as nb
+
+
+class _FakeTask:
+    """模拟 .NET Task 的最小接口，用于验证等待与取结果逻辑。"""
+
+    def __init__(self, result="ok", completed=True, error=None):
+        self.result = result
+        self.completed = completed
+        self.error = error
+
+    def Wait(self, _timeout_ms):  # noqa: N802 - 模拟 .NET 命名
+        return self.completed
+
+    @property
+    def IsCompleted(self):  # noqa: N802
+        return self.completed
+
+    def GetAwaiter(self):  # noqa: N802
+        return self
+
+    def GetResult(self):  # noqa: N802
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.result
+
+
+def test_error_fields():
+    err = ba.BrowserAutomationError("E_CODE", "boom")
+    assert err.code == "E_CODE"
+    assert err.message == "boom"
+    assert str(err) == "boom"
+
+
+@pytest.mark.parametrize("value", ["a[title='x']", 'he said "hi"', "a\\b\n换行", "中文选择器"])
+def test_js_literal_roundtrip(value):
+    literal = ba._js_literal(value)
+    assert literal.startswith('"') and literal.endswith('"')
+    assert json.loads(literal) == value
+
+
+def test_js_literal_escapes_embedded_quotes():
+    literal = ba._js_literal('a[data-x="1"]')
+    assert '\\"' in literal
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (None, None),
+        ("", None),
+        ("null", None),
+        ("undefined", None),
+        ("1", 1),
+        ('{"a": 1}', {"a": 1}),
+        ('"hi"', "hi"),
+        ("false", False),
+    ],
+)
+def test_parse_js_result(raw, expected):
+    assert ba._parse_js_result(raw) == expected
+
+
+def test_parse_js_result_invalid_raises():
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba._parse_js_result("SyntaxError: unexpected token")
+    assert e.value.code == "JS_ERROR"
+
+
+@pytest.mark.parametrize("bad", [0, -1, "abc", None, {}])
+def test_ms_invalid_timeout(bad):
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba._ms(bad)
+    assert e.value.code == "BAD_TIMEOUT"
+
+
+def test_ms_converts_seconds_to_milliseconds():
+    assert ba._ms(1.5) == 1500
+    assert ba._ms(30) == 30000
+
+
+def test_invoke_and_wait_returns_task_result(monkeypatch):
+    monkeypatch.setattr(ba.native_browser, "_ui", lambda form, fn: fn())
+    task = _FakeTask(result='{"a": 1}')
+    assert ba._invoke_and_wait(object(), lambda: task, 1000) == '{"a": 1}'
+
+
+def test_invoke_and_wait_timeout(monkeypatch):
+    monkeypatch.setattr(ba.native_browser, "_ui", lambda form, fn: fn())
+    task = _FakeTask(completed=False)
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba._invoke_and_wait(object(), lambda: task, 10)
+    assert e.value.code == "TIMEOUT"
+
+
+def test_invoke_and_wait_task_error(monkeypatch):
+    monkeypatch.setattr(ba.native_browser, "_ui", lambda form, fn: fn())
+    task = _FakeTask(error="boom")
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba._invoke_and_wait(object(), lambda: task, 1000)
+    assert e.value.code == "BROWSER_TASK_FAILED"
+    assert "boom" in e.value.message
+
+
+def test_unsupported_on_non_windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    calls = [
+        lambda: ba.eval_js("t1", "1"),
+        lambda: ba.call_cdp("t1", "Page.enable"),
+        lambda: ba.ensure_session("t1"),
+        lambda: ba.show_session("t1", {"x": 0, "y": 0, "width": 10, "height": 10}),
+        lambda: ba.hide_session("t1"),
+        lambda: ba.release_session("t1"),
+        lambda: ba.navigate("t1", "https://example.com"),
+        lambda: ba.wait_element("t1", "#a"),
+        lambda: ba.click("t1", "#a"),
+        lambda: ba.type_text("t1", "#a", "x"),
+        lambda: ba.extract("t1", "#a"),
+        lambda: ba.screenshot("t1", "a.png"),
+        lambda: ba.get_page_info("t1"),
+    ]
+    for call in calls:
+        with pytest.raises(ba.BrowserAutomationError) as e:
+            call()
+        assert e.value.code == "BROWSER_UNSUPPORTED"
+
+
+def test_native_session_api_unsupported_on_non_windows(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    rect = {"x": 0, "y": 0, "width": 100, "height": 100}
+    calls = [
+        lambda: nb._get_host("t1"),
+        lambda: nb.core_for("t1"),
+        lambda: nb.create_hidden_session("t1"),
+        lambda: nb.show_session("t1", rect),
+        lambda: nb.hide_session("t1"),
+        lambda: nb.release_session("t1"),
+    ]
+    for call in calls:
+        with pytest.raises(nb.NativeBrowserError) as e:
+            call()
+        assert e.value.code == "BROWSER_UNSUPPORTED"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="参数校验在原生调用之前，仅 Windows 走到该分支")
+def test_argument_validation_before_native_calls():
+    with pytest.raises(ba.BrowserAutomationError) as e1:
+        ba.eval_js("t1", "   ")
+    assert e1.value.code == "BAD_SCRIPT"
+
+    with pytest.raises(ba.BrowserAutomationError) as e2:
+        ba.call_cdp("t1", "")
+    assert e2.value.code == "BAD_CDP_METHOD"
+
+    with pytest.raises(ba.BrowserAutomationError) as e3:
+        ba.wait_element("t1", "")
+    assert e3.value.code == "BAD_SELECTOR"
+
+    with pytest.raises(ba.BrowserAutomationError) as e4:
+        ba.extract("t1", "#a", mode="unknown")
+    assert e4.value.code == "BAD_MODE"
+
+    with pytest.raises(ba.BrowserAutomationError) as e5:
+        ba.extract("t1", "#a", mode="attr", attr="")
+    assert e5.value.code == "BAD_ATTR"
+
+    with pytest.raises(ba.BrowserAutomationError) as e6:
+        ba.screenshot("t1", "")
+    assert e6.value.code == "BAD_PATH"
+
+    with pytest.raises(ba.BrowserAutomationError) as e7:
+        ba.navigate("t1", "")
+    assert e7.value.code == "BAD_URL"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="仅 Windows 具备原生窗口路径")
+def test_create_hidden_session_without_window_raises():
+    with pytest.raises(nb.NativeBrowserError) as e:
+        nb.create_hidden_session("__test_hidden__")
+    assert e.value.code in ("BROWSER_NO_WINDOW", "BROWSER_UNSUPPORTED")
+
+
+def test_screenshot_passes_full_page_flag(monkeypatch, tmp_path):
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    captured = {}
+
+    def _cdp(tab_id, method, params=None, timeout=30):
+        captured.update(method=method, params=params)
+        return {"data": "aGVsbG8="}
+
+    monkeypatch.setattr(ba, "call_cdp", _cdp)
+    target = tmp_path / "shot.png"
+    ba.screenshot("t1", str(target), timeout=5, full_page=False)
+    assert captured["method"] == "Page.captureScreenshot"
+    assert captured["params"]["captureBeyondViewport"] is False
+    assert target.read_bytes() == b"hello"
+
+    ba.screenshot("t1", str(target), timeout=5, full_page=True)
+    assert captured["params"]["captureBeyondViewport"] is True
+
+
+def test_wait_element_cancel_event_raises_immediately(monkeypatch):
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    monkeypatch.setattr(ba, "eval_js", lambda *_a, **_kw: None)
+    cancel_event = threading.Event()
+    cancel_event.set()
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba.wait_element("t1", "#a", timeout=5, cancel_event=cancel_event)
+    assert e.value.code == "NODE_CANCELLED"
+    assert "t1" in e.value.message

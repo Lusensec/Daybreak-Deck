@@ -50,6 +50,10 @@ from .update_service import (
     save_source,
 )
 from .shortcut_service import get_shortcuts, set_shortcuts, ShortcutError
+from .workflow_service import (list_workflows, get_workflow, create_workflow,
+                               save_workflow, rename_workflow, delete_workflow,
+                               validate_workflow, run_workflow, cancel_run,
+                               get_run_status, list_runs, WorkflowError)
 from .tray import start_tray
 
 # ---- 端口探测（8765..8770）----
@@ -263,6 +267,78 @@ def _register_builtin_commands() -> None:
     _bus.register("home.tools.get", _home_get)
     _bus.register("home.tools.add", _home_add)
     _bus.register("home.tools.remove", _home_remove)
+
+    # ---- 工作流画布存储（data/workflows/<uuid>.json，同步文件操作 → to_thread）----
+    def _workflow_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except WorkflowError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _workflow_list(_p, _ws) -> dict:
+        return {"workflows": await asyncio.to_thread(_workflow_call, list_workflows)}
+
+    async def _workflow_get(p, _ws) -> dict:
+        wf = await asyncio.to_thread(_workflow_call, get_workflow, str(p.get("id", "")))
+        return {"workflow": wf}
+
+    async def _workflow_create(p, _ws) -> dict:
+        wf = await asyncio.to_thread(_workflow_call, create_workflow, str(p.get("name", "")))
+        await _bus.broadcast("workflow.changed", {"id": str(wf.get("id", ""))})
+        return {"workflow": wf}
+
+    async def _workflow_save(p, _ws) -> dict:
+        wf = await asyncio.to_thread(_workflow_call, save_workflow, p.get("workflow"))
+        await _bus.broadcast("workflow.changed", {"id": str(wf.get("id", ""))})
+        return {"ok": True, "workflow": wf}
+
+    async def _workflow_rename(p, _ws) -> dict:
+        wf = await asyncio.to_thread(_workflow_call, rename_workflow,
+                                     str(p.get("id", "")), str(p.get("name", "")))
+        await _bus.broadcast("workflow.changed", {"id": str(wf.get("id", ""))})
+        return {"ok": True, "id": str(wf.get("id", "")), "name": str(wf.get("name", ""))}
+
+    async def _workflow_delete(p, _ws) -> dict:
+        await asyncio.to_thread(_workflow_call, delete_workflow, str(p.get("id", "")))
+        await _bus.broadcast("workflow.changed", {"id": str(p.get("id", ""))})
+        return {"ok": True}
+
+    async def _workflow_validate(p, _ws) -> dict:
+        errors = await asyncio.to_thread(validate_workflow, p.get("workflow"))
+        return {"ok": not errors, "errors": errors}
+
+    # ---- 工作流执行：handler 只启动后台线程并立即返回 run_id ----
+    async def _workflow_run(p, _ws) -> dict:
+        run_id = await asyncio.to_thread(
+            _workflow_call, run_workflow, str(p.get("id", "")), _bus.emit)
+        return {"run_id": run_id}
+
+    async def _workflow_cancel(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _workflow_call, cancel_run, str(p.get("run_id", "")))
+
+    async def _workflow_status(p, _ws) -> dict:
+        run_id = str(p.get("run_id") or "").strip()
+        if run_id:
+            run = await asyncio.to_thread(get_run_status, run_id)
+        else:
+            wid = str(p.get("id") or "").strip()
+            if not wid:
+                return {"run": None}
+            runs = await asyncio.to_thread(list_runs, wid)
+            run = await asyncio.to_thread(get_run_status, runs[0]["run_id"]) if runs else None
+        return {"run": run}
+
+    _bus.register("workflow.list", _workflow_list)
+    _bus.register("workflow.get", _workflow_get)
+    _bus.register("workflow.create", _workflow_create)
+    _bus.register("workflow.save", _workflow_save)
+    _bus.register("workflow.rename", _workflow_rename)
+    _bus.register("workflow.delete", _workflow_delete)
+    _bus.register("workflow.validate", _workflow_validate)
+    _bus.register("workflow.run", _workflow_run)
+    _bus.register("workflow.cancel", _workflow_cancel)
+    _bus.register("workflow.status", _workflow_status)
 
     # ---- 原生文件/文件夹选择对话框（Web 端「浏览路径」按钮）----
     # 模态对话框阻塞线程 → to_thread 跑，不卡事件循环；取消返回 {"path": ""}

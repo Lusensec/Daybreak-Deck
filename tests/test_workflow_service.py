@@ -1,0 +1,757 @@
+"""tests/test_workflow_service.py：工作流存储 CRUD 与图校验（tmp_path 隔离）。
+
+覆盖：
+  - 创建/读取/列表/重命名/删除（含截图目录清理）
+  - 原子写后无临时文件残留、created_at 保留
+  - 非法 id 拒绝（防目录穿越）、不存在的工作流
+  - 图校验：环、缺开始节点、重复节点 id、悬空边
+  - 工具引用不存在（check_tools=True / False 两种）
+
+运行：python -m pytest tests/test_workflow_service.py -q
+"""
+from __future__ import annotations
+
+import io
+import json
+import subprocess
+import sys
+import time
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from bridge import menu_service  # noqa: E402
+from bridge import workflow_service as ws  # noqa: E402
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def iso_root(tmp_path):
+    """隔离项目根：工作流目录 + 工具配置都落在临时目录。"""
+    ws.set_root(tmp_path)
+    menu_service.set_root(tmp_path)
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "config.json").write_text(json.dumps({
+        "红队": {
+            "menu_color": "#f00",
+            "navigation_bar_name": {
+                "首页": [{"工具名称": "nmap", "工具路径": "nmap.exe",
+                          "启动方式": "直接打开", "工具命令": ""}],
+                "扫描": [{"工具名称": "scan", "工具路径": "scan.exe",
+                          "启动方式": "直接打开", "工具命令": ""}],
+            },
+        }
+    }, ensure_ascii=False), encoding="utf-8")
+    yield tmp_path
+    ws.set_root(_REPO_ROOT)
+    menu_service.set_root(_REPO_ROOT)
+
+
+def _node(nid: str, ntype: str = "end", **data) -> dict:
+    return {"id": nid, "type": ntype, "x": 0, "y": 0, "data": data}
+
+
+def _wf(nodes: list, edges: list, wid: str = "abc123") -> dict:
+    return {
+        "version": 1, "id": wid, "name": "测试流程",
+        "nodes": nodes, "edges": edges,
+        "viewport": {"x": 0, "y": 0, "zoom": 1},
+        "created_at": "", "updated_at": "",
+    }
+
+
+def _tool_wf(menu: str = "红队", name: str = "nmap") -> dict:
+    return _wf(
+        [_node("s", "start"), _node("t", "tool", menu=menu, name=name), _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "t"},
+         {"id": "e2", "source": "t", "target": "e"}],
+    )
+
+
+# ---- CRUD ----
+def test_create_get(iso_root):
+    wf = ws.create_workflow("我的流程")
+    assert wf["version"] == 1
+    assert wf["name"] == "我的流程"
+    assert (iso_root / "data" / "workflows" / f"{wf['id']}.json").is_file()
+
+    got = ws.get_workflow(wf["id"])
+    assert got["name"] == "我的流程"
+    assert len(got["nodes"]) == 1
+    start = got["nodes"][0]
+    assert start["type"] == "start"
+    assert (start["x"], start["y"]) == (120, 120)
+    assert got["edges"] == []
+    assert got["viewport"] == {"x": 0, "y": 0, "zoom": 1}
+
+
+def test_list(iso_root):
+    a = ws.create_workflow("A")
+    b = ws.create_workflow("B")
+    items = ws.list_workflows()
+    assert {i["id"] for i in items} == {a["id"], b["id"]}
+    by_id = {i["id"]: i for i in items}
+    assert by_id[a["id"]]["name"] == "A"
+    assert all(i["node_count"] == 1 for i in items)
+
+
+def test_rename(iso_root):
+    wf = ws.create_workflow("旧名")
+    r = ws.rename_workflow(wf["id"], "新名")
+    assert r["name"] == "新名"
+    assert ws.get_workflow(wf["id"])["name"] == "新名"
+
+
+def test_delete_and_screenshot_cleanup(iso_root):
+    wf = ws.create_workflow("待删")
+    shot = iso_root / "data" / "workflows" / "screenshots" / wf["id"]
+    shot.mkdir(parents=True)
+    (shot / "a.png").write_bytes(b"x")
+
+    ws.delete_workflow(wf["id"])
+    assert not (iso_root / "data" / "workflows" / f"{wf['id']}.json").exists()
+    assert not shot.exists()
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.get_workflow(wf["id"])
+    assert e.value.code == "WORKFLOW_NOT_FOUND"
+
+
+# ---- 原子写 ----
+def test_atomic_write_no_temp_left(iso_root):
+    wf = ws.create_workflow("A")
+    wf["name"] = "B"
+    ws.save_workflow(wf)
+    files = list((iso_root / "data" / "workflows").iterdir())
+    assert [p.name for p in files if not p.name.endswith(".json")] == []
+
+
+def test_save_preserves_created_at(iso_root):
+    wf = ws.create_workflow("A")
+    created = wf["created_at"]
+    wf["name"] = "B"
+    out = ws.save_workflow(wf)
+    assert out["created_at"] == created
+    assert out["updated_at"]
+    assert ws.get_workflow(wf["id"])["name"] == "B"
+
+
+def test_save_missing_workflow(iso_root):
+    wf = ws.create_workflow("A")
+    wf["id"] = "deadbeef" * 4  # 合法格式但文件不存在
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.save_workflow(wf)
+    assert e.value.code == "WORKFLOW_NOT_FOUND"
+
+
+def test_save_rejects_invalid_graph(iso_root):
+    wf = ws.create_workflow("A")
+    wf["edges"] = [{"id": "loop", "source": wf["nodes"][0]["id"],
+                    "target": wf["nodes"][0]["id"]}]  # 自环
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.save_workflow(wf)
+    assert e.value.code == "WORKFLOW_INVALID"
+
+
+# ---- 非法 id ----
+@pytest.mark.parametrize("bad", ["../evil", "a/b", "", "x" * 65, "con*", "a b"])
+def test_bad_id_rejected(iso_root, bad):
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.get_workflow(bad)
+    assert e.value.code == "WORKFLOW_BAD_ID"
+
+
+def test_bad_id_rejected_on_delete_and_save(iso_root):
+    with pytest.raises(ws.WorkflowError) as e1:
+        ws.delete_workflow("../x")
+    assert e1.value.code == "WORKFLOW_BAD_ID"
+    with pytest.raises(ws.WorkflowError) as e2:
+        ws.save_workflow({"id": "a/b"})
+    assert e2.value.code == "WORKFLOW_BAD_ID"
+
+
+# ---- 图校验 ----
+def test_validate_missing_start(iso_root):
+    errors = ws.validate_workflow(_wf([_node("a")], []))
+    assert any("开始节点" in e for e in errors)
+
+
+def test_validate_duplicate_node_id(iso_root):
+    errors = ws.validate_workflow(_wf([_node("s", "start"), _node("s")], []))
+    assert any("重复" in e for e in errors)
+
+
+def test_validate_dangling_edge(iso_root):
+    errors = ws.validate_workflow(
+        _wf([_node("s", "start")],
+            [{"id": "e", "source": "s", "target": "ghost"}]))
+    assert any("不存在" in e for e in errors)
+
+
+def test_validate_cycle(iso_root):
+    errors = ws.validate_workflow(_wf(
+        [_node("s", "start"), _node("a"), _node("b")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "b"},
+         {"id": "e3", "source": "b", "target": "a"}]))
+    assert any("环" in e for e in errors)
+
+
+def test_validate_valid_graph_without_edges(iso_root):
+    assert ws.validate_workflow(_wf([_node("s", "start"), _node("e")], [])) == []
+
+
+# ---- 工具引用 ----
+def test_validate_tool_exists(iso_root):
+    assert ws.validate_workflow(_tool_wf("红队", "nmap")) == []
+    # 工具存在于另一个导航下也应命中（跨导航查找）
+    assert ws.validate_workflow(_tool_wf("红队", "scan")) == []
+
+
+def test_validate_tool_missing_flag(iso_root):
+    wf = _tool_wf("红队", "ghost-tool")
+    assert any("引用的工具不存在" in e for e in ws.validate_workflow(wf, check_tools=True))
+    # 跳过工具存在性时仅要求 data.menu/data.name 齐全
+    assert ws.validate_workflow(wf, check_tools=False) == []
+
+
+def test_validate_tool_node_missing_data(iso_root):
+    wf = _wf([_node("s", "start"), _node("t", "tool"), _node("e", "end")],
+             [{"id": "e1", "source": "s", "target": "t"},
+              {"id": "e2", "source": "t", "target": "e"}])
+    assert any("缺少 data.menu/data.name" in e
+               for e in ws.validate_workflow(wf, check_tools=False))
+
+
+# ---- 执行引擎 ----
+def _persist(nodes: list, edges: list) -> dict:
+    """创建并保存一个真实工作流文件（执行引擎按 id 读取）。"""
+    wf = ws.create_workflow("执行测试")
+    wf["nodes"] = nodes
+    wf["edges"] = edges
+    return ws.save_workflow(wf)
+
+
+def _chain(*ids: str) -> list:
+    return [{"id": f"e{i}", "source": s, "target": t}
+            for i, (s, t) in enumerate(zip(ids, ids[1:]))]
+
+
+def _wait_run(run_id: str, timeout: float = 10.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        run = ws.get_run_status(run_id)
+        if run and run["status"] in ("success", "failed", "cancelled"):
+            return run
+        time.sleep(0.02)
+    raise AssertionError(f"运行未在 {timeout}s 内结束：{ws.get_run_status(run_id)}")
+
+
+def _py(code: str) -> str:
+    return subprocess.list2cmdline([sys.executable, "-c", code])
+
+
+def test_run_sequential_and_events(iso_root):
+    wf = _persist(
+        [_node("s", "start"), _node("d", "delay", seconds=0.01), _node("e", "end")],
+        _chain("s", "d", "e"))
+    events = []
+    run_id = ws.run_workflow(wf["id"], emit=lambda ev, p: events.append((ev, p)))
+
+    assert isinstance(run_id, str) and len(run_id) == 32
+    run = _wait_run(run_id)
+    assert run["status"] == "success"
+    assert [run["nodes"][n]["status"] for n in ("s", "d", "e")] == ["success"] * 3
+    assert run["variables"]["s"] == {} and run["variables"]["e"] == {}
+
+    names = [e[0] for e in events]
+    assert names[0] == "workflow.run.started"
+    assert names[-1] == "workflow.run.finished"
+    # 每个节点两条：running + success
+    assert names.count("workflow.node.updated") == 6
+    assert events[0][1]["total"] == 3
+    assert events[0][1]["status"] == "running"
+    assert events[-1][1]["status"] == "success"
+    for _ev, payload in events:
+        json.dumps(payload)  # 事件 payload 必须 JSON 可序列化
+
+
+def test_run_failure_marks_following_skipped(iso_root):
+    wf = _persist(
+        [_node("s", "start"), _node("c", "command", command=""), _node("e", "end")],
+        _chain("s", "c", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["c"]["status"] == "failed"
+    assert run["nodes"]["c"]["error"]["code"] == "NODE_COMMAND_FAILED"
+    assert run["nodes"]["e"]["status"] == "skipped"
+
+
+def test_run_cancel_delay(iso_root):
+    wf = _persist(
+        [_node("s", "start"), _node("d", "delay", seconds=30), _node("e", "end")],
+        _chain("s", "d", "e"))
+    t0 = time.monotonic()
+    run_id = ws.run_workflow(wf["id"])
+    assert time.monotonic() - t0 < 1.0  # 立即返回，不在 RPC 内执行长任务
+    assert ws.cancel_run(run_id) == {"ok": True}
+    run = _wait_run(run_id)
+    assert run["status"] == "cancelled"
+    assert run["nodes"]["d"]["status"] in ("cancelled", "skipped")
+    assert run["nodes"]["e"]["status"] == "skipped"
+
+
+def test_interpolate_success_and_nested():
+    assert ws._interpolate("q=${n.stdout}", {"n": {"stdout": "hi"}}) == "q=hi"
+    assert ws._interpolate({"u": "${n.data.x}"},
+                           {"n": {"data": {"x": 1}}}) == {"u": "1"}
+    assert ws._interpolate(["${n.arr.0}"],
+                           {"n": {"arr": ["a"]}}) == ["a"]
+
+
+def test_interpolate_missing():
+    with pytest.raises(ws.WorkflowError) as e1:
+        ws._interpolate("${ghost.x}", {})
+    assert e1.value.code == "VAR_NOT_FOUND"
+    with pytest.raises(ws.WorkflowError) as e2:
+        ws._interpolate("${n.nope}", {"n": {"stdout": "x"}})
+    assert e2.value.code == "VAR_NOT_FOUND"
+
+
+def test_run_missing_variable_fails(iso_root):
+    wf = _persist(
+        [_node("s", "start"), _node("d", "delay", seconds="${ghost.seconds}")],
+        _chain("s", "d"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["d"]["error"]["code"] == "VAR_NOT_FOUND"
+    assert "ghost" in run["nodes"]["d"]["error"]["message"]
+
+
+def test_run_interpolation_from_command_output(iso_root):
+    wf = _persist(
+        [_node("s", "start"),
+         _node("c", "command", command=_py("print(0.01)")),
+         _node("d", "delay", seconds="${c.stdout}"),
+         _node("e", "end")],
+        _chain("s", "c", "d", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert "0.01" in run["nodes"]["c"]["output"]["stdout"]
+
+
+def test_command_output_capture(iso_root):
+    code = "import sys;print('out-line');print('err-line', file=sys.stderr)"
+    wf = _persist(
+        [_node("s", "start"), _node("c", "command", command=_py(code))],
+        _chain("s", "c"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    out = run["nodes"]["c"]["output"]
+    assert run["status"] == "success"
+    assert "out-line" in out["stdout"]
+    assert "err-line" in out["stderr"]
+    assert out["exit_code"] == 0
+
+
+def test_command_timeout(iso_root):
+    wf = _persist(
+        [_node("s", "start"),
+         _node("c", "command", command=_py("import time;time.sleep(5)"), timeout=0.3)],
+        _chain("s", "c"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["c"]["error"]["code"] == "NODE_COMMAND_FAILED"
+    assert "超时" in run["nodes"]["c"]["error"]["message"]
+
+
+def _http_response(status=200, body=b"hello", headers=None):
+    class _Resp:
+        def __init__(self):
+            self.status = status
+            self.headers = headers or {"Content-Type": "text/plain; charset=utf-8"}
+
+        def read(self):
+            return body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    return _Resp()
+
+
+def test_http_node_stubbed(iso_root, monkeypatch):
+    monkeypatch.setattr(ws.urllib.request, "urlopen",
+                        lambda req, timeout=None: _http_response())
+    wf = _persist(
+        [_node("s", "start"),
+         _node("h", "http", url="http://unit.local/x", method="GET")],
+        _chain("s", "h"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    out = run["nodes"]["h"]["output"]
+    assert run["status"] == "success"
+    assert out["status"] == 200
+    assert out["body"] == "hello"
+    assert isinstance(out["headers"], dict)
+
+
+def test_http_node_headers_json_string(iso_root, monkeypatch):
+    captured = {}
+
+    def _open(req, timeout=None):
+        captured["headers"] = dict(req.header_items())
+        return _http_response()
+
+    monkeypatch.setattr(ws.urllib.request, "urlopen", _open)
+    wf = _persist(
+        [_node("s", "start"),
+         _node("h", "http", url="http://unit.local/x",
+               headers='{"X-Token": "abc", "Accept": "application/json"}')],
+        _chain("s", "h"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert captured["headers"].get("X-token") == "abc"
+    assert captured["headers"].get("Accept") == "application/json"
+
+
+def test_http_node_headers_invalid_json_fails(iso_root, monkeypatch):
+    monkeypatch.setattr(ws.urllib.request, "urlopen",
+                        lambda req, timeout=None: _http_response())
+    wf = _persist(
+        [_node("s", "start"),
+         _node("h", "http", url="http://unit.local/x", headers="{bad json")],
+        _chain("s", "h"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["h"]["error"]["code"] == "NODE_HTTP_FAILED"
+    assert "JSON" in run["nodes"]["h"]["error"]["message"]
+
+
+def test_http_error_returns_body(iso_root, monkeypatch):
+    def _raise_404(req, timeout=None):
+        raise urllib.error.HTTPError(
+            "http://unit.local/x", 404, "Not Found",
+            {"Content-Type": "text/plain"}, io.BytesIO(b"nope"))
+
+    monkeypatch.setattr(ws.urllib.request, "urlopen", _raise_404)
+    wf = _persist(
+        [_node("s", "start"), _node("h", "http", url="http://unit.local/missing")],
+        _chain("s", "h"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    out = run["nodes"]["h"]["output"]
+    assert run["status"] == "success"
+    assert out["status"] == 404
+    assert out["body"] == "nope"
+
+
+def test_http_network_error_fails(iso_root, monkeypatch):
+    def _raise(req, timeout=None):
+        raise urllib.error.URLError("boom")
+
+    monkeypatch.setattr(ws.urllib.request, "urlopen", _raise)
+    wf = _persist(
+        [_node("s", "start"), _node("h", "http", url="http://unit.local/x")],
+        _chain("s", "h"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["h"]["error"]["code"] == "NODE_HTTP_FAILED"
+
+
+def test_tool_node_stubbed(iso_root, monkeypatch):
+    monkeypatch.setattr(ws.execute_service, "run_tool",
+                        lambda menu, name: {"ok": True, "message": "已启动",
+                                            "run_type": "直接打开"})
+    base = _tool_wf("红队", "nmap")
+    wf = _persist(base["nodes"], base["edges"])
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    out = run["nodes"]["t"]["output"]
+    assert run["status"] == "success"
+    assert out == {"ok": True, "message": "已启动", "run_type": "直接打开"}
+
+
+def test_run_rejects_invalid_tool_ref(iso_root):
+    base = _tool_wf("红队", "ghost-tool")
+    wf = _persist(base["nodes"], base["edges"])
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.run_workflow(wf["id"])
+    assert e.value.code == "WORKFLOW_INVALID"
+    assert "ghost-tool" in e.value.message
+
+
+def test_run_status_and_list(iso_root):
+    assert ws.get_run_status("nope") is None
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.cancel_run("nope")
+    assert e.value.code == "RUN_NOT_FOUND"
+
+    wf = _persist([_node("s", "start"), _node("e", "end")], _chain("s", "e"))
+    run_id = ws.run_workflow(wf["id"])
+    _wait_run(run_id)
+
+    status = ws.get_run_status(run_id)
+    assert status["run_id"] == run_id
+    status["status"] = "hacked"
+    assert ws.get_run_status(run_id)["status"] == "success"  # 深拷贝隔离
+
+    runs = ws.list_runs(wf["id"])
+    assert runs and runs[0]["run_id"] == run_id
+    assert runs[0]["status"] == "success"
+    assert {r["run_id"] for r in ws.list_runs()} >= {run_id}
+    assert ws.list_runs("other-workflow-id") == []
+
+
+# ---- 浏览器节点（自动化层全部打桩，不创建 WebView2）----
+@pytest.fixture
+def win32(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+
+
+def _browser_wf(ntype: str, **data) -> dict:
+    return _persist(
+        [_node("s", "start"), _node("b", ntype, **data), _node("e", "end")],
+        _chain("s", "b", "e"))
+
+
+def _run_browser_node(wf: dict) -> tuple:
+    run_id = ws.run_workflow(wf["id"])
+    return run_id, _wait_run(run_id)
+
+
+def test_browser_open_writes_variables(iso_root, monkeypatch, win32):
+    calls = {}
+
+    def _ensure(tab_id, url="about:blank"):
+        calls["ensure"] = (tab_id, url)
+        return {"tab_id": tab_id}
+
+    def _navigate(tab_id, url, timeout=30, cancel_event=None):
+        calls["navigate"] = (tab_id, url, timeout)
+        return {"url": "https://final.example/", "title": "最终标题"}
+
+    monkeypatch.setattr(ws.browser_automation, "ensure_session", _ensure)
+    monkeypatch.setattr(ws.browser_automation, "navigate", _navigate)
+
+    wf = _browser_wf("browser_open", url="https://start.example/", timeout=7)
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "success"
+    assert run["variables"]["b"] == {"url": "https://final.example/", "title": "最终标题"}
+    tab = f"wf::{wf['id']}"
+    assert calls["ensure"] == (tab, "https://start.example/")
+    assert calls["navigate"] == (tab, "https://start.example/", 7.0)
+    json.dumps(run)
+
+
+def test_browser_wait_writes_output_and_passes_flags(iso_root, monkeypatch, win32):
+    calls = {}
+
+    def _wait(tab_id, selector, timeout=30, visible=True, cancel_event=None):
+        calls.update(tab_id=tab_id, selector=selector, timeout=timeout, visible=visible)
+        return {"found": True, "visible": visible}
+
+    monkeypatch.setattr(ws.browser_automation, "wait_element", _wait)
+    wf = _browser_wf("browser_wait", selector="#main", visible=False, timeout=2)
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "success"
+    assert run["variables"]["b"] == {"found": True, "selector": "#main"}
+    assert calls == {
+        "tab_id": f"wf::{wf['id']}", "selector": "#main",
+        "timeout": 2.0, "visible": False,
+    }
+
+
+def test_browser_click_writes_ok(iso_root, monkeypatch, win32):
+    calls = {}
+
+    def _click(tab_id, selector, use_cdp=False, timeout=30, cancel_event=None):
+        calls.update(selector=selector, use_cdp=use_cdp, timeout=timeout)
+        return {"clicked": True, "mode": "cdp"}
+
+    monkeypatch.setattr(ws.browser_automation, "click", _click)
+    wf = _browser_wf("browser_click", selector="button.go", use_cdp=True, timeout=5)
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "success"
+    assert run["variables"]["b"] == {"ok": True}
+    assert calls == {"selector": "button.go", "use_cdp": True, "timeout": 5.0}
+
+
+def test_browser_input_writes_ok(iso_root, monkeypatch, win32):
+    calls = {}
+
+    def _type(tab_id, selector, text, timeout=30, cancel_event=None):
+        calls.update(selector=selector, text=text, timeout=timeout)
+        return {"typed": True, "mode": "cdp", "length": len(text)}
+
+    monkeypatch.setattr(ws.browser_automation, "type_text", _type)
+    wf = _browser_wf("browser_input", selector="input[name=q]", text="你好", timeout=4)
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "success"
+    assert run["variables"]["b"] == {"ok": True}
+    assert calls == {"selector": "input[name=q]", "text": "你好", "timeout": 4.0}
+
+
+def test_browser_extract_attr_writes_value(iso_root, monkeypatch, win32):
+    calls = {}
+
+    def _extract(tab_id, selector, mode="text", attr="", timeout=30):
+        calls.update(selector=selector, mode=mode, attr=attr, timeout=timeout)
+        return {"value": "https://link.example/"}
+
+    monkeypatch.setattr(ws.browser_automation, "extract", _extract)
+    wf = _browser_wf("browser_extract", selector="a.next", mode="attr", attr="href")
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "success"
+    assert run["variables"]["b"] == {"value": "https://link.example/"}
+    assert calls == {
+        "selector": "a.next", "mode": "attr",
+        "attr": "href", "timeout": 30.0,
+    }
+
+
+def test_browser_js_writes_result(iso_root, monkeypatch, win32):
+    calls = {}
+
+    def _eval(tab_id, script, timeout=30):
+        calls.update(script=script, timeout=timeout)
+        return {"count": 2, "items": [1, 2]}
+
+    monkeypatch.setattr(ws.browser_automation, "eval_js", _eval)
+    wf = _browser_wf("browser_js", script="({count: 2, items: [1, 2]})")
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "success"
+    assert run["variables"]["b"] == {"result": {"count": 2, "items": [1, 2]}}
+    assert calls["timeout"] == 30.0
+
+
+def test_browser_screenshot_path_and_directory(iso_root, monkeypatch, win32):
+    calls = {}
+
+    def _shot(tab_id, path, timeout=30, full_page=True):
+        calls.update(path=path, timeout=timeout, full_page=full_page)
+        Path(path).write_bytes(b"\x89PNG")
+        return {"path": path}
+
+    monkeypatch.setattr(ws.browser_automation, "screenshot", _shot)
+    wf = _browser_wf("browser_screenshot", timeout=9)
+    run_id, run = _run_browser_node(wf)
+
+    rel = f"data/workflows/screenshots/{wf['id']}/{run_id}/b.png"
+    assert run["status"] == "success"
+    assert run["variables"]["b"] == {"path": rel, "filename": "b.png"}
+    expected = iso_root / rel
+    assert calls == {"path": str(expected), "timeout": 9.0, "full_page": False}
+    assert expected.read_bytes() == b"\x89PNG"
+    assert run["nodes"]["b"]["output"]["path"] == rel.replace("\\", "/")
+
+    # 截图落在 workflow_id 目录下，delete_workflow 的历史清理可命中
+    wf_dir = iso_root / "data" / "workflows" / "screenshots" / wf["id"]
+    assert wf_dir.is_dir()
+    ws.delete_workflow(wf["id"])
+    assert not wf_dir.exists()
+
+
+def test_browser_screenshot_full_page_flag(iso_root, monkeypatch, win32):
+    calls = {}
+
+    def _shot(tab_id, path, timeout=30, full_page=True):
+        calls["full_page"] = full_page
+        Path(path).write_bytes(b"\x89PNG")
+        return {"path": path}
+
+    monkeypatch.setattr(ws.browser_automation, "screenshot", _shot)
+    wf = _browser_wf("browser_screenshot", full_page=True)
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "success"
+    assert calls["full_page"] is True
+
+
+@pytest.mark.parametrize("ntype,data,needle", [
+    ("browser_open", {}, "url"),
+    ("browser_wait", {}, "selector"),
+    ("browser_click", {}, "selector"),
+    ("browser_input", {}, "selector"),
+    ("browser_js", {}, "script"),
+])
+def test_browser_node_requires_parameters(iso_root, win32, ntype, data, needle):
+    wf = _browser_wf(ntype, **data)
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "failed"
+    err = run["nodes"]["b"]["error"]
+    assert err["code"] == "NODE_BROWSER_FAILED"
+    assert needle in err["message"]
+    assert f"wf::{wf['id']}" in err["message"]
+
+
+def test_browser_extract_rejects_bad_mode_and_missing_attr(iso_root, win32):
+    wf = _browser_wf("browser_extract", selector="#x", mode="xml")
+    _run_id, run = _run_browser_node(wf)
+    assert run["nodes"]["b"]["error"]["code"] == "NODE_BROWSER_FAILED"
+    assert "xml" in run["nodes"]["b"]["error"]["message"]
+
+    wf2 = _browser_wf("browser_extract", selector="#x", mode="attr")
+    _run_id2, run2 = _run_browser_node(wf2)
+    assert run2["nodes"]["b"]["error"]["code"] == "NODE_BROWSER_FAILED"
+    assert "attr" in run2["nodes"]["b"]["error"]["message"]
+
+
+def test_browser_automation_error_maps_code_and_context(iso_root, monkeypatch, win32):
+    def _wait(*_a, **_kw):
+        raise ws.browser_automation.BrowserAutomationError(
+            "ELEMENT_TIMEOUT", "等待元素超时")
+
+    monkeypatch.setattr(ws.browser_automation, "wait_element", _wait)
+    wf = _browser_wf("browser_wait", selector="#ghost")
+    _run_id, run = _run_browser_node(wf)
+
+    err = run["nodes"]["b"]["error"]
+    assert run["status"] == "failed"
+    assert err["code"] == "ELEMENT_TIMEOUT"
+    assert "selector=#ghost" in err["message"]
+    assert f"wf::{wf['id']}" in err["message"]
+
+
+def test_browser_nodes_require_windows(iso_root, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    wf = _browser_wf("browser_open", url="https://example.com/")
+    _run_id, run = _run_browser_node(wf)
+
+    assert run["status"] == "failed"
+    err = run["nodes"]["b"]["error"]
+    assert err["code"] == "BROWSER_UNSUPPORTED"
+    assert "Windows" in err["message"]
+
+
+def test_delete_workflow_releases_browser_session(iso_root, monkeypatch, win32):
+    from bridge import native_browser
+
+    calls = []
+    monkeypatch.setattr(native_browser, "release_session",
+                        lambda tab_id: calls.append(tab_id) or {"ok": True})
+    wf = ws.create_workflow("待删")
+    assert ws.delete_workflow(wf["id"]) == {"deleted": wf["id"]}
+    assert calls == [f"wf::{wf['id']}"]
+
+
+def test_delete_workflow_ignores_release_failure(iso_root, monkeypatch, win32):
+    from bridge import native_browser
+
+    def _boom(_tab_id):
+        raise RuntimeError("release boom")
+
+    monkeypatch.setattr(native_browser, "release_session", _boom)
+    wf = ws.create_workflow("待删")
+    assert ws.delete_workflow(wf["id"]) == {"deleted": wf["id"]}
+    assert not (iso_root / "data" / "workflows" / f"{wf['id']}.json").exists()
