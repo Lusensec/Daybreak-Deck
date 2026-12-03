@@ -213,9 +213,9 @@ def create(key: str, label: str, kind: str, menu: str, nav: str,
 
     rect = _main().window_rect()
     if rect and x is not None and y is not None:
-        # 拖拽松手处（视口 CSS 坐标）→ 让浮窗标题栏落在光标下
+        # 拖拽松手处（视口 CSS 坐标）→ 浮窗顶边对齐光标，横向保持标题栏居中
         sx = float(rect["x"]) + float(x) - w / 2
-        sy = float(rect["y"]) + float(y) - h / 2
+        sy = float(rect["y"]) + float(y)
     elif rect:
         sx = float(rect["x"]) + (float(rect["width"]) - w) / 2
         sy = float(rect["y"]) + (float(rect["height"]) - h) / 2
@@ -263,6 +263,12 @@ def _get(key: str) -> dict:
     if rec is None:
         raise FloatError("FLOAT_NO_TAB", "浮动窗口不存在")
     return rec
+
+
+def get_rect(key: str) -> dict:
+    """读取浮动窗口当前矩形（逻辑像素）。"""
+    rec = _get(key)
+    return {"rect": _win_rect(rec["window"])}
 
 
 def _destroy_and_notify(key: str, rec: dict) -> None:
@@ -390,8 +396,12 @@ def drag_begin(key: str, sx: Any, sy: Any, ratio: Any = 0.5, title_h: Any = 0) -
             "rect": {"x": cx, "y": cy, "width": nw, "height": nh}}
 
 
-def resize(key: str, width: Any, height: Any) -> dict:
-    """右下角流式拉伸：固定左上角，仅改尺寸（逻辑像素，pywebview 内做 DPI 换算）。"""
+def resize(key: str, width: Any, height: Any,
+           x: Any = None, y: Any = None) -> dict:
+    """边缘流式拉伸：无 x/y 时固定左上角只改尺寸；带 x/y 时位置+尺寸原子提交。
+
+    逻辑像素，pywebview / _set_window_geometry 内做 DPI 换算。
+    """
     rec = _get(key)
     # 全屏态直接拉伸 → 退出全屏（以当前全屏尺寸为起点跟随把手收缩）
     if rec.get("fullscreen"):
@@ -399,7 +409,11 @@ def resize(key: str, width: Any, height: Any) -> dict:
         rec["normal"] = None
     w, h = _norm_size(width, height)
     try:
-        rec["window"].resize(w, h)
+        if x is not None and y is not None:
+            # 任意方向拉伸：左上角会随把手移动，位置与尺寸需一次原子提交
+            _main()._set_window_geometry(rec["window"], int(x), int(y), w, h, settle=False)
+        else:
+            rec["window"].resize(w, h)
     except Exception as e:
         raise FloatError("FLOAT_RESIZE_FAILED", f"浮动窗口缩放失败：{e}")
     return {"ok": True, "width": w, "height": h}

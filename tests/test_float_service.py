@@ -97,8 +97,8 @@ def test_create_menu_url_and_position(monkeypatch, fake_webview):
     cap = fake_webview[0]
     assert "/tools/MenuA/NavA?" in cap["url"]
     assert "float=1" in cap["url"] and "kind=menu" in cap["url"] and "key=MenuA" in cap["url"]
-    # 松手点居中：100+500-380=220 / 50+400-240=210
-    assert cap["kwargs"]["x"] == 220 and cap["kwargs"]["y"] == 210
+    # 顶边对齐光标：100+500-380=220 / 50+400=450
+    assert cap["kwargs"]["x"] == 220 and cap["kwargs"]["y"] == 450
     assert cap["kwargs"]["width"] == 760 and cap["kwargs"]["height"] == 480
     assert cap["kwargs"]["frameless"] is True
     assert cap["kwargs"]["easy_drag"] is False
@@ -168,6 +168,32 @@ def test_resize_exits_fullscreen(monkeypatch, fake_webview):
     fs.maximize("MenuA")
     fs.resize("MenuA", 900, 600)
     assert fs._FLOATS["MenuA"]["fullscreen"] is False
+
+
+def test_get_rect_returns_current_geometry(monkeypatch, fake_webview):
+    _enable(monkeypatch)
+    fs.create("MenuA", "MenuA", "menu", "MenuA", "NavA", 10, 10, 760, 480)
+    r = fs.get_rect("MenuA")["rect"]
+    assert (r["width"], r["height"]) == (760, 480)
+
+
+def test_resize_with_xy_uses_geometry(monkeypatch, fake_webview):
+    """带 x/y 的拉伸：位置+尺寸走 _set_window_geometry 原子提交，不走 window.resize。"""
+    _enable(monkeypatch)
+    fs.create("MenuA", "MenuA", "menu", "MenuA", "NavA", 10, 10, 760, 480)
+    win = fake_webview[0]["window"]
+    calls: list = []
+
+    def recorder(w, x, y, ww, hh, **kw):
+        calls.append((w, x, y, ww, hh, kw))
+
+    monkeypatch.setattr(bmain, "_set_window_geometry", recorder)
+    fs.resize("MenuA", 900, 600, 120, 180)
+    assert len(calls) == 1
+    assert calls[0][:5] == (win, 120, 180, 900, 600)
+    assert calls[0][5] == {"settle": False}
+    # 旧的 resize 路径未被使用
+    assert (win.width, win.height) == (760, 480)
 
 
 def test_close_removes_and_emits_fallback(monkeypatch, fake_webview):

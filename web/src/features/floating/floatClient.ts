@@ -49,8 +49,8 @@ export async function detachToFloat(spec: FloatSpec): Promise<boolean> {
     useDetachStore.getState().markNative(spec.key);
     return true;
   } catch {
-    // 回退：在松手处开旧的 HTML 浮层（与 v2.3.1 行为一致）
-    useDetachStore.getState().open(spec.key, spec.x - FLOAT_W / 2, spec.y - FLOAT_H / 2);
+    // 回退：在松手处开旧的 HTML 浮层（顶边对齐光标，与 v2.3.1 行为一致）
+    useDetachStore.getState().open(spec.key, spec.x - FLOAT_W / 2, spec.y);
     return false;
   }
 }

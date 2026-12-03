@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useDetachStore, clampFloatPos, FLOAT_W, FLOAT_H } from "./detachStore";
+import { useDetachStore, clampFloatPos, FLOAT_W } from "./detachStore";
 
 /**
  * 菜单/导航按钮「栏内重排 / 拖出脱离为子窗口」统一拖拽 hook（pointer 事件，鼠标+触摸）。
@@ -99,7 +99,7 @@ export function useDetachDrag(opts: {
           if (detach) {
             detach(x, y);
           } else {
-            const p = clampFloatPos(x - FLOAT_W / 2, y - FLOAT_H / 2);
+            const p = clampFloatPos(x - FLOAT_W / 2, y);
             store.getState().open(identity, p.x, p.y);
           }
         } else if (reorderable && onInBarDrop) {

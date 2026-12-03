@@ -7,7 +7,8 @@ import { ToastHost } from "../../components/toast";
 import { PromptDialogHost } from "../../components/PromptDialog";
 import { useSettingsModal } from "../../store/settingsModal";
 import { FloatingMenuCanvas, renderMenuContent, isFixedMenu } from "./menuContent";
-import { FLOAT_MIN } from "./detachStore";
+import { FLOAT_MIN, FLOAT_MAX } from "./detachStore";
+import { HANDLES, computeResizedRect, type Dir } from "../../components/WindowResizer";
 import "./FloatingWindow.css";
 
 const BRIDGE_HOSTED = !import.meta.env.DEV;
@@ -24,7 +25,7 @@ const SettingsModalLazy = lazy(() =>
  * 该页面不渲染 AppShell（无侧栏/顶栏/路由），只由「自绘标题栏 + 菜单画布」组成：
  *  - 标题栏拖动走 float.drag（Win32 原生拖动，松手才返回）；
  *  - 关闭 → float.close（后端销毁窗口 → 广播 float.closed 让主窗口收回按钮态）；
- *  - 右下角把手流式 float.resize；
+ *  - 四边/四角透明热区流式 float.resize（位置与尺寸联动）；
  *  - 正文复用 FloatingMenuCanvas（kind=nav 时定位到该导航）或固定菜单页面。
  */
 export default function FloatShell() {
@@ -42,7 +43,7 @@ export default function FloatShell() {
   const menus = useMenuStore((s) => s.menus);
   const dotColor = menus.find((m) => m.name === menu)?.menu_color || "#2980b9";
   const { open: settingsOpen, closeModal } = useSettingsModal();
-  const closeAfterResize = useRef<null | (() => void)>(null);
+  const resizeTeardown = useRef<null | (() => void)>(null);
   const loc = useLocation();
   const navigate = useNavigate();
 
@@ -178,43 +179,88 @@ export default function FloatShell() {
       });
   }
 
-  /** 右下角拉伸：rAF 节流发 float.resize（最小 420×300，后端再钳制上限） */
-  function startResize(e: React.PointerEvent<HTMLDivElement>) {
+  /** 边缘/角落拉伸：四边 + 四角透明热区，任意方向都同时改变位置与尺寸。
+   *  起始矩形向后端查询（真实 OS 窗口坐标）；rAF 节流 + 「至多一笔在途」背压。 */
+  function startEdgeResize(dir: Dir, e: React.PointerEvent<HTMLDivElement>) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    const grip = e.currentTarget;
+    try { grip.setPointerCapture(e.pointerId); } catch { /* 旧浏览器 */ }
     const sx = e.screenX;
     const sy = e.screenY;
-    const w0 = window.innerWidth;
-    const h0 = window.innerHeight;
-    let lw = w0;
-    let lh = h0;
+    let start: { x: number; y: number; width: number; height: number } | null = null;
+    let ready = false;
+    let finished = false;
+    let latest = { x: sx, y: sy };
     let queued = false;
-    const send = () => {
+    let inFlight = 0;
+    let pending: { x: number; y: number; width: number; height: number } | null = null;
+
+    // 至多一笔在途：慢 RTT 时合并中间帧（只保留最新矩形），避免拖动把请求堆满
+    const flush = () => {
+      if (!ready || inFlight > 0) return;
+      const t = pending;
+      pending = null;
+      if (!t) return;
+      inFlight += 1;
+      void sendCommand("float.resize", { key, ...t })
+        .catch(() => {})
+        .finally(() => {
+          inFlight -= 1;
+          if (pending) flush();
+        });
+    };
+    const schedule = () => {
       queued = false;
-      void sendCommand("float.resize", { key, width: lw, height: lh }).catch(() => {});
+      if (!ready || !start) return;
+      pending = computeResizedRect(dir, start, latest.x - sx, latest.y - sy, FLOAT_MIN, FLOAT_MAX);
+      flush();
+    };
+    const begin = async () => {
+      try {
+        const r = (await sendCommand("float.get_rect", { key })) as {
+          rect?: { x: number; y: number; width: number; height: number } | null;
+        };
+        const rect = r?.rect;
+        if (!rect || finished) return;
+        start = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        ready = true;
+        schedule();
+      } catch { /* 桥接未就绪 */ }
     };
     const onMove = (ev: PointerEvent) => {
-      lw = Math.max(FLOAT_MIN.w, Math.round(w0 + (ev.screenX - sx)));
-      lh = Math.max(FLOAT_MIN.h, Math.round(h0 + (ev.screenY - sy)));
+      latest = { x: ev.screenX, y: ev.screenY };
       if (queued) return;
       queued = true;
-      requestAnimationFrame(send);
+      requestAnimationFrame(schedule);
     };
-    const teardown = () => {
+    const teardown = (ev?: PointerEvent) => {
+      if (finished) return;
+      finished = true;
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", teardown);
-      window.removeEventListener("pointercancel", teardown);
-      closeAfterResize.current = null;
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      try { if (ev) grip.releasePointerCapture(ev.pointerId); } catch { /* 忽略 */ }
+      if (ev) latest = { x: ev.screenX, y: ev.screenY };
+      resizeTeardown.current = null;
+      if (ready && start) {
+        pending = computeResizedRect(dir, start, latest.x - sx, latest.y - sy, FLOAT_MIN, FLOAT_MAX);
+        flush(); // 补最后一帧，窗口精确停在松手位置
+      }
     };
-    closeAfterResize.current = teardown;
+    const onUp = (ev: PointerEvent) => teardown(ev);
+    const onCancel = (ev: PointerEvent) => teardown(ev);
+
+    resizeTeardown.current = () => teardown();
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", teardown);
-    window.addEventListener("pointercancel", teardown);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    void begin();
   }
 
   // 卸载时拆掉可能残留的拉伸监听（窗口被外部关闭）
-  useEffect(() => () => { closeAfterResize.current?.(); }, []);
+  useEffect(() => () => { resizeTeardown.current?.(); }, []);
 
   return (
     <div className="float-shell">
@@ -247,11 +293,14 @@ export default function FloatShell() {
           <FloatingMenuCanvas menu={menu} initialNav={nav} />
         )}
       </div>
-      <div
-        className="float-shell__grip"
-        onPointerDown={startResize}
-        title="拖动拉伸（最小 420×300）"
-      />
+      {HANDLES.map((h) => (
+        <div
+          key={h.dir}
+          className={"float-edge float-edge--" + h.dir}
+          style={{ cursor: h.cursor }}
+          onPointerDown={(e) => startEdgeResize(h.dir, e)}
+        />
+      ))}
       {/* v2.3.5：与主窗口一致的全局宿主 —— 否则浮窗里的「＋添加工具」、右键重命名、操作提示都无反应 */}
       {settingsOpen ? (
         <Suspense fallback={null}>

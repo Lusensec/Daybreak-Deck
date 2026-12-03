@@ -212,24 +212,20 @@
   background: #fff;
   display: block;
 }
-/* 右下角拉伸把手（热区略大，视觉低调） */
-.float-shell__grip {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 18px;
-  height: 18px;
-  cursor: nwse-resize;
+/* 边缘/角落拉伸手柄：透明热区，几何与主窗口 .win-edge--* 一致（光标由内联 style 提供） */
+.float-edge {
+  position: fixed;
+  z-index: 30;
+  background: transparent;
   touch-action: none;
-  background: linear-gradient(
-    135deg,
-    transparent 0 45%,
-    var(--border) 45% 55%,
-    transparent 55% 70%,
-    var(--border) 70% 80%,
-    transparent 80%
-  );
 }
+.float-edge--s  { bottom: 0; left: 16px; right: 16px; height: 10px; }
+.float-edge--e  { right: 0; top: 16px; bottom: 16px; width: 10px; }
+.float-edge--w  { left: 0; top: 16px; bottom: 16px; width: 10px; }
+.float-edge--nw { top: 0; left: 0; width: 16px; height: 16px; }
+.float-edge--ne { top: 0; right: 0; width: 16px; height: 16px; }
+.float-edge--sw { bottom: 0; left: 0; width: 16px; height: 16px; }
+.float-edge--se { bottom: 0; right: 0; width: 16px; height: 16px; }
 /* 导航栏按钮/浏览器标签「已脱离」态（虚线轮廓 + 降透明度，与顶栏菜单按钮同视觉） */
 .nav-bar-row__btn--detached,
 .browser-tab--detached .nav-bar-row__btn {

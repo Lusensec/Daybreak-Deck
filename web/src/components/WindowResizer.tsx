@@ -36,7 +36,7 @@ const RESIZE_THRESHOLD = 3;
  * （上边是顶栏拖动区，加了会和「拖顶栏移动窗口」抢鼠标）。
  * 四角手柄仍同时影响两个方向（nw/ne 角可拉出上边效果），与 Windows 原生一致。
  */
-const HANDLES = [
+export const HANDLES = [
   { dir: "s",  cursor: "ns-resize" },
   { dir: "e",  cursor: "ew-resize" },
   { dir: "w",  cursor: "ew-resize" },
@@ -46,7 +46,7 @@ const HANDLES = [
   { dir: "se", cursor: "nwse-resize" },
 ] as const;
 
-type Dir = (typeof HANDLES)[number]["dir"];
+export type Dir = (typeof HANDLES)[number]["dir"];
 
 /**
  * 按拖动方向与鼠标位移，计算新的窗口矩形。
@@ -63,6 +63,8 @@ export function computeResizedRect(
   start: { x: number; y: number; width: number; height: number },
   dx: number,
   dy: number,
+  min: { w: number; h: number } = { w: MIN_W, h: MIN_H },
+  max: { w: number; h: number } = { w: Infinity, h: Infinity },
 ): { x: number; y: number; width: number; height: number } {
   let { x, y, width, height } = start;
 
@@ -86,18 +88,32 @@ export function computeResizedRect(
 
   // 最小尺寸钳制：拉小到极限时，被拖动的那条边停在「锚点 - 最小尺寸」处，
   // 另一边（x/y）随之回弹 —— 与 Windows 原生「拖到最小尺寸就停住」一致。
-  if (width < MIN_W) {
-    width = MIN_W;
+  if (width < min.w) {
+    width = min.w;
     if (dir.includes("w")) {
-      // 锚点在右边 → 左边界 = 起始右边界 - MIN_W
-      x = start.x + start.width - MIN_W;
+      // 锚点在右边 → 左边界 = 起始右边界 - 最小宽
+      x = start.x + start.width - min.w;
     }
   }
-  if (height < MIN_H) {
-    height = MIN_H;
+  if (height < min.h) {
+    height = min.h;
     if (dir.includes("n")) {
-      // 锚点在底边 → 上边界 = 起始下边界 - MIN_H
-      y = start.y + start.height - MIN_H;
+      // 锚点在底边 → 上边界 = 起始下边界 - 最小高
+      y = start.y + start.height - min.h;
+    }
+  }
+
+  // 最大尺寸钳制：与最小尺寸同理，拖动边停在「锚点 - 最大尺寸」处。
+  if (width > max.w) {
+    width = max.w;
+    if (dir.includes("w")) {
+      x = start.x + start.width - max.w;
+    }
+  }
+  if (height > max.h) {
+    height = max.h;
+    if (dir.includes("n")) {
+      y = start.y + start.height - max.h;
     }
   }
 

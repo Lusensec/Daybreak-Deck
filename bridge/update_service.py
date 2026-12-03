@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.23"
+APP_VERSION = "2.3.24"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.24":
+"""
+浮动子窗口：
+1、拖出的子窗口支持四角 + 左/右/下三条边拉伸，尺寸限制 420×300 ~ 1400×900，拉伸时对侧边保持固定
+2、修复拖出后窗口顶边高于鼠标的问题：新窗口顶边与松手光标保持同一水平
+3、右下角原有拉伸与双击全屏行为保持不变
+""",
     "v2.3.23":
 """
 内置浏览器调试开关：

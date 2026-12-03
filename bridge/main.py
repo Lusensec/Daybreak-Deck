@@ -650,6 +650,12 @@ def _register_builtin_commands() -> None:
         return await asyncio.to_thread(
             _float_call, _fs.resize, str(p.get("key", "")),
             p.get("width", 760), p.get("height", 480),
+            p.get("x"), p.get("y"),
+        )
+
+    async def _float_get_rect(p, _ws):
+        return await asyncio.to_thread(
+            _float_call, _fs.get_rect, str(p.get("key", "")),
         )
 
     async def _float_list(_p, _ws):
@@ -680,6 +686,7 @@ def _register_builtin_commands() -> None:
     _bus.register("float.maximize", _float_maximize)
     _bus.register("float.drag_begin", _float_drag_begin)
     _bus.register("float.resize", _float_resize)
+    _bus.register("float.get_rect", _float_get_rect)
     _bus.register("float.list", _float_list)
     _bus.register("browser.attach_float", _browser_attach_float)
     _bus.register("browser.set_float_rect", _browser_set_float_rect)
