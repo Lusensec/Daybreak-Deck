@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { GitBranch, LayoutGrid, Loader2, Plus, X } from "lucide-react";
+import { Loader2, Plus, X } from "lucide-react";
 import { useWorkflowStore } from "./store";
 import type { WorkflowSummary } from "./store";
 import { useWorkflowTabs } from "./tabs";
@@ -102,8 +102,9 @@ export function WorkflowTabBar() {
         className={"wf-tab wf-tab--home" + (routeId ? "" : " is-active")}
         onClick={() => void openList()}
         title="全部工作流"
+        role="tab"
+        aria-selected={!routeId}
       >
-        <LayoutGrid size={13} />
         <span className="wf-tab__label">全部工作流</span>
       </button>
 
@@ -118,7 +119,6 @@ export function WorkflowTabBar() {
             title={t.name || "未命名工作流"}
             onClick={() => void openWorkflow(t.id, t.name)}
           >
-            <GitBranch size={12} />
             <span className="wf-tab__label">{t.name || "未命名工作流"}</span>
             {active && dirty ? <span className="wf-tab__dot" title="有未保存的修改" /> : null}
             <button

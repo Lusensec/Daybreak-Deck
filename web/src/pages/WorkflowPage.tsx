@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import {
-  addEdge, Background, Controls, MiniMap, ReactFlow,
+  addEdge, Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow,
   useEdgesState, useNodesState,
   type Connection, type Edge,
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ChevronDown, ChevronRight, Copy, GitBranch, Loader2, Monitor, MousePointer2, Pencil, Play, Plus, Save, Search, Square, Terminal, Trash2, Wrench, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, GitBranch, Loader2, Map as MapIcon, Maximize, Monitor, MousePointer2, Pencil, Play, Plus, Save, Search, ShieldCheck, Square, Terminal, Trash2, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -59,6 +59,97 @@ function stripRuntimeData(data: Record<string, unknown>): Record<string, unknown
   delete copy.__status;
   return copy;
 }
+
+/** ============ 节点变量（${节点id.字段}）============ */
+interface VarField {
+  label: string;
+  token: string;
+}
+interface VarGroup {
+  id: string;
+  label: string;
+  fields: VarField[];
+}
+
+/** 各节点类型的固定输出字段（与 bridge/workflow_service.py 执行器一致） */
+const NODE_OUTPUT_FIELDS: Record<string, string[]> = {
+  start: [],
+  end: [],
+  tool: ["ok", "message", "run_type", "folder", "selected"],
+  command: ["stdout", "stderr", "exit_code"],
+  http: ["status", "body", "headers"],
+  delay: [],
+  browser_open: ["url", "title"],
+  browser_wait: ["found", "selector"],
+  browser_click: ["ok"],
+  browser_input: ["ok"],
+  browser_extract: ["value"],
+  browser_js: ["result"],
+  browser_screenshot: ["path", "filename"],
+};
+
+/** 收集当前节点的所有上游节点，生成可插入的变量列表 */
+function collectUpstreamVars(
+  nodeId: string,
+  nodes: FlowNode[],
+  edges: FlowEdge[],
+  nodeStates: Record<string, { output: unknown } | undefined>,
+): VarGroup[] {
+  const incoming = new Map<string, string[]>();
+  for (const e of edges) {
+    const list = incoming.get(e.target) ?? [];
+    list.push(e.source);
+    incoming.set(e.target, list);
+  }
+  const seen = new Set<string>();
+  const stack = [...(incoming.get(nodeId) ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop() as string;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const p of incoming.get(id) ?? []) stack.push(p);
+  }
+  return nodes
+    .filter((n) => seen.has(n.id))
+    .map((n) => {
+      const type = String(n.type ?? "");
+      const fields = new Set(NODE_OUTPUT_FIELDS[type] ?? []);
+      const output = nodeStates[n.id]?.output;
+      if (output && typeof output === "object" && !Array.isArray(output)) {
+        Object.keys(output as Record<string, unknown>).forEach((k) => {
+          if (!k.startsWith("__")) fields.add(k);
+        });
+      }
+      const label = NODE_META[type as WorkflowNodeType]?.label ?? (type || "节点");
+      return {
+        id: n.id,
+        label: `${label} #${n.id}`,
+        fields: [...fields].map((f) => ({ label: f, token: `\${${n.id}.${f}}` })),
+      };
+    })
+    .filter((g) => g.fields.length > 0);
+}
+
+const VarContext = createContext<VarGroup[]>([]);
+
+/** 在光标处插入变量 token（无焦点时追加到末尾） */
+function insertAtCursor(
+  el: HTMLInputElement | HTMLTextAreaElement | null,
+  token: string,
+  value: string,
+  onChange: (v: string) => void,
+): void {
+  const start = el?.selectionStart ?? value.length;
+  const end = el?.selectionEnd ?? value.length;
+  onChange(value.slice(0, start) + token + value.slice(end));
+  if (!el) return;
+  requestAnimationFrame(() => {
+    el.focus();
+    const pos = start + token.length;
+    try { el.setSelectionRange(pos, pos); } catch { /* 某些控件不支持 */ }
+  });
+}
+
 
 function displayJson(value: unknown): string {
   if (typeof value === "string") return value;
@@ -316,11 +407,19 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nativeBrowser, setNativeBrowser] = useState<boolean | null>(null);
   const [showPreview, setShowPreview] = useState(false);
+  const [showMiniMap, setShowMiniMap] = useState(true);
   const [runOpen, setRunOpen] = useState(false);
   const [runBusy, setRunBusy] = useState(false);
-  const [picker, setPicker] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
+  const [picker, setPicker] = useState<{
+    x: number;
+    y: number;
+    flowX: number;
+    flowY: number;
+    anchor: "cursor" | "panel";
+  } | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
   const instRef = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<WorkflowViewport>(workflow.viewport);
 
   const dirty = useWorkflowStore((s) => s.dirty);
@@ -375,7 +474,11 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   }, [onEdgesChangeBase, markDirty]);
 
   const onConnect = useCallback((connection: Connection) => {
-    setEdges((es) => addEdge<FlowEdge>({ ...connection, id: newId() }, es));
+    setEdges((es) => addEdge<FlowEdge>({
+      ...connection,
+      id: newId(),
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+    }, es));
     markDirty();
   }, [setEdges, markDirty]);
 
@@ -486,14 +589,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     deleteNodes([nodeId, ...selectedNodes.map((n) => n.id)]);
   }
 
-  function deleteSelected() {
-    if (selectedNodes.length === 0 && activeNode) {
-      deleteNode(activeNode.id);
-      return;
-    }
-    deleteNodes(selectedNodes.map((n) => n.id));
-  }
-
   function duplicateNode(nodeId: string) {
     const src = nodes.find((n) => n.id === nodeId);
     if (!src) return;
@@ -515,7 +610,58 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     const pos = inst
       ? inst.screenToFlowPosition({ x: e.clientX, y: e.clientY })
       : { x: 200, y: 200 };
-    setPicker({ x: e.clientX, y: e.clientY, flowX: pos.x, flowY: pos.y });
+    setPicker({ x: e.clientX, y: e.clientY, flowX: pos.x, flowY: pos.y, anchor: "cursor" });
+  }
+
+  /** 底部「添加节点」：面板居中弹出，节点落在画布可视区域中心 */
+  function openAddPanel() {
+    setNodeMenu(null);
+    const inst = instRef.current;
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const center = inst && rect
+      ? inst.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+      : { x: 240, y: 200 };
+    setPicker({
+      x: 0,
+      y: 0,
+      flowX: center.x - 90,
+      flowY: center.y - 40,
+      anchor: "panel",
+    });
+  }
+
+  /** 整理画布：按拓扑层级重排节点，再适配视图 */
+  function handleTidy() {
+    if (nodes.length === 0) return;
+    const indeg = new Map<string, number>();
+    const out = new Map<string, string[]>();
+    for (const n of nodes) { indeg.set(n.id, 0); out.set(n.id, []); }
+    for (const e of edges) {
+      if (!indeg.has(e.source) || !indeg.has(e.target)) continue;
+      indeg.set(e.target, (indeg.get(e.target) ?? 0) + 1);
+      out.get(e.source)?.push(e.target);
+    }
+    const level = new Map<string, number>();
+    const queue = nodes.filter((n) => (indeg.get(n.id) ?? 0) === 0).map((n) => n.id);
+    for (const id of queue) level.set(id, 0);
+    while (queue.length > 0) {
+      const id = queue.shift() as string;
+      const lv = level.get(id) ?? 0;
+      for (const next of out.get(id) ?? []) {
+        level.set(next, Math.max(level.get(next) ?? 0, lv + 1));
+        indeg.set(next, (indeg.get(next) ?? 0) - 1);
+        if ((indeg.get(next) ?? 0) <= 0) queue.push(next);
+      }
+    }
+    const rows = new Map<number, number>();
+    setNodes((ns) => ns.map((n) => {
+      const lv = level.get(n.id) ?? 0;
+      const row = rows.get(lv) ?? 0;
+      rows.set(lv, row + 1);
+      return { ...n, position: { x: 120 + lv * 280, y: 100 + row * 160 } };
+    }));
+    markDirty();
+    window.setTimeout(() => instRef.current?.fitView({ padding: 0.25, duration: 320 }), 40);
   }
 
   function openNodeMenu(e: React.MouseEvent, node: FlowNode) {
@@ -549,6 +695,11 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     setNodeMenu(null);
   }
 
+  const varGroups = useMemo(
+    () => (activeNode ? collectUpstreamVars(activeNode.id, nodes, edges, nodeStates) : []),
+    [activeNode, nodes, edges, nodeStates],
+  );
+
   return (
     <div className="wf-page">
       <WorkflowTabBar />
@@ -567,44 +718,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           </span>
         ) : null}
         <div className="wf-topbar__spacer" />
-        <div className="wf-actions">
-        <button
-          className="wf-btn primary"
-          onClick={() => void handleRun()}
-          disabled={running || runBusy || saving}
-          title="校验并运行当前工作流"
-        >
-          {running || runBusy ? <Loader2 size={13} className="spin" /> : <Play size={13} />} 运行
-        </button>
-        <button
-          className="wf-btn danger"
-          onClick={() => void handleStop()}
-          disabled={!running || !runId}
-          title={running && runId ? "停止当前运行" : "当前没有运行中的任务"}
-        >
-          <Square size={12} /> 停止
-        </button>
-        {nativeBrowser === true ? (
-          <button
-            className={`wf-btn${showPreview ? " active" : ""}`}
-            onClick={() => setShowPreview((v) => !v)}
-            title="在预览面板中显示内置浏览器（不影响运行）"
-          >
-            <Monitor size={13} /> {showPreview ? "隐藏浏览器" : "显示浏览器"}
-          </button>
-        ) : null}
-        <button className="wf-btn" onClick={() => void handleValidate()}>校验</button>
-        <button
-          className="wf-btn danger"
-          onClick={deleteSelected}
-          disabled={selectedNodes.length === 0 && !activeNode}
-        >
-          <Trash2 size={13} /> 删除选中
-        </button>
-        <button className="wf-btn primary" onClick={() => void handleSave()} disabled={saving}>
-          {saving ? <Loader2 size={14} className="spin" /> : <Save size={14} />} 保存
-        </button>
-        </div>
+        <span className="wf-topbar__hint">支持 {"${节点.字段}"} 变量传递</span>
       </div>
 
       {errors.length ? (
@@ -614,59 +728,132 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       ) : null}
 
       <div className="wf-editor">
-        <div className="wf-workspace">
-          <div className="wf-canvas">
-            <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Ctrl + 单击多选</div>
-            <ReactFlow
-              nodes={nodes}
-              edges={edges}
-              nodeTypes={nodeTypes}
-              onNodesChange={onNodesChange}
-              onEdgesChange={onEdgesChange}
-              onConnect={onConnect}
-              onInit={(inst) => { instRef.current = inst; }}
-              onMoveEnd={(_e, vp) => {
-                const prev = viewportRef.current;
-                viewportRef.current = vp;
-                setViewport(vp);
-                if (prev.x !== vp.x || prev.y !== vp.y || prev.zoom !== vp.zoom) markDirty();
-              }}
-              onNodeClick={(_e, node) => {
-                setSelectedId(node.id);
-                setPicker(null);
-                setNodeMenu(null);
-              }}
-              onPaneClick={() => {
-                setSelectedId(null);
-                setPicker(null);
-                setNodeMenu(null);
-              }}
-              onPaneContextMenu={openPaneMenu}
-              onNodeContextMenu={openNodeMenu}
-              multiSelectionKeyCode={["Control", "Meta"]}
-              deleteKeyCode={["Delete", "Backspace"]}
-              defaultViewport={workflow.viewport}
-              minZoom={0.2}
-              maxZoom={2}
-              proOptions={{ hideAttribution: true }}
+        <div className="wf-canvas" ref={canvasRef}>
+          <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Ctrl + 单击多选</div>
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={onConnect}
+            onInit={(inst) => { instRef.current = inst; }}
+            onMoveEnd={(_e, vp) => {
+              const prev = viewportRef.current;
+              viewportRef.current = vp;
+              setViewport(vp);
+              if (prev.x !== vp.x || prev.y !== vp.y || prev.zoom !== vp.zoom) markDirty();
+            }}
+            onNodeClick={(_e, node) => {
+              setSelectedId(node.id);
+              setPicker(null);
+              setNodeMenu(null);
+            }}
+            onPaneClick={() => {
+              setSelectedId(null);
+              setPicker(null);
+              setNodeMenu(null);
+            }}
+            onPaneContextMenu={openPaneMenu}
+            onNodeContextMenu={openNodeMenu}
+            multiSelectionKeyCode={["Control", "Meta"]}
+            deleteKeyCode={["Delete", "Backspace"]}
+            defaultViewport={workflow.viewport}
+            defaultEdgeOptions={{
+              markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+            }}
+            minZoom={0.2}
+            maxZoom={2}
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background variant={BackgroundVariant.Dots} gap={18} size={1.6} />
+            {showMiniMap ? <MiniMap pannable zoomable /> : null}
+          </ReactFlow>
+
+          {/* 底部悬浮工具栏：缩放 / 缩略图 / 整理 / 添加节点 / 校验 / 保存 / 运行 */}
+          <div className="wf-toolbar">
+            <div className="wf-toolbar__group">
+              <span className="wf-zoom">{Math.round(viewport.zoom * 100)}%</span>
+              <button className="wf-ticon" title="缩小" onClick={() => instRef.current?.zoomOut({ duration: 120 })}>
+                <ZoomOut size={14} />
+              </button>
+              <button className="wf-ticon" title="放大" onClick={() => instRef.current?.zoomIn({ duration: 120 })}>
+                <ZoomIn size={14} />
+              </button>
+              <button className="wf-ticon" title="适配画布" onClick={() => instRef.current?.fitView({ padding: 0.25, duration: 300 })}>
+                <Maximize size={14} />
+              </button>
+            </div>
+            <span className="wf-toolbar__sep" />
+            <button
+              className={`wf-ticon${showMiniMap ? " is-active" : ""}`}
+              title={showMiniMap ? "隐藏缩略图" : "显示缩略图"}
+              onClick={() => setShowMiniMap((v) => !v)}
             >
-              <Background gap={16} size={1} />
-              <Controls showInteractive={false} />
-              <MiniMap pannable zoomable />
-            </ReactFlow>
+              <MapIcon size={14} />
+            </button>
+            <button className="wf-ticon" title="整理画布" onClick={handleTidy}>
+              <Wand2 size={14} />
+            </button>
+            <span className="wf-toolbar__sep" />
+            <button className="wf-tbtn" onClick={openAddPanel} title="添加节点">
+              <Plus size={14} /> 添加节点
+            </button>
+            <span className="wf-toolbar__sep" />
+            <button className="wf-ticon" title="校验工作流" onClick={() => void handleValidate()}>
+              <ShieldCheck size={15} />
+            </button>
+            <button className="wf-ticon" title="保存工作流" disabled={saving} onClick={() => void handleSave()}>
+              {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
+            </button>
+            <button className={`wf-ticon${runOpen ? " is-active" : ""}`} title="运行日志" onClick={() => setRunOpen((v) => !v)}>
+              <Terminal size={15} />
+            </button>
+            {nativeBrowser === true ? (
+              <button
+                className={`wf-ticon${showPreview ? " is-active" : ""}`}
+                title={showPreview ? "隐藏浏览器预览" : "显示浏览器预览"}
+                onClick={() => setShowPreview((v) => !v)}
+              >
+                <Monitor size={15} />
+              </button>
+            ) : null}
+            <button
+              className="wf-tbtn wf-tbtn--run"
+              onClick={() => void handleRun()}
+              disabled={running || runBusy || saving}
+              title="校验并运行当前工作流"
+            >
+              {running || runBusy ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
+              {running ? "运行中" : "运行"}
+            </button>
+            {running || runId ? (
+              <button
+                className="wf-tbtn wf-tbtn--stop"
+                onClick={() => void handleStop()}
+                disabled={!running || !runId}
+                title={running && runId ? "停止当前运行" : "当前没有运行中的任务"}
+              >
+                <Square size={11} /> 停止
+              </button>
+            ) : null}
           </div>
 
           {showPreview && nativeBrowser === true ? (
             <BrowserPreview workflowId={workflow.id} />
           ) : null}
-        </div>
 
-        <PropertyPanel
-          node={activeNode}
-          nativeBrowser={nativeBrowser}
-          onChange={(patch) => { if (activeNode) updateNodeData(activeNode.id, patch); }}
-          onDelete={() => { if (activeNode) deleteNode(activeNode.id); }}
-        />
+          {activeNode ? (
+            <PropertyPanel
+              node={activeNode}
+              nativeBrowser={nativeBrowser}
+              vars={varGroups}
+              onChange={(patch) => updateNodeData(activeNode.id, patch)}
+              onDelete={() => { deleteNode(activeNode.id); setSelectedId(null); }}
+              onClose={clearSelection}
+            />
+          ) : null}
+        </div>
       </div>
 
       <RunDrawer
@@ -679,6 +866,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         <NodePickerMenu
           x={picker.x}
           y={picker.y}
+          anchor={picker.anchor}
           nativeBrowser={nativeBrowser}
           onPick={addFromPicker}
           onClose={() => setPicker(null)}
@@ -917,10 +1105,11 @@ function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: () => voi
   }, [ref, onClose]);
 }
 
-/** ============ 画布空白右键：添加节点 ============ */
-function NodePickerMenu({ x, y, nativeBrowser, onPick, onClose }: {
+/** ============ 添加节点浮层（画布右键 / 底部工具栏面板） ============ */
+function NodePickerMenu({ x, y, anchor, nativeBrowser, onPick, onClose }: {
   x: number;
   y: number;
+  anchor: "cursor" | "panel";
   nativeBrowser: boolean | null;
   onPick: (type: WorkflowNodeType, data?: Record<string, unknown>) => void;
   onClose: () => void;
@@ -933,6 +1122,7 @@ function NodePickerMenu({ x, y, nativeBrowser, onPick, onClose }: {
   useDismiss(ref, onClose);
 
   useEffect(() => {
+    if (anchor === "panel") return;
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
@@ -940,7 +1130,7 @@ function NodePickerMenu({ x, y, nativeBrowser, onPick, onClose }: {
       left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)),
       top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)),
     });
-  }, [x, y]);
+  }, [x, y, anchor]);
 
   const q = query.trim().toLowerCase();
   const browserAvailable = nativeBrowser !== false;
@@ -963,13 +1153,18 @@ function NodePickerMenu({ x, y, nativeBrowser, onPick, onClose }: {
     && toolItems.length === 0;
 
   return (
-    <div className="wf-addmenu" ref={ref} style={{ left: pos.left, top: pos.top }} role="menu">
+    <div
+      className={"wf-addmenu" + (anchor === "panel" ? " wf-addmenu--panel" : "")}
+      ref={ref}
+      style={anchor === "panel" ? undefined : { left: pos.left, top: pos.top }}
+      role="menu"
+    >
       <div className="wf-addmenu__head">
         <Search size={13} />
         <input
           autoFocus
           value={query}
-          placeholder="搜索节点或工具…"
+          placeholder="搜索节点、工具…"
           spellCheck={false}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -1061,36 +1256,39 @@ function NodeContextMenu({ x, y, count, onDuplicate, onDelete, onClear, onClose 
   );
 }
 
-/** ============ 右侧属性面板 ============ */
-function PropertyPanel({ node, nativeBrowser, onChange, onDelete }: {
-  node: FlowNode | null;
+/** ============ 右侧节点属性抽屉（仅选中节点时展开） ============ */
+function PropertyPanel({ node, nativeBrowser, vars, onChange, onDelete, onClose }: {
+  node: FlowNode;
   nativeBrowser: boolean | null;
+  vars: VarGroup[];
   onChange: (patch: Record<string, unknown>) => void;
   onDelete: () => void;
+  onClose: () => void;
 }) {
-  if (!node) {
-    return (
-      <aside className="wf-props">
-        <div className="wf-props__empty">选中画布中的节点后可编辑参数</div>
-      </aside>
-    );
-  }
   const type = (node.type ?? "") as WorkflowNodeType;
   const meta = NODE_META[type];
   const browserDisabled = meta?.category === "browser" && nativeBrowser === false;
 
   return (
-    <aside className="wf-props">
+    <aside className="wf-props wf-props--drawer">
       <div className="wf-props__head">
         <span>{meta?.label ?? type}</span>
         <span className="wf-props__id">#{node.id}</span>
+        <button className="wf-props__close" title="收起节点信息" onClick={onClose}>
+          <X size={14} />
+        </button>
       </div>
       {browserDisabled ? (
         <div className="wf-props__warn">浏览器节点仅 Windows 可用，当前环境不支持。</div>
       ) : null}
-      <fieldset className="wf-fieldset" disabled={browserDisabled}>
-        <NodeForm type={type} data={node.data} onChange={onChange} />
-      </fieldset>
+      <VarContext.Provider value={vars}>
+        <fieldset className="wf-fieldset" disabled={browserDisabled}>
+          <NodeForm type={type} data={node.data} onChange={onChange} />
+        </fieldset>
+      </VarContext.Provider>
+      <div className="wf-props__hint">
+        文本参数支持 {"${节点id.字段}"} 变量引用；点击输入框右侧的 {"{ }"} 可插入上游节点输出。
+      </div>
       <button className="wf-btn danger wf-props__del" onClick={onDelete}>
         <Trash2 size={13} /> 删除该节点
       </button>
@@ -1261,13 +1459,77 @@ function ToolForm({ data, onChange }: {
 }
 
 /** ============ 表单基础控件 ============ */
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+function Field({ label, hint, action, children }: {
+  label: string;
+  hint?: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
-    <label className="wf-field">
-      <span className="wf-field__label">{label}</span>
+    <div className="wf-field">
+      <div className="wf-field__head">
+        <span className="wf-field__label">{label}</span>
+        {action}
+      </div>
       {children}
       {hint ? <span className="wf-field__hint">{hint}</span> : null}
-    </label>
+    </div>
+  );
+}
+
+/** 变量插入按钮：列出上游节点输出，点击插入 ${节点id.字段} */
+function VarMenu({ onPick }: { onPick: (token: string) => void }) {
+  const groups = useContext(VarContext);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ left: 0, top: 0 });
+  useDismiss(wrapRef, () => setOpen(false));
+
+  useEffect(() => {
+    if (!open || !btnRef.current) return;
+    const r = btnRef.current.getBoundingClientRect();
+    setPos({
+      left: Math.max(8, Math.min(r.left, window.innerWidth - 292)),
+      top: Math.min(r.bottom + 4, window.innerHeight - 300),
+    });
+  }, [open]);
+
+  if (groups.length === 0) return null;
+  return (
+    <div className="wf-varwrap" ref={wrapRef}>
+      <button
+        ref={btnRef}
+        type="button"
+        className={"wf-var-btn" + (open ? " is-active" : "")}
+        title="插入上游变量"
+        onClick={() => setOpen((v) => !v)}
+      >
+        {"{ }"}
+      </button>
+      {open ? (
+        <div className="wf-varmenu" style={{ left: pos.left, top: pos.top }} role="menu">
+          <div className="wf-varmenu__title">插入变量</div>
+          {groups.map((g) => (
+            <div className="wf-varmenu__group" key={g.id}>
+              <div className="wf-varmenu__node">{g.label}</div>
+              {g.fields.map((f) => (
+                <button
+                  key={f.token}
+                  type="button"
+                  className="wf-varmenu__item"
+                  title={f.token}
+                  onClick={() => { onPick(f.token); setOpen(false); }}
+                >
+                  <span className="wf-varmenu__field">{f.label}</span>
+                  <code>{f.token}</code>
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1278,9 +1540,15 @@ function TextField({ label, value, onChange, placeholder, hint }: {
   placeholder?: string;
   hint?: string;
 }) {
+  const ref = useRef<HTMLInputElement | null>(null);
+  const vars = useContext(VarContext);
   return (
-    <Field label={label} hint={hint}>
-      <input className="wf-input" value={value} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
+    <Field
+      label={label}
+      hint={hint}
+      action={vars.length ? <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} /> : undefined}
+    >
+      <input ref={ref} className="wf-input" value={value} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
     </Field>
   );
 }
@@ -1292,9 +1560,14 @@ function AreaField({ label, value, onChange, placeholder, rows = 3 }: {
   placeholder?: string;
   rows?: number;
 }) {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  const vars = useContext(VarContext);
   return (
-    <Field label={label}>
-      <textarea className="wf-input wf-textarea" rows={rows} value={value} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
+    <Field
+      label={label}
+      action={vars.length ? <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} /> : undefined}
+    >
+      <textarea ref={ref} className="wf-input wf-textarea" rows={rows} value={value} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
     </Field>
   );
 }
