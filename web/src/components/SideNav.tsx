@@ -149,7 +149,7 @@ export function SideNav() {
   function openMenu(m: MenuInfo, nav?: string) {
     const st = useMenuStore.getState();
     st.pinMenu(m.name);
-    const target = nav ?? m.navigation_bar_name[0] ?? "首页";
+    const target = nav ?? st.navForMenu(m.name);
     st.openToolCanvas(m.name, target);
     setExpanded((prev) => (prev[m.name] ? prev : { ...prev, [m.name]: true }));
     navigate(`/tools/${encodeURIComponent(m.name)}/${encodeURIComponent(target)}`);
@@ -349,8 +349,8 @@ export function SideNav() {
       <div className="side-nav__foot">
         <button
           className="side-nav__foot-btn"
-          title="打开工具箱设置（菜单栏 / 导航栏 / 工具管理）"
-          onClick={() => openSettings({ tab: "menus" })}
+          title="打开工具箱设置"
+          onClick={() => openSettings()}
         >
           {collapsed ? <Wrench size={14} /> : <><Wrench size={13} /> 管理菜单</>}
         </button>

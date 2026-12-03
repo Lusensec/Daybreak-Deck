@@ -323,6 +323,99 @@
 .menu-vis-group { margin-top: 14px; }
 .menu-vis-group__title { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
 
+/* ---- 通用设置：分组卡片 ---- */
+.settings-general { display: flex; flex-direction: column; gap: 14px; }
+.settings-card {
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.settings-card__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+.settings-card__title::before {
+  content: "";
+  width: 3px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.settings-card__note { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+
+/* 外观主题：等宽三张卡片 */
+.theme-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.theme-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 14px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.theme-card:hover { border-color: var(--accent); color: var(--text); }
+.theme-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-lo);
+  color: var(--accent);
+  font-weight: 600;
+}
+.theme-card__label { line-height: 1; }
+.theme-card__state { position: absolute; top: 8px; right: 10px; font-size: 10px; font-weight: 700; color: var(--accent); }
+
+/* 设置行：左标题 + 说明，右控件（窄宽度自动换行） */
+.settings-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; flex-wrap: wrap; }
+.settings-row__main { flex: 1 1 280px; min-width: 0; }
+.settings-row__label { font-size: 13px; font-weight: 600; color: var(--text); }
+.settings-row__desc { margin-top: 4px; font-size: 12px; line-height: 1.65; color: var(--muted); }
+.settings-row__ctrl { flex: 0 1 auto; }
+.settings-row__ctrl.radio-group { margin-bottom: 0; }
+
+/* 开关（复选框形态） */
+.settings-switch { display: inline-flex; align-items: center; cursor: pointer; flex: 0 0 auto; margin-top: 2px; }
+.settings-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.settings-switch__track {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background 0.15s;
+}
+.settings-switch__thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  transition: transform 0.15s;
+}
+.settings-switch.is-on .settings-switch__track { background: var(--accent); }
+.settings-switch.is-on .settings-switch__thumb { transform: translateX(18px); }
+.settings-switch:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
+
+@media (max-width: 720px) {
+  .theme-cards { grid-template-columns: 1fr; }
+}
+
 .menu-list {
   display: flex;
   flex-direction: column;
@@ -377,33 +470,61 @@
 .menu-item__del:disabled,
 .tool-item__del:disabled { opacity: 0.4; cursor: not-allowed; }
 
-/* 菜单栏管理 / 导航栏管理 页的列表行（行点击选中；右侧 ✎改名 / 🗑删除 小按钮） */
-.mgmt-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+/* 菜单栏 / 导航栏 / 工具管理：连续表格（外框 + 表头 + 行分隔线，无行间空隙） */
+.mgmt-table {
   margin-bottom: 8px;
-}
-.mgmt-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.mgmt-table__head,
+.mgmt-table__row {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.mgmt-table__head {
+  background: var(--heading-bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--muted);
+}
+.mgmt-table__row {
+  border-bottom: 1px solid var(--border);
   font-size: 13px;
   cursor: pointer;
-  transition: border-color 0.12s ease;
+  transition: background 0.12s ease;
 }
-.mgmt-row:hover { border-color: var(--accent, #4da3ff); }
-.mgmt-row.is-active {
-  border-color: var(--accent, #4da3ff);
-  box-shadow: inset 0 0 0 1px var(--accent, #4da3ff);
+.mgmt-table__row:last-child { border-bottom: none; }
+.mgmt-table__row:hover { background: var(--heading-active); }
+.mgmt-table__row.is-active {
+  background: var(--accent-lo);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
+.mgmt-table--menus .mgmt-table__head,
+.mgmt-table--menus .mgmt-table__row { grid-template-columns: 18px minmax(0, 1fr) 72px 72px; }
+.mgmt-table--navs .mgmt-table__head,
+.mgmt-table--navs .mgmt-table__row { grid-template-columns: minmax(0, 1fr) 72px 72px; }
+.mgmt-table--tools .mgmt-table__head,
+.mgmt-table--tools .mgmt-table__row { grid-template-columns: 26px minmax(0, 1fr) minmax(0, 1.5fr) 100px 56px; }
+.mgmt-table__cell { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mgmt-table__cell--name { font-weight: 600; color: var(--text); }
+.mgmt-table__cell--num,
+.mgmt-table__cell--path,
+.mgmt-table__cell--use { font-size: 12px; color: var(--muted); }
+.mgmt-table__cell--ops {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  overflow: visible;
+}
+.mgmt-table .menu-list__empty { border: none; border-radius: 0; }
 .mgmt-row__dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
-.mgmt-row__name { font-weight: 600; color: var(--text); flex: 0 0 auto; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mgmt-row__meta { flex: 1 1 auto; font-size: 12px; color: var(--muted); }
 .mgmt-row__btn {
   display: inline-flex;
   align-items: center;

@@ -6,6 +6,8 @@ import { BROWSER_MENU, useBrowserStore } from "../features/browser/store";
 import { useSettingsModal } from "../store/settingsModal";
 import { usePromptStore } from "../components/PromptDialog";
 import { useToast } from "../components/toast";
+import { useDetachStore } from "../features/floating/detachStore";
+import { closeFloat } from "../features/floating/floatClient";
 import "./BrowserPage.css";
 
 /** 地址栏输入归一化：补协议、兼容 // 与 localhost；已有协议原样保留 */
@@ -54,6 +56,9 @@ export function BrowserPage() {
 
   const activeTab = tabs.find((t) => t.menu === menu && t.name === name);
   const activeTabId = activeTab?.id ?? "";
+  // v2.3.25：该标签已拖出为子窗口 → 主窗口只显示「已脱离」占位，不再 attach（否则会出现两份页面）
+  const detachKey = activeTabId ? `browser::${activeTabId}` : "";
+  const detached = useDetachStore((s) => (detachKey ? detachKey in s.detached : false));
   const nativeMode = nativeEnv === "yes" && !nativeFailed;
   const canBack = nativeMode ? navState.canBack : !!activeTab && activeTab.hIndex > 0;
   const canForward = nativeMode ? navState.canForward : !!activeTab && activeTab.hIndex < activeTab.history.length - 1;
@@ -114,7 +119,7 @@ export function BrowserPage() {
 
   // 激活/新建原生标签：后端会隐藏其它标签，并复用已存在的宿主（保留页面状态）
   useEffect(() => {
-    if (!nativeMode || !activeTab) return;
+    if (!nativeMode || !activeTab || detached) return;
     const rect = readRect();
     if (!rect) return;
     let cancelled = false;
@@ -133,11 +138,11 @@ export function BrowserPage() {
     return () => {
       cancelled = true;
     };
-  }, [nativeMode, activeTab, readRect, toast]);
+  }, [nativeMode, activeTab, detached, readRect, toast]);
 
   // 原生模式：轮询页面真实 URL 与前进/后退可用性（网页内点击链接也能同步地址栏与按钮）
   useEffect(() => {
-    if (!nativeMode || !activeTabId) return;
+    if (!nativeMode || !activeTabId || detached) return;
     void refreshNavState();
     const timer = window.setInterval(() => { void refreshNavState(); }, 500);
     const onVis = () => { if (!document.hidden) void refreshNavState(); };
@@ -146,11 +151,11 @@ export function BrowserPage() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [nativeMode, activeTabId, refreshNavState]);
+  }, [nativeMode, activeTabId, detached, refreshNavState]);
 
   // 窗口缩放/布局变化时同步原生控件矩形（CSS 像素；DPI 由后端换算）
   useEffect(() => {
-    if (!nativeMode || !activeTab) return;
+    if (!nativeMode || !activeTab || detached) return;
     const el = frameRef.current;
     if (!el) return;
     const sync = () => {
@@ -165,17 +170,17 @@ export function BrowserPage() {
       ro.disconnect();
       window.removeEventListener("resize", sync);
     };
-  }, [nativeMode, activeTab, readRect]);
+  }, [nativeMode, activeTab, detached, readRect]);
 
   // 设置弹窗/重命名弹窗是 HTML 层，原生控件会盖住它们 → 打开时隐藏浏览器，关闭后恢复
   useEffect(() => {
-    if (!nativeMode || !activeTab) return;
+    if (!nativeMode || !activeTab || detached) return;
     if (settingsOpen || dialogOpen) {
       void sendCommand("browser.hide", {}).catch(() => {});
     } else {
       void sendCommand("browser.activate", { tab_id: activeTab.id }).catch(() => {});
     }
-  }, [nativeMode, settingsOpen, dialogOpen, activeTab]);
+  }, [nativeMode, settingsOpen, dialogOpen, activeTab, detached]);
 
   // 标签被关闭时释放对应原生宿主（最后一个标签由页面卸载统一隐藏）
   useEffect(() => {
@@ -363,10 +368,22 @@ export function BrowserPage() {
 
       <div className="browser-page__frames">
         {nativeMode ? (
-          // 原生控件由 Python 覆盖在此矩形上；占位仅用于测量与兜底背景
-          <div className="browser-page__native" ref={frameRef}>
-            <span className="browser-page__native-hint">正在加载页面…</span>
-          </div>
+          detached ? (
+            // v2.3.25：页面已拖出为子窗口 → 原位置显示占位，点击把同一个页面收回主窗口
+            <button
+              className="browser-page__native browser-page__native--detached"
+              onClick={() => closeFloat(detachKey)}
+              title="点击还原到主窗口（页面状态保持不变）"
+            >
+              <span className="browser-page__native-hint">该页面已脱离为子窗口</span>
+              <span className="browser-page__native-sub">点击此处还原到主窗口（页面状态保持不变）</span>
+            </button>
+          ) : (
+            // 原生控件由 Python 覆盖在此矩形上；占位仅用于测量与兜底背景
+            <div className="browser-page__native" ref={frameRef}>
+              <span className="browser-page__native-hint">正在加载页面…</span>
+            </div>
+          )
         ) : nativeEnv === "unknown" ? (
           <div className="browser-page__preparing">正在准备浏览器…</div>
         ) : (

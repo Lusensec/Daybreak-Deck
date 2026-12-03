@@ -36,8 +36,12 @@ interface MenuStore {
    *  点左侧菜单/导航时该菜单被 pin 到顶栏并展开导航行；顶栏右键可移回左侧。
    *  UI 状态（非数据），persist 到 localStorage。 */
   pinned: string[];
+  /** 菜单 → 上次访问的导航页（切换菜单回来时恢复；localStorage 持久化） */
+  lastNavs: Record<string, string>;
   refresh: () => Promise<void>;
   openToolCanvas: (menu: string, nav?: string) => void;
+  /** 该菜单应恢复的导航页：记忆值仍存在则用之，否则回退首个导航 */
+  navForMenu: (name: string) => string;
   toggleMenu: (name: string) => void;   // 点顶栏动态菜单：显示/隐藏其导航行
   clearActive: () => void;             // 点固定功能导航时隐藏导航行
   pinMenu: (name: string) => void;     // 菜单上架到顶栏
@@ -62,6 +66,27 @@ function savePinned(list: string[]) {
   try { localStorage.setItem(PINNED_KEY, JSON.stringify(list)); } catch { /* 隐私模式忽略 */ }
 }
 
+/** 菜单 → 上次访问的导航页（v2.3.25）：切换菜单后回到该菜单上次停留的导航 */
+const LAST_NAV_KEY = "daybreak.topbar.lastNavs";
+
+function loadLastNavs(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(LAST_NAV_KEY) || "{}");
+    if (!v || typeof v !== "object") return {};
+    return Object.fromEntries(
+      Object.entries(v as Record<string, unknown>)
+        .filter(([, nav]) => typeof nav === "string" && nav)
+        .map(([menu, nav]) => [menu, String(nav)]),
+    );
+  } catch {
+    return {};
+  }
+}
+
+function saveLastNavs(map: Record<string, string>) {
+  try { localStorage.setItem(LAST_NAV_KEY, JSON.stringify(map)); } catch { /* 隐私模式忽略 */ }
+}
+
 /** 固定菜单栏是否显示（缺省 1） */
 export function isFixedVisible(fv: FixedVisible, name: string): boolean {
   return (fv[name] ?? 1) !== 0;
@@ -76,6 +101,7 @@ export const useMenuStore = create<MenuStore>((set, get) => ({
   activeMenu: "",
   activeNav: "首页",
   pinned: loadPinned(),
+  lastNavs: loadLastNavs(),
 
   refresh: async () => {
     if (get().loading) return;
@@ -123,17 +149,26 @@ export const useMenuStore = create<MenuStore>((set, get) => ({
     }
   },
 
-  openToolCanvas: (menu, nav = "首页") => set({ activeMenu: menu, activeNav: nav }),
+  openToolCanvas: (menu, nav = "首页") => {
+    const lastNavs = { ...get().lastNavs, [menu]: nav };
+    set({ activeMenu: menu, activeNav: nav, lastNavs });
+    saveLastNavs(lastNavs);
+  },
+
+  navForMenu: (name) => {
+    const st = get();
+    const navs = st.menus.find((m) => m.name === name)?.navigation_bar_name ?? [];
+    const saved = st.lastNavs[name];
+    if (saved && navs.includes(saved)) return saved;
+    return navs[0] ?? "首页";
+  },
 
   toggleMenu: (name) => {
     const st = get();
     if (st.activeMenu === name) {
       set({ activeMenu: "", activeNav: "首页" });
     } else {
-      set({
-        activeMenu: name,
-        activeNav: st.menus.find((m) => m.name === name)?.navigation_bar_name[0] ?? "首页",
-      });
+      set({ activeMenu: name, activeNav: st.navForMenu(name) });
     }
   },
 

@@ -258,6 +258,29 @@ class _Host:
         self.container.Location = wf.Point(px, py)
         self.container.Size = wf.Size(pw, ph)
 
+    def reparent(self, new_form) -> None:
+        """把宿主容器移到另一个顶层窗体（主窗口 ↔ 浮动子窗口）。
+
+        复用同一个 WebView2 控件与页面状态，避免「脱离后新建一份页面」造成双份内存。
+        必须在目标窗体的 UI 线程上调用（pywebview 的窗体共用同一消息循环）。
+        """
+        old = self.form
+        if old is new_form:
+            return
+        try:
+            self.container.Visible = False
+        except Exception:
+            pass
+        if old is not None:
+            try:
+                old.Controls.Remove(self.container)
+            except Exception as e:
+                print(f"[bridge] 浏览器宿主移除旧窗体失败（忽略）：{e}")
+        self.form = new_form
+        self.container.TopLevel = False
+        new_form.Controls.Add(self.container)
+        self.container.Visible = False
+
     def set_visible(self, visible: bool) -> None:
         # v2.3.5：仅在「隐藏 → 显示」的瞬间抢占焦点。
         # 之前每次 attach/activate 都 Focus，会把用户正在地址栏输入的键盘焦点抢进网页。
@@ -324,6 +347,9 @@ def attach(tab_id: str, url: str, rect: dict, show: bool = True) -> dict:
             if host is None:
                 host = _Host(form, tab_id, _profile_dir())
                 _HOSTS[tab_id] = host
+            else:
+                # 从浮动子窗口收回时复用同一个 WebView2（不销毁重建）
+                host.reparent(form)
             scale = _dpi_scale(form)
             host.set_rect(x, y, w, h, scale)
             # 若页面已经自行跳转到该 URL（链接点击 / 站内跳转），不要再 Navigate，
@@ -528,20 +554,50 @@ def attach_to(form, tab_id: str, url: str, rect: dict, show: bool = True) -> dic
     with _LOCK:
         def _do():
             host = _HOSTS.get(tab_id)
-            if host is None or host.form is not form:
-                if host is not None:
-                    try:
-                        host.dispose()
-                    except Exception:
-                        pass
+            if host is None:
                 host = _Host(form, tab_id, _profile_dir())
                 _HOSTS[tab_id] = host
+            else:
+                # 主窗口 ↔ 浮窗：重挂同一控件，保留页面状态（不再 dispose 后重建）
+                host.reparent(form)
             host.set_rect(x, y, w, h, _dpi_scale(form))
             if host.url != url:
                 host.navigate(url)
             host.set_visible(bool(show))
 
         _ui(form, _do)
+    return {"ok": True}
+
+
+def reattach_to_main(tab_id: str) -> dict:
+    """把浮动子窗口里的浏览器宿主重新挂回主窗口并隐藏（保留同一个 WebView2 页面）。
+
+    浮动窗口关闭（用户点 × / 点击「已脱离」占位还原）时调用：控件回到主窗体但不显示，
+    等主窗口的 BrowserPage 再次 attach 时直接复用并显示，全程只有一份页面。
+    """
+    with _LOCK:
+        host = _HOSTS.get(tab_id)
+    if host is None:
+        return {"ok": True}
+    main = _active_form()
+    if main is None:
+        try:
+            _ui(host.form, lambda: host.set_visible(False))
+        except Exception as e:
+            print(f"[bridge] 浏览器宿主隐藏失败 tab={tab_id}：{e}")
+        return {"ok": True}
+
+    def _do():
+        # 已经被主窗口的 attach 抢先收回 → 保持其显示状态，避免又隐藏成空白
+        if host.form is main:
+            return
+        host.reparent(main)
+        host.set_visible(False)
+
+    try:
+        _ui(main, _do)
+    except Exception as e:
+        print(f"[bridge] 浏览器宿主重挂回主窗口失败 tab={tab_id}：{e}")
     return {"ok": True}
 
 

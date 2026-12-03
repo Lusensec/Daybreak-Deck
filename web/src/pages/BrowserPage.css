@@ -100,6 +100,22 @@
 }
 .browser-page__native-hint { font-size: 12.5px; color: var(--muted); }
 
+/* v2.3.25：页面已脱离为子窗口时的原位置占位（点击还原，不新建页面） */
+.browser-page__native--detached {
+  flex-direction: column;
+  gap: 8px;
+  border: 1px dashed var(--border);
+  background: var(--heading-bg);
+  cursor: pointer;
+  font-family: var(--font-ui);
+  transition: border-color 0.15s, background 0.15s;
+}
+.browser-page__native--detached:hover {
+  border-color: var(--accent);
+  background: var(--accent-lo);
+}
+.browser-page__native-sub { font-size: 12px; color: var(--muted); }
+
 /* app.env 返回前短暂占位，避免 iframe 先加载一次再切原生造成双请求 */
 .browser-page__preparing {
   width: 100%;

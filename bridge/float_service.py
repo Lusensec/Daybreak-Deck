@@ -108,16 +108,32 @@ def _clamp_pos(sx: float, sy: float, w: int, h: int) -> "tuple[int, int]":
 
 
 def _float_tab_id(key: str) -> str:
-    """浮动子窗口内嵌浏览器宿主的 id（与主窗口标签命名空间隔离）。"""
+    """浮动子窗口内嵌浏览器宿主的 id。
+
+    浏览器标签 key 形如 ``browser::<tab_id>``：直接复用主窗口的 tab_id，
+    使主窗口与浮窗指向**同一个** WebView2 宿主（保持同一份页面，避免双份内存）。
+    其它 kind（菜单/导航）仍用 ``float::`` 命名空间隔离。
+    """
+    key = str(key)
+    prefix = "browser::"
+    if key.startswith(prefix):
+        return key[len(prefix):]
     return f"float::{key}"
 
 
 def _dispose_browser(key: str) -> None:
-    """浮动窗口关闭/重建时释放其中的原生浏览器宿主（best-effort）。"""
+    """浮动窗口关闭/重建时处理其中的原生浏览器宿主。
+
+    浏览器标签：把同一个 WebView2 控件重挂回主窗口并隐藏（不销毁页面）；
+    其它 kind 本就没有宿主，按旧逻辑兜底释放。
+    """
     try:
         from . import native_browser as _nb
 
-        _nb.close(_float_tab_id(key))
+        if str(key).startswith("browser::"):
+            _nb.reattach_to_main(_float_tab_id(key))
+        else:
+            _nb.close(_float_tab_id(key))
     except Exception as e:
         print(f"[bridge] 浮动窗口内浏览器释放失败（忽略）：{e}")
 

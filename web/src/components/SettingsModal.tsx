@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bug } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { AboutDialog } from "./AboutDialog";
 import { ToolIcon } from "./ToolIcon";
@@ -545,74 +545,84 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
           {/* ================= 通用设置页（默认打开页；基础设置：当前 主题，后续逐步增加） ================= */}
           {tab === "general" ? (
-            <div className="settings-display">
+            <div className="settings-display settings-general">
               <h3 className="settings-sub__title">通用设置 <span className="settings-sub__hint">（基础设置，后续将逐步增加更多项）</span></h3>
 
-              <div className="menu-vis-group">
-                <div className="menu-vis-group__title">外观</div>
-                <div className="form-row">
+              <section className="settings-card">
+                <div className="settings-card__title">外观主题</div>
+                <div className="theme-cards">
                   {THEME_CHOICES.map((t) => {
                     const TIcon = t.icon;
                     return (
                       <button
                         key={t.v}
                         type="button"
-                        className={"form-btn" + (theme === t.v ? " primary" : "")}
+                        className={"theme-card" + (theme === t.v ? " is-active" : "")}
                         title={theme === t.v ? "当前主题" : `切换为${t.label}`}
                         onClick={() => setTheme(t.v)}
                       >
-                        <TIcon size={13} /> {t.label}
+                        <TIcon size={20} />
+                        <span className="theme-card__label">{t.label}</span>
+                        <span className="theme-card__state">{theme === t.v ? "当前" : ""}</span>
                       </button>
                     );
                   })}
-                  <span className="settings-sub__hint">切换即时生效，选择保存在本地（刷新保持）</span>
                 </div>
-              </div>
+                <p className="settings-card__note">切换即时生效，选择保存在本地（刷新保持）。</p>
+              </section>
 
-              <div className="menu-vis-group">
-                <div className="menu-vis-group__title">窗口</div>
-                {/* v2.2.4：关闭行为改为单选组 —— 退出程序 / 最小化到托盘（互斥，即时生效） */}
-                <div className="radio-group" role="radiogroup" aria-label="关闭窗口时的行为">
-                  <label className={"radio-opt" + (closeToTray === false ? " is-active" : "")}>
+              <section className="settings-card">
+                <div className="settings-card__title">窗口行为</div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">关闭窗口时</div>
+                    <div className="settings-row__desc">
+                      选择「最小化到托盘」后，点顶栏「关闭（×）」或 Alt+F4 时窗口最小化并驻留托盘（托盘菜单「打开…」可重新唤回）；「退出破晓工具箱」为真正退出。切换即时生效。
+                    </div>
+                  </div>
+                  <div className="settings-row__ctrl radio-group" role="radiogroup" aria-label="关闭窗口时的行为">
+                    <label className={"radio-opt" + (closeToTray === false ? " is-active" : "")}>
+                      <input
+                        type="radio" name="close-behavior"
+                        checked={closeToTray === false}
+                        disabled={busy || closeToTray === null}
+                        onChange={() => void setCloseBehavior(false)}
+                      />
+                      <X size={13} /> <span>关闭时退出程序</span>
+                    </label>
+                    <label className={"radio-opt" + (closeToTray === true ? " is-active" : "")}>
+                      <input
+                        type="radio" name="close-behavior"
+                        checked={closeToTray === true}
+                        disabled={busy || closeToTray === null}
+                        onChange={() => void setCloseBehavior(true)}
+                      />
+                      <Minimize2 size={13} /> <span>关闭时最小化到托盘</span>
+                    </label>
+                  </div>
+                </div>
+              </section>
+
+              <section className="settings-card">
+                <div className="settings-card__title">内置浏览器</div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">允许调试内置浏览器打开的网页</div>
+                    <div className="settings-row__desc">
+                      开启后，在内置浏览器页面的右键菜单中会出现「调试页面…」，点击即可打开 DevTools 调试目标站点；默认关闭。仅 Windows 窗口模式（原生 WebView2）生效，服务模式 / iframe 回退不适用。
+                    </div>
+                  </div>
+                  <label className={"settings-switch" + (browserDevtools === true ? " is-on" : "")} title="允许调试内置浏览器网页">
                     <input
-                      type="radio" name="close-behavior"
-                      checked={closeToTray === false}
-                      disabled={busy || closeToTray === null}
-                      onChange={() => void setCloseBehavior(false)}
+                      type="checkbox"
+                      checked={browserDevtools === true}
+                      disabled={busy || browserDevtools === null}
+                      onChange={(e) => void setDevtoolsEnabled(e.target.checked)}
                     />
-                    <X size={13} /> <span>关闭时退出程序</span>
-                  </label>
-                  <label className={"radio-opt" + (closeToTray === true ? " is-active" : "")}>
-                    <input
-                      type="radio" name="close-behavior"
-                      checked={closeToTray === true}
-                      disabled={busy || closeToTray === null}
-                      onChange={() => void setCloseBehavior(true)}
-                    />
-                    <Minimize2 size={13} /> <span>关闭时最小化到托盘</span>
+                    <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
                   </label>
                 </div>
-                <span className="settings-sub__hint">
-                  选择「最小化到托盘」后，点顶栏「关闭（×）」或 Alt+F4 时窗口最小化并驻留托盘（托盘菜单「打开…」可重新唤回）；「退出破晓工具箱」为真正的退出。切换即时生效。
-                </span>
-              </div>
-
-              <div className="menu-vis-group">
-                <div className="menu-vis-group__title">内置浏览器</div>
-                {/* 调试开关：开启后目标网页右键菜单出现「调试页面…」，可打开 DevTools */}
-                <label className={"radio-opt" + (browserDevtools === true ? " is-active" : "")}>
-                  <input
-                    type="checkbox"
-                    checked={browserDevtools === true}
-                    disabled={busy || browserDevtools === null}
-                    onChange={(e) => void setDevtoolsEnabled(e.target.checked)}
-                  />
-                  <Bug size={13} /> <span>允许调试内置浏览器打开的网页</span>
-                </label>
-                <span className="settings-sub__hint">
-                  开启后，在内置浏览器页面的右键菜单中会出现「调试页面…」，点击即可打开 DevTools 调试目标站点；默认关闭。仅 Windows 窗口模式（原生 WebView2）生效，服务模式 / iframe 回退不适用。
-                </span>
-              </div>
+              </section>
             </div>
           ) : null}
 
@@ -648,34 +658,42 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <Plus size={13} /> 添加菜单栏
                 </button>
               </div>
-              <div className="mgmt-list">
+              <div className="mgmt-table mgmt-table--menus">
+                <div className="mgmt-table__head">
+                  <span className="mgmt-table__cell" />
+                  <span className="mgmt-table__cell">菜单栏</span>
+                  <span className="mgmt-table__cell mgmt-table__cell--num">工具数</span>
+                  <span className="mgmt-table__cell mgmt-table__cell--ops">操作</span>
+                </div>
                 {menus.length === 0 ? <div className="menu-list__empty">暂无菜单栏（在上方添加）</div> : null}
                 {menus.map((m) => (
                   <div
                     key={m.name}
-                    className={"mgmt-row" + (activeMenu === m.name ? " is-active" : "")}
+                    className={"mgmt-table__row" + (activeMenu === m.name ? " is-active" : "")}
                     title="点击选中该菜单栏（导航栏管理 / 工具管理页随之一同联动）"
                     onClick={() => selectMenu(m)}
                   >
-                    <span className="mgmt-row__dot" style={{ background: m.menu_color }} />
-                    <span className="mgmt-row__name">{m.name}</span>
-                    <span className="mgmt-row__meta">{m.tool_count} 个工具</span>
-                    <button
-                      className="mgmt-row__btn"
-                      title="改名菜单栏"
-                      disabled={busy}
-                      onClick={(e) => { e.stopPropagation(); void renameMenuRow(m.name); }}
-                    >
-                      <Pencil size={12} />
-                    </button>
-                    <button
-                      className="mgmt-row__btn"
-                      title="删除菜单栏（连同其下全部工具）"
-                      disabled={busy}
-                      onClick={(e) => { e.stopPropagation(); void deleteMenuRow(m.name); }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    <span className="mgmt-table__cell"><span className="mgmt-row__dot" style={{ background: m.menu_color }} /></span>
+                    <span className="mgmt-table__cell mgmt-table__cell--name">{m.name}</span>
+                    <span className="mgmt-table__cell mgmt-table__cell--num">{m.tool_count}</span>
+                    <span className="mgmt-table__cell mgmt-table__cell--ops">
+                      <button
+                        className="mgmt-row__btn"
+                        title="改名菜单栏"
+                        disabled={busy}
+                        onClick={(e) => { e.stopPropagation(); void renameMenuRow(m.name); }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button
+                        className="mgmt-row__btn"
+                        title="删除菜单栏（连同其下全部工具）"
+                        disabled={busy}
+                        onClick={(e) => { e.stopPropagation(); void deleteMenuRow(m.name); }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </span>
                   </div>
                 ))}
               </div>
@@ -719,7 +737,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <Plus size={13} /> 添加导航栏
                 </button>
               </div>
-              <div className="mgmt-list">
+              <div className="mgmt-table mgmt-table--navs">
+                <div className="mgmt-table__head">
+                  <span className="mgmt-table__cell">导航栏</span>
+                  <span className="mgmt-table__cell mgmt-table__cell--num">工具数</span>
+                  <span className="mgmt-table__cell mgmt-table__cell--ops">操作</span>
+                </div>
                 {!activeMenu
                   ? <div className="menu-list__empty">先在上方选择菜单栏</div>
                   : activeNavs.length === 0
@@ -728,28 +751,30 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 {activeNavs.map((n) => (
                   <div
                     key={n}
-                    className={"mgmt-row" + (activeNav === n ? " is-active" : "")}
+                    className={"mgmt-table__row" + (activeNav === n ? " is-active" : "")}
                     title="点击选中该导航栏（工具管理页工具列表随之过滤）"
                     onClick={() => selectNav(n)}
                   >
-                    <span className="mgmt-row__name">{n}</span>
-                    <span className="mgmt-row__meta">{navToolCount(n)} 个工具</span>
-                    <button
-                      className="mgmt-row__btn"
-                      title="改名导航栏"
-                      disabled={busy}
-                      onClick={(e) => { e.stopPropagation(); void renameNavRow(n); }}
-                    >
-                      <Pencil size={12} />
-                    </button>
-                    <button
-                      className="mgmt-row__btn"
-                      title="删除导航栏（连同其下工具）"
-                      disabled={busy}
-                      onClick={(e) => { e.stopPropagation(); void deleteNavRow(n); }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    <span className="mgmt-table__cell mgmt-table__cell--name">{n}</span>
+                    <span className="mgmt-table__cell mgmt-table__cell--num">{navToolCount(n)}</span>
+                    <span className="mgmt-table__cell mgmt-table__cell--ops">
+                      <button
+                        className="mgmt-row__btn"
+                        title="改名导航栏"
+                        disabled={busy}
+                        onClick={(e) => { e.stopPropagation(); void renameNavRow(n); }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button
+                        className="mgmt-row__btn"
+                        title="删除导航栏（连同其下工具）"
+                        disabled={busy}
+                        onClick={(e) => { e.stopPropagation(); void deleteNavRow(n); }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </span>
                   </div>
                 ))}
               </div>
@@ -887,32 +912,45 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
               {/* 工具列表：按当前导航过滤（未选导航时全量），逐条标注归属导航，可删除 */}
               <div className="tool-list">
-                {visibleTools.length === 0
-                  ? <div className="menu-list__empty">{activeNav ? `「${activeNav}」下暂无工具（在上方添加，或用「导航栏:」下拉切换导航）` : "该菜单栏暂无工具（在上方添加）"}</div>
-                  : (
+                {visibleTools.length === 0 ? (
+                  <div className="menu-list__empty">{activeNav ? `「${activeNav}」下暂无工具（在上方添加，或用「导航栏:」下拉切换导航）` : "该菜单栏暂无工具（在上方添加）"}</div>
+                ) : (
+                  <>
                     <div className="settings-sub__hint" style={{ marginBottom: 6 }}>
                       {activeNav ? `当前显示「${activeNav}」的 ${visibleTools.length} 个工具（用「导航栏:」下拉可切换导航）` : `全部 ${visibleTools.length} 个工具`}
                     </div>
-                  )}
-                {visibleTools.map((t) => (
-                  <div key={t.工具名称} className="tool-item">
-                    <ToolIcon name={t.图标} />
-                    <span className="tool-item__name">{t.工具名称}</span>
-                    <span className="tool-item__meta">[{t.启动方式}] {t.工具路径}</span>
-                    <span className="tool-item__use">{t.nav || "首页"}</span>
-                    <button
-                      className="tool-item__del"
-                      title="删除该工具"
-                      disabled={busy}
-                      onClick={() => {
-                        if (!window.confirm(`删除工具「${t.工具名称}」？`)) return;
-                        void run(() => sendCommand("menu.remove_tool", { menu: activeMenu, name: t.工具名称 }), `工具「${t.工具名称}」已删除`);
-                      }}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                ))}
+                    <div className="mgmt-table mgmt-table--tools">
+                      <div className="mgmt-table__head">
+                        <span className="mgmt-table__cell" />
+                        <span className="mgmt-table__cell">名称</span>
+                        <span className="mgmt-table__cell">路径 / 启动方式</span>
+                        <span className="mgmt-table__cell">所属导航</span>
+                        <span className="mgmt-table__cell mgmt-table__cell--ops">操作</span>
+                      </div>
+                      {visibleTools.map((t) => (
+                        <div key={t.工具名称} className="mgmt-table__row">
+                          <span className="mgmt-table__cell"><ToolIcon name={t.图标} /></span>
+                          <span className="mgmt-table__cell mgmt-table__cell--name">{t.工具名称}</span>
+                          <span className="mgmt-table__cell mgmt-table__cell--path">[{t.启动方式}] {t.工具路径}</span>
+                          <span className="mgmt-table__cell mgmt-table__cell--use">{t.nav || "首页"}</span>
+                          <span className="mgmt-table__cell mgmt-table__cell--ops">
+                            <button
+                              className="tool-item__del"
+                              title="删除该工具"
+                              disabled={busy}
+                              onClick={() => {
+                                if (!window.confirm(`删除工具「${t.工具名称}」？`)) return;
+                                void run(() => sendCommand("menu.remove_tool", { menu: activeMenu, name: t.工具名称 }), `工具「${t.工具名称}」已删除`);
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           ) : null}

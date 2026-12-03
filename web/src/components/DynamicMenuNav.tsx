@@ -211,9 +211,9 @@ export function DynamicMenuNav({ barRef }: { barRef?: React.RefObject<HTMLElemen
       st.toggleMenu(m.name); // 已激活再点 → 收起导航行（不跳路由）
       return;
     }
-    const firstNav = m.navigation_bar_name[0] ?? "首页";
-    st.openToolCanvas(m.name, firstNav);
-    navigate(`/tools/${encodeURIComponent(m.name)}/${encodeURIComponent(firstNav)}`);
+    const nav = st.navForMenu(m.name);
+    st.openToolCanvas(m.name, nav);
+    navigate(`/tools/${encodeURIComponent(m.name)}/${encodeURIComponent(nav)}`);
   }
 
   /** 栏内拖放重排：moveFrom→moveTo（与导航栏 onDrop 同款插缝算法：
