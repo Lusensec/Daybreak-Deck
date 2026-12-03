@@ -278,13 +278,19 @@ def _cancelled(cancel_event, tab_id: str) -> bool:
     return False
 
 
-def navigate(tab_id: str, url: str, timeout: float = 30, cancel_event=None) -> dict:
-    """导航到 URL 并轮询等待 document.readyState == complete。"""
+def navigate(tab_id: str, url: str, timeout: float = 30, cancel_event=None,
+             preserve_visible: bool = False) -> dict:
+    """导航到 URL 并轮询等待 document.readyState == complete。
+
+    preserve_visible=True 且会话已存在时跳过 ensure_session，避免把用户正在
+    查看的可见标签重置为隐藏（MCP 默认操作当前可见浏览器）。
+    """
     _require_supported()
     if not url:
         raise BrowserAutomationError("BAD_URL", f"链接地址为空 (tab={tab_id})")
     _ms(timeout)
-    ensure_session(tab_id, url)
+    if not (preserve_visible and native_browser.has_session(tab_id)):
+        ensure_session(tab_id, url)
     form, core = _session(tab_id)
     try:
         native_browser._ui(form, lambda: core.Navigate(str(url)))

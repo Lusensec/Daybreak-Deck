@@ -7,21 +7,21 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ArrowLeft, ChevronDown, ChevronRight, GitBranch, Loader2, Monitor, Pencil, Play, Plus, Save, Square, Terminal, Trash2, Wrench, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, GitBranch, Loader2, Monitor, MousePointer2, Pencil, Play, Plus, Save, Search, Square, Terminal, Trash2, Wrench, X } from "lucide-react";
 import { sendCommand } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
 import { promptOpen } from "../components/PromptDialog";
+import { confirmOpen } from "../components/ConfirmDialog";
 import { CATEGORY_LABEL, NODE_META, NODE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
 import { bindWorkflowEvents, bindWorkflowRunEvents, RUN_STATUS_LABEL, useWorkflowStore } from "../features/workflow/store";
 import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowViewport } from "../features/workflow/store";
+import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
+import { useWorkflowTabs } from "../features/workflow/tabs";
 import "./WorkflowPage.css";
 
 type FlowEdge = Edge;
-
-const NODE_MIME = "application/x-daybreak-node";
-const TOOL_MIME = "application/x-daybreak-tool";
 
 function newId(): string {
   return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
@@ -105,7 +105,21 @@ export function WorkflowListPage() {
     return bindWorkflowEvents();
   }, [loadList]);
 
-  function openWorkflow(id: string) {
+  async function openWorkflow(id: string, name?: string) {
+    const state = useWorkflowStore.getState();
+    if (state.dirty && state.current && state.current.id !== id) {
+      const ok = await confirmOpen({
+        title: "放弃未保存的修改？",
+        message: "当前工作流有未保存的修改，打开其他工作流后这些修改会丢失。",
+        danger: true,
+        confirmText: "放弃修改",
+        cancelText: "继续编辑",
+      });
+      if (!ok) return;
+      useWorkflowStore.setState({ dirty: false });
+    }
+    const item = list.find((w) => w.id === id);
+    useWorkflowTabs.getState().ensure(id, name ?? item?.name ?? "未命名工作流");
     navigate(`/workflows/${encodeURIComponent(id)}`);
   }
 
@@ -120,20 +134,25 @@ export function WorkflowListPage() {
     }
     setCreating(false);
     toast.ok(`已创建工作流「${wf.name}」`);
-    openWorkflow(wf.id);
+    void openWorkflow(wf.id, wf.name);
   }
 
   async function handleRename(item: WorkflowSummary) {
     const nn = await promptOpen(`重命名工作流「${item.name || "未命名工作流"}」`, item.name);
     if (nn === null) return;
     const ok = await rename(item.id, nn);
-    if (ok) toast.ok(`已重命名为「${nn}」`);
-    else toast.err("重命名失败");
+    if (ok) {
+      useWorkflowTabs.getState().rename(item.id, nn);
+      toast.ok(`已重命名为「${nn}」`);
+    } else {
+      toast.err("重命名失败");
+    }
   }
 
   async function submitDelete() {
     if (!delTarget) return;
     const ok = await remove(delTarget.id);
+    if (ok) useWorkflowTabs.getState().close(delTarget.id);
     setDelTarget(null);
     if (ok) toast.ok(`已删除工作流「${delTarget.name || "未命名工作流"}」`);
     else toast.err("删除失败");
@@ -141,6 +160,7 @@ export function WorkflowListPage() {
 
   return (
     <div className="wf-page">
+      <WorkflowTabBar />
       <div className="wf-topbar">
         <span className="wf-topbar__title"><GitBranch size={15} /> 工作流</span>
         <div className="wf-topbar__spacer" />
@@ -166,14 +186,14 @@ export function WorkflowListPage() {
         ) : (
           list.map((item) => (
             <div className="wf-card" key={item.id}>
-              <button className="wf-card__main" onClick={() => openWorkflow(item.id)} title="打开画布">
+              <button className="wf-card__main" onClick={() => void openWorkflow(item.id, item.name)} title="打开画布">
                 <span className="wf-card__name">{item.name || "未命名工作流"}</span>
                 <span className="wf-card__meta">
                   {item.node_count} 个节点 · 更新于 {formatTime(item.updated_at)}
                 </span>
               </button>
               <div className="wf-card__actions">
-                <button className="wf-btn" onClick={() => openWorkflow(item.id)}>
+                <button className="wf-btn" onClick={() => void openWorkflow(item.id, item.name)}>
                   <GitBranch size={13} /> 打开
                 </button>
                 <button className="wf-btn" onClick={() => void handleRename(item)}>
@@ -256,6 +276,9 @@ export function WorkflowEditorPage() {
       if (!wf) {
         setMissing("工作流不存在或已被删除");
       } else {
+        // 顶部标签栏：确保当前工作流在标签列表中并激活
+        useWorkflowTabs.getState().ensure(wf.id, wf.name);
+        useWorkflowTabs.getState().setActive(wf.id);
         // 页面加载/切换工作流：恢复最近一次运行状态
         void loadLatestRun(id);
       }
@@ -267,16 +290,25 @@ export function WorkflowEditorPage() {
   }, [id, open, loadLatestRun]);
 
   if (loading) {
-    return <div className="wf-page"><div className="wf-empty"><Loader2 size={16} className="spin" /> 加载工作流中…</div></div>;
+    return (
+      <div className="wf-page">
+        <WorkflowTabBar />
+        <div className="wf-empty"><Loader2 size={16} className="spin" /> 加载工作流中…</div>
+      </div>
+    );
   }
   if (missing || !current || current.id !== id) {
-    return <div className="wf-page"><div className="wf-empty">{missing || "工作流不存在"}</div></div>;
+    return (
+      <div className="wf-page">
+        <WorkflowTabBar />
+        <div className="wf-empty">{missing || "工作流不存在"}</div>
+      </div>
+    );
   }
   return <WorkflowEditor key={current.id} workflow={current} />;
 }
 
 function WorkflowEditor({ workflow }: { workflow: Workflow }) {
-  const navigate = useNavigate();
   const toast = useToast();
   const [nodes, setNodes, onNodesChangeBase] = useNodesState<FlowNode>(toFlowNodes(workflow.nodes));
   const [edges, setEdges, onEdgesChangeBase] = useEdgesState<FlowEdge>(toFlowEdges(workflow.edges));
@@ -286,6 +318,8 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const [showPreview, setShowPreview] = useState(false);
   const [runOpen, setRunOpen] = useState(false);
   const [runBusy, setRunBusy] = useState(false);
+  const [picker, setPicker] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
+  const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
   const instRef = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
   const viewportRef = useRef<WorkflowViewport>(workflow.viewport);
 
@@ -364,42 +398,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     markDirty();
   }, [setNodes, markDirty]);
 
-  function onDrop(e: React.DragEvent) {
-    e.preventDefault();
-    const inst = instRef.current;
-    const position = inst
-      ? inst.screenToFlowPosition({ x: e.clientX, y: e.clientY })
-      : { x: 200, y: 200 };
-
-    const toolRaw = e.dataTransfer.getData(TOOL_MIME);
-    if (toolRaw) {
-      try {
-        const t = JSON.parse(toolRaw) as { menu?: string; name?: string; nav?: string };
-        if (t.menu && t.name) {
-          addNode("tool", position, { menu: t.menu, name: t.name, nav: t.nav ?? "" });
-          return;
-        }
-      } catch { /* 非法拖拽数据：忽略 */ }
-    }
-
-    const type = e.dataTransfer.getData(NODE_MIME) as WorkflowNodeType;
-    if (!type || !NODE_META[type]) return;
-    if (NODE_META[type].category === "browser" && nativeBrowser === false) {
-      toast.err("浏览器节点仅 Windows 可用");
-      return;
-    }
-    addNode(type, position);
-  }
-
-  function addAtCenter(type: WorkflowNodeType, data?: Record<string, unknown>) {
-    if (NODE_META[type].category === "browser" && nativeBrowser === false) {
-      toast.err("浏览器节点仅 Windows 可用");
-      return;
-    }
-    const offset = nodes.length * 24;
-    addNode(type, { x: 180 + offset, y: 140 + offset }, data);
-  }
-
   function buildWorkflow(base: Workflow): Workflow {
     return {
       ...base,
@@ -475,12 +473,17 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     ? selectedNodes[0]
     : (nodes.find((n) => n.id === selectedId) ?? null);
 
-  function deleteNode(nodeId: string) {
-    const ids = new Set([nodeId, ...selectedNodes.map((n) => n.id)]);
-    setNodes((ns) => ns.filter((n) => !ids.has(n.id)));
-    setEdges((es) => es.filter((e) => !ids.has(e.source) && !ids.has(e.target)));
+  function deleteNodes(ids: string[]) {
+    const target = new Set(ids);
+    if (target.size === 0) return;
+    setNodes((ns) => ns.filter((n) => !target.has(n.id)));
+    setEdges((es) => es.filter((e) => !target.has(e.source) && !target.has(e.target)));
     setSelectedId(null);
     markDirty();
+  }
+
+  function deleteNode(nodeId: string) {
+    deleteNodes([nodeId, ...selectedNodes.map((n) => n.id)]);
   }
 
   function deleteSelected() {
@@ -488,26 +491,75 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       deleteNode(activeNode.id);
       return;
     }
-    if (selectedNodes.length === 0) return;
-    const ids = new Set(selectedNodes.map((n) => n.id));
-    setNodes((ns) => ns.filter((n) => !ids.has(n.id)));
-    setEdges((es) => es.filter((e) => !ids.has(e.source) && !ids.has(e.target)));
-    setSelectedId(null);
+    deleteNodes(selectedNodes.map((n) => n.id));
+  }
+
+  function duplicateNode(nodeId: string) {
+    const src = nodes.find((n) => n.id === nodeId);
+    if (!src) return;
+    const node: FlowNode = {
+      id: newId(),
+      type: src.type,
+      position: { x: src.position.x + 40, y: src.position.y + 40 },
+      data: stripRuntimeData(src.data),
+    };
+    setNodes((ns) => [...ns, node]);
+    setSelectedId(node.id);
     markDirty();
   }
 
-  function backToList() {
-    if (dirty && !window.confirm("当前工作流有未保存的修改，确定返回列表？")) return;
-    navigate("/workflows");
+  function openPaneMenu(e: React.MouseEvent | MouseEvent) {
+    e.preventDefault();
+    setNodeMenu(null);
+    const inst = instRef.current;
+    const pos = inst
+      ? inst.screenToFlowPosition({ x: e.clientX, y: e.clientY })
+      : { x: 200, y: 200 };
+    setPicker({ x: e.clientX, y: e.clientY, flowX: pos.x, flowY: pos.y });
+  }
+
+  function openNodeMenu(e: React.MouseEvent, node: FlowNode) {
+    e.preventDefault();
+    setPicker(null);
+    let ids: string[];
+    if (node.selected) {
+      const selected = nodes.filter((n) => n.selected).map((n) => n.id);
+      ids = selected.length ? selected : [node.id];
+    } else {
+      setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === node.id })));
+      setSelectedId(node.id);
+      ids = [node.id];
+    }
+    setNodeMenu({ x: e.clientX, y: e.clientY, ids });
+  }
+
+  function addFromPicker(type: WorkflowNodeType, data?: Record<string, unknown>) {
+    if (!picker) return;
+    if (NODE_META[type].category === "browser" && nativeBrowser === false) {
+      toast.err("浏览器节点仅 Windows 可用");
+      return;
+    }
+    addNode(type, { x: picker.flowX, y: picker.flowY }, data);
+    setPicker(null);
+  }
+
+  function clearSelection() {
+    setNodes((ns) => ns.map((n) => (n.selected ? { ...n, selected: false } : n)));
+    setSelectedId(null);
+    setNodeMenu(null);
   }
 
   return (
     <div className="wf-page">
+      <WorkflowTabBar />
       <div className="wf-topbar">
-        <button className="wf-btn" onClick={backToList} title="返回工作流列表">
-          <ArrowLeft size={14} /> 返回列表
-        </button>
-        <span className="wf-topbar__name" title={workflow.name}>{workflow.name || "未命名工作流"}</span>
+        <div className="wf-topbar__brand">
+          <span className="wf-topbar__icon"><GitBranch size={16} /></span>
+          <span className="wf-topbar__titles">
+            <span className="wf-topbar__name" title={workflow.name}>{workflow.name || "未命名工作流"}</span>
+            <span className="wf-topbar__sub">{nodes.length} 个节点 · {edges.length} 条连线</span>
+          </span>
+        </div>
         {dirty ? <span className="wf-badge-dirty">未保存</span> : null}
         {runStatus ? (
           <span className={`wf-run-badge wf-run-badge--${runStatus}`}>
@@ -515,6 +567,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           </span>
         ) : null}
         <div className="wf-topbar__spacer" />
+        <div className="wf-actions">
         <button
           className="wf-btn primary"
           onClick={() => void handleRun()}
@@ -551,6 +604,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         <button className="wf-btn primary" onClick={() => void handleSave()} disabled={saving}>
           {saving ? <Loader2 size={14} className="spin" /> : <Save size={14} />} 保存
         </button>
+        </div>
       </div>
 
       {errors.length ? (
@@ -560,14 +614,9 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       ) : null}
 
       <div className="wf-editor">
-        <NodePalette nativeBrowser={nativeBrowser} onAdd={addAtCenter} />
-
         <div className="wf-workspace">
-          <div
-            className="wf-canvas"
-            onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}
-            onDrop={onDrop}
-          >
+          <div className="wf-canvas">
+            <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Ctrl + 单击多选</div>
             <ReactFlow
               nodes={nodes}
               edges={edges}
@@ -582,8 +631,19 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
                 setViewport(vp);
                 if (prev.x !== vp.x || prev.y !== vp.y || prev.zoom !== vp.zoom) markDirty();
               }}
-              onNodeClick={(_e, node) => setSelectedId(node.id)}
-              onPaneClick={() => setSelectedId(null)}
+              onNodeClick={(_e, node) => {
+                setSelectedId(node.id);
+                setPicker(null);
+                setNodeMenu(null);
+              }}
+              onPaneClick={() => {
+                setSelectedId(null);
+                setPicker(null);
+                setNodeMenu(null);
+              }}
+              onPaneContextMenu={openPaneMenu}
+              onNodeContextMenu={openNodeMenu}
+              multiSelectionKeyCode={["Control", "Meta"]}
               deleteKeyCode={["Delete", "Backspace"]}
               defaultViewport={workflow.viewport}
               minZoom={0.2}
@@ -614,6 +674,30 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         open={runOpen}
         onToggle={() => setRunOpen((v) => !v)}
       />
+
+      {picker ? (
+        <NodePickerMenu
+          x={picker.x}
+          y={picker.y}
+          nativeBrowser={nativeBrowser}
+          onPick={addFromPicker}
+          onClose={() => setPicker(null)}
+        />
+      ) : null}
+
+      {nodeMenu ? (
+        <NodeContextMenu
+          x={nodeMenu.x}
+          y={nodeMenu.y}
+          count={nodeMenu.ids.length}
+          onDuplicate={nodeMenu.ids.length === 1
+            ? () => { duplicateNode(nodeMenu.ids[0]); setNodeMenu(null); }
+            : null}
+          onDelete={() => { deleteNodes(nodeMenu.ids); setNodeMenu(null); }}
+          onClear={clearSelection}
+          onClose={() => setNodeMenu(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -817,106 +901,163 @@ function RunDrawer({ nodes, open, onToggle }: {
   );
 }
 
-/** ============ 左侧节点面板 ============ */
-function NodePalette({ nativeBrowser, onAdd }: {
+/** 浮层通用关闭：点击外部 / Esc */
+function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [ref, onClose]);
+}
+
+/** ============ 画布空白右键：添加节点 ============ */
+function NodePickerMenu({ x, y, nativeBrowser, onPick, onClose }: {
+  x: number;
+  y: number;
   nativeBrowser: boolean | null;
-  onAdd: (type: WorkflowNodeType, data?: Record<string, unknown>) => void;
+  onPick: (type: WorkflowNodeType, data?: Record<string, unknown>) => void;
+  onClose: () => void;
 }) {
+  const ref = useRef<HTMLDivElement | null>(null);
   const menus = useMenuStore((s) => s.menus);
   const tools = useMenuStore((s) => s.tools);
+  const [query, setQuery] = useState("");
+  const [pos, setPos] = useState({ left: x, top: y });
+  useDismiss(ref, onClose);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setPos({
+      left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)),
+      top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)),
+    });
+  }, [x, y]);
+
+  const q = query.trim().toLowerCase();
   const browserAvailable = nativeBrowser !== false;
+  const categories: NodeCategory[] = ["system", "tool", "browser"];
+  const matchNode = (t: WorkflowNodeType) => !q || NODE_META[t].label.toLowerCase().includes(q);
 
-  function dragStart(e: React.DragEvent, type: WorkflowNodeType) {
-    e.dataTransfer.setData(NODE_MIME, type);
-    e.dataTransfer.effectAllowed = "move";
-  }
+  const toolItems = menus.flatMap((m) =>
+    m.navigation_bar_name.flatMap((nav) =>
+      (tools[m.name] ?? [])
+        .filter((t) => t.nav === nav)
+        .filter((t) => !q
+          || t.name.toLowerCase().includes(q)
+          || m.name.toLowerCase().includes(q)
+          || nav.toLowerCase().includes(q))
+        .map((t) => ({ key: `${m.name}::${nav}::${t.name}`, menu: m.name, nav, name: t.name })),
+    ),
+  );
 
-  function PaletteItem({ type, disabled, tip }: { type: WorkflowNodeType; disabled?: boolean; tip?: string }) {
-    const meta = NODE_META[type];
-    const Icon = meta.icon;
-    return (
-      <button
-        className="wf-pal-item"
-        draggable={!disabled}
-        disabled={disabled}
-        title={tip ?? `${meta.label}（拖入画布或点击添加）`}
-        onDragStart={(e) => { if (!disabled) dragStart(e, type); }}
-        onClick={() => { if (!disabled) onAdd(type); }}
-      >
-        <Icon size={13} />
-        <span className="wf-pal-item__text">{meta.label}</span>
-      </button>
-    );
-  }
-
-  const categories: NodeCategory[] = ["system", "tool"];
+  const nothing = categories.every((cat) => !NODE_ORDER.some((t) => NODE_META[t].category === cat && matchNode(t)))
+    && toolItems.length === 0;
 
   return (
-    <aside className="wf-palette">
-      <div className="wf-palette__hint">拖拽节点到画布，或点击添加</div>
-
-      {categories.map((cat) => (
-        <section className="wf-pal-group" key={cat}>
-          <div className="wf-pal-group__title">{CATEGORY_LABEL[cat]}</div>
-          {NODE_ORDER.filter((t) => NODE_META[t].category === cat).map((t) => (
-            <PaletteItem key={t} type={t} />
-          ))}
-        </section>
-      ))}
-
-      <section className="wf-pal-group">
-        <div className="wf-pal-group__title">
-          浏览器节点
-          {browserAvailable ? null : <span className="wf-pal-group__note">仅 Windows</span>}
-        </div>
-        {NODE_ORDER.filter((t) => NODE_META[t].category === "browser").map((t) => (
-          <PaletteItem
-            key={t}
-            type={t}
-            disabled={!browserAvailable}
-            tip={browserAvailable ? undefined : "浏览器节点仅 Windows 可用"}
-          />
-        ))}
-      </section>
-
-      <section className="wf-pal-group">
-        <div className="wf-pal-group__title">现有工具</div>
-        {menus.length === 0 ? (
-          <div className="wf-pal-empty">暂无工具菜单</div>
-        ) : (
-          menus.map((m) => (
-            <details className="wf-pal-menu" key={m.name}>
-              <summary>{m.name}</summary>
-              {m.navigation_bar_name.map((nav) => {
-                const items = (tools[m.name] ?? []).filter((t) => t.nav === nav);
-                if (items.length === 0) return null;
+    <div className="wf-addmenu" ref={ref} style={{ left: pos.left, top: pos.top }} role="menu">
+      <div className="wf-addmenu__head">
+        <Search size={13} />
+        <input
+          autoFocus
+          value={query}
+          placeholder="搜索节点或工具…"
+          spellCheck={false}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <button className="wf-addmenu__close" title="关闭" onClick={onClose}><X size={13} /></button>
+      </div>
+      <div className="wf-addmenu__body">
+        {nothing ? <div className="wf-addmenu__empty">没有匹配的节点或工具</div> : null}
+        {categories.map((cat) => {
+          const list = NODE_ORDER.filter((t) => NODE_META[t].category === cat && matchNode(t));
+          if (list.length === 0) return null;
+          return (
+            <section className="wf-addmenu__group" key={cat}>
+              <div className="wf-addmenu__title">{CATEGORY_LABEL[cat]}</div>
+              {list.map((t) => {
+                const meta = NODE_META[t];
+                const Icon = meta.icon;
+                const disabled = cat === "browser" && !browserAvailable;
                 return (
-                  <div className="wf-pal-nav" key={nav}>
-                    <div className="wf-pal-nav__title">{nav}</div>
-                    {items.map((t) => (
-                      <button
-                        key={t.name}
-                        className="wf-pal-item wf-pal-item--tool"
-                        draggable
-                        title={`${m.name} / ${nav} / ${t.name}（${t.runType || "未设置启动方式"}）`}
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData(TOOL_MIME, JSON.stringify({ menu: m.name, name: t.name, nav }));
-                          e.dataTransfer.effectAllowed = "copy";
-                        }}
-                        onClick={() => onAdd("tool", { menu: m.name, name: t.name, nav })}
-                      >
-                        <Wrench size={12} />
-                        <span className="wf-pal-item__text">{t.name}</span>
-                      </button>
-                    ))}
-                  </div>
+                  <button
+                    key={t}
+                    className="wf-addmenu__item"
+                    disabled={disabled}
+                    title={disabled ? "浏览器节点仅 Windows 可用" : `添加「${meta.label}」`}
+                    onClick={() => { if (!disabled) onPick(t); }}
+                  >
+                    <Icon size={13} />
+                    <span>{meta.label}</span>
+                    {disabled ? <span className="wf-addmenu__note">仅 Windows</span> : null}
+                  </button>
                 );
               })}
-            </details>
-          ))
-        )}
-      </section>
-    </aside>
+            </section>
+          );
+        })}
+        {toolItems.length > 0 ? (
+          <section className="wf-addmenu__group">
+            <div className="wf-addmenu__title">现有工具</div>
+            {toolItems.map((t) => (
+              <button
+                key={t.key}
+                className="wf-addmenu__item wf-addmenu__item--tool"
+                title={`${t.menu} / ${t.nav} / ${t.name}`}
+                onClick={() => onPick("tool", { menu: t.menu, name: t.name, nav: t.nav })}
+              >
+                <Wrench size={12} />
+                <span className="wf-addmenu__text">{t.name}</span>
+                <span className="wf-addmenu__path">{t.menu} / {t.nav}</span>
+              </button>
+            ))}
+          </section>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** ============ 节点右键菜单 ============ */
+function NodeContextMenu({ x, y, count, onDuplicate, onDelete, onClear, onClose }: {
+  x: number;
+  y: number;
+  count: number;
+  onDuplicate: (() => void) | null;
+  onDelete: () => void;
+  onClear: () => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useDismiss(ref, onClose);
+  const left = Math.max(8, Math.min(x, window.innerWidth - 236));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 220));
+  return (
+    <div className="wf-ctxmenu" ref={ref} style={{ left, top }} role="menu">
+      <div className="wf-ctxmenu__title">
+        {count > 1 ? `已选中 ${count} 个节点` : "节点操作"}
+      </div>
+      {onDuplicate ? (
+        <button className="wf-ctxmenu__item" onClick={onDuplicate}>
+          <Copy size={13} /> 复制节点
+        </button>
+      ) : null}
+      <button className="wf-ctxmenu__item danger" onClick={onDelete}>
+        <Trash2 size={13} /> 删除{count > 1 ? ` ${count} 个节点` : "节点"}
+      </button>
+      <div className="wf-ctxmenu__sep" />
+      <button className="wf-ctxmenu__item" onClick={onClear}>
+        <MousePointer2 size={13} /> 取消选择
+      </button>
+    </div>
   );
 }
 

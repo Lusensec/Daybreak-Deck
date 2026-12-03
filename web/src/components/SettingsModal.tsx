@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { AboutDialog } from "./AboutDialog";
 import { ToolIcon } from "./ToolIcon";
@@ -10,11 +10,36 @@ import { useMenuStore } from "../features/menu/store";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeChoice } from "../theme/ThemeProvider";
 import { promptOpen, usePromptStore } from "./PromptDialog";
+import { confirmOpen } from "./ConfirmDialog";
 import { useDraggable } from "../hooks/useDraggable";
 import { useResize } from "../hooks/useResize";
 import "./SettingsModal.css";
 
-export type TabKey = "general" | "menus" | "navs" | "tools" | "update";
+export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "update";
+
+type LlmConfig = {
+  provider: string;
+  base_url: string;
+  api_key: string;
+  model: string;
+  temperature: number;
+  max_tokens: number;
+  system_prompt: string;
+  enabled: boolean;
+};
+
+const LLM_DEFAULTS: LlmConfig = {
+  provider: "deepseek",
+  base_url: "https://api.deepseek.com/v1",
+  api_key: "",
+  model: "deepseek-chat",
+  temperature: 0.7,
+  max_tokens: 4096,
+  system_prompt: "",
+  enabled: false,
+};
+
+type McpInfo = { endpoint?: string; token?: string; tools?: string[]; tool_count?: number };
 
 /** 更新检查的固定 GitHub 仓库（「更新设置」已无仓库配置 UI；
  *  必须与 bridge/update_service.DEFAULT_REPO 保持一致 —— 后端回退链的最终兜底）。 */
@@ -76,6 +101,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [browserDevtools, setBrowserDevtools] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
+
+  // ---- AI 模型配置（config/llm.json）与浏览器 MCP 连接信息 ----
+  const [llm, setLlm] = useState<LlmConfig>(LLM_DEFAULTS);
+  const [llmBusy, setLlmBusy] = useState(false);
+  const [llmShowKey, setLlmShowKey] = useState(false);
+  const [llmResult, setLlmResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [mcp, setMcp] = useState<McpInfo | null>(null);
+  const [mcpCopied, setMcpCopied] = useState(false);
   // 打开定位参数（store 提供，打开后消费一次）：指定标签页 + 工具管理内预选 菜单栏/导航栏
   const openTab = useSettingsModal((s) => s.openTab);
   const focusMenu = useSettingsModal((s) => s.focusMenu);
@@ -216,7 +249,13 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   /** 菜单栏行删除：二次确认（含级联工具数）→ menu.remove（连同全部工具） */
   async function deleteMenuRow(name: string) {
     const cnt = menus.find((m) => m.name === name)?.tool_count ?? 0;
-    if (!window.confirm(`删除菜单栏「${name}」${cnt ? `及其 ${cnt} 个工具` : ""}？`)) return;
+    const ok = await confirmOpen({
+      title: `删除菜单栏「${name}」？`,
+      message: `${cnt ? `其下 ${cnt} 个工具将同时移除。` : ""}此操作不可恢复。`,
+      danger: true,
+      confirmText: "确认删除",
+    });
+    if (!ok) return;
     if (activeMenu === name) activeMenuRef.current = "";
     try {
       await sendCommand("menu.remove", { name });
@@ -244,7 +283,13 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   async function deleteNavRow(nav: string) {
     if (!activeMenu) return;
     const cnt = tools.filter((t) => (t.nav ?? "首页") === nav).length;
-    if (!window.confirm(`删除导航栏「${nav}」${cnt ? `及其 ${cnt} 个工具` : ""}？`)) return;
+    const ok = await confirmOpen({
+      title: `删除导航栏「${nav}」？`,
+      message: `${cnt ? `其下 ${cnt} 个工具将同时移除。` : ""}此操作不可恢复。`,
+      danger: true,
+      confirmText: "确认删除",
+    });
+    if (!ok) return;
     try {
       await sendCommand("menu.remove_nav", { menu: activeMenu, nav });
       if (activeNav === nav) setActiveNav("");
@@ -451,6 +496,25 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       });
   }, [open]);
 
+  // 打开「AI 模型」页时加载配置与 MCP 连接信息（hook 必须在早退之前）
+  useEffect(() => {
+    if (!open || tab !== "llm") return;
+    let alive = true;
+    void sendCommand("llm.get", {})
+      .then((r) => {
+        if (!alive) return;
+        const cfg = (r.config && typeof r.config === "object" ? r.config : {}) as Partial<LlmConfig>;
+        setLlm({ ...LLM_DEFAULTS, ...cfg });
+      })
+      .catch((e) => {
+        if (alive) toast.err(`读取 AI 配置失败：${e instanceof Error ? e.message : String(e)}`);
+      });
+    void sendCommand("mcp.info", {})
+      .then((r) => { if (alive) setMcp(r as McpInfo); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [open, tab, toast]);
+
   if (!open) return null;
 
   async function run(fn: () => Promise<unknown>, okMsg: string): Promise<boolean> {
@@ -490,11 +554,74 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       : "已关闭内置浏览器调试");
   }
 
+  function patchLlm(patch: Partial<LlmConfig>) {
+    setLlm((prev) => ({ ...prev, ...patch }));
+    setLlmResult(null);
+  }
+
+  async function saveLlm() {
+    if (llmBusy) return;
+    setLlmBusy(true);
+    try {
+      const r = await sendCommand("llm.save", { config: llm });
+      if (r.config && typeof r.config === "object") {
+        setLlm({ ...LLM_DEFAULTS, ...(r.config as Partial<LlmConfig>) });
+      }
+      toast.ok("AI 模型配置已保存");
+    } catch (e) {
+      toast.err(`保存失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLlmBusy(false);
+    }
+  }
+
+  async function testLlm() {
+    if (llmBusy) return;
+    setLlmBusy(true);
+    setLlmResult(null);
+    try {
+      const r = await sendCommand("llm.test", { config: llm }, 30000);
+      const latency = Number(r.latency_ms ?? 0);
+      const model = String(r.model ?? llm.model);
+      const reply = String(r.reply ?? "").trim();
+      setLlmResult({
+        ok: true,
+        text: `连接成功 · ${latency}ms · ${model}${reply ? ` · ${reply}` : ""}`,
+      });
+    } catch (e) {
+      setLlmResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setLlmBusy(false);
+    }
+  }
+
+  async function copyMcpConfig() {
+    const endpoint = mcp?.endpoint || "http://127.0.0.1:8765/api/mcp";
+    const token = mcp?.token || "";
+    const text = JSON.stringify({
+      mcpServers: {
+        "daybreak-browser": {
+          url: endpoint,
+          headers: { "X-Bridge-Token": token },
+        },
+      },
+    }, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      setMcpCopied(true);
+      window.setTimeout(() => setMcpCopied(false), 1800);
+      toast.ok("MCP 配置已复制到剪贴板");
+    } catch {
+      toast.err("复制失败，请手动复制下方配置");
+    }
+  }
+
   const TABS: { key: TabKey; label: string; icon: React.ComponentType<{ size?: number | string }> }[] = [
     { key: "general", label: "通用设置", icon: Settings },
     { key: "menus", label: "菜单栏管理", icon: Menu },
     { key: "navs", label: "导航栏管理", icon: List },
     { key: "tools", label: "工具管理", icon: Wrench },
+    { key: "llm", label: "AI 模型", icon: Bot },
     { key: "update", label: "更新检查", icon: Download },
   ];
 
@@ -939,8 +1066,19 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                               title="删除该工具"
                               disabled={busy}
                               onClick={() => {
-                                if (!window.confirm(`删除工具「${t.工具名称}」？`)) return;
-                                void run(() => sendCommand("menu.remove_tool", { menu: activeMenu, name: t.工具名称 }), `工具「${t.工具名称}」已删除`);
+                                void (async () => {
+                                  const ok = await confirmOpen({
+                                    title: `删除工具「${t.工具名称}」？`,
+                                    message: "仅从菜单配置中移除，磁盘文件不会删除。",
+                                    danger: true,
+                                    confirmText: "确认删除",
+                                  });
+                                  if (!ok) return;
+                                  await run(
+                                    () => sendCommand("menu.remove_tool", { menu: activeMenu, name: t.工具名称 }),
+                                    `工具「${t.工具名称}」已删除`,
+                                  );
+                                })();
                               }}
                             >
                               <Trash2 size={13} />
@@ -955,6 +1093,138 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             </div>
           ) : null}
 
+
+          {/* ================= AI 模型（OpenAI 兼容接口配置 + 浏览器控制 MCP） ================= */}
+          {tab === "llm" ? (
+            <div className="settings-display settings-general">
+              <h3 className="settings-sub__title">
+                AI 模型 <span className="settings-sub__hint">（OpenAI 兼容接口；配置保存在 config/llm.json）</span>
+              </h3>
+
+              <section className="settings-card">
+                <div className="settings-card__title">模型配置</div>
+                <div className="llm-grid">
+                  <label className="llm-field">
+                    <span>服务商</span>
+                    <select value={llm.provider} onChange={(e) => patchLlm({ provider: e.target.value })}>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="custom">自定义</option>
+                    </select>
+                  </label>
+                  <label className="llm-field">
+                    <span>模型</span>
+                    <input
+                      value={llm.model}
+                      spellCheck={false}
+                      placeholder="deepseek-chat"
+                      onChange={(e) => patchLlm({ model: e.target.value })}
+                    />
+                  </label>
+                  <label className="llm-field llm-field--wide">
+                    <span>Base URL</span>
+                    <input
+                      value={llm.base_url}
+                      spellCheck={false}
+                      placeholder="https://api.deepseek.com/v1"
+                      onChange={(e) => patchLlm({ base_url: e.target.value })}
+                    />
+                  </label>
+                  <label className="llm-field llm-field--wide">
+                    <span>API Key</span>
+                    <div className="llm-key">
+                      <input
+                        type={llmShowKey ? "text" : "password"}
+                        value={llm.api_key}
+                        spellCheck={false}
+                        autoComplete="off"
+                        placeholder="sk-..."
+                        onChange={(e) => patchLlm({ api_key: e.target.value })}
+                      />
+                      <button
+                        type="button"
+                        className="llm-key__eye"
+                        title={llmShowKey ? "隐藏 API Key" : "显示 API Key"}
+                        onClick={() => setLlmShowKey((v) => !v)}
+                      >
+                        {llmShowKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                      </button>
+                    </div>
+                  </label>
+                  <label className="llm-field">
+                    <span>温度 {Number(llm.temperature).toFixed(2)}</span>
+                    <input
+                      className="llm-range"
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.05}
+                      value={llm.temperature}
+                      onChange={(e) => patchLlm({ temperature: Number(e.target.value) })}
+                    />
+                  </label>
+                  <label className="llm-field">
+                    <span>最大 tokens</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={131072}
+                      value={llm.max_tokens}
+                      onChange={(e) => patchLlm({ max_tokens: Number(e.target.value) })}
+                    />
+                  </label>
+                  <label className="llm-field llm-field--wide">
+                    <span>系统提示词（可选）</span>
+                    <textarea
+                      rows={3}
+                      value={llm.system_prompt}
+                      placeholder="例如：你是破晓工具箱的操作助手…"
+                      onChange={(e) => patchLlm({ system_prompt: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <div className="llm-actions">
+                  <label className="llm-enable">
+                    <input
+                      type="checkbox"
+                      checked={llm.enabled}
+                      onChange={(e) => patchLlm({ enabled: e.target.checked })}
+                    />
+                    <span>启用 AI 能力</span>
+                  </label>
+                  <span className="llm-actions__spacer" />
+                  <button className="form-btn" disabled={llmBusy} onClick={() => void testLlm()}>
+                    <Activity size={14} /> 测试连接
+                  </button>
+                  <button className="form-btn primary" disabled={llmBusy} onClick={() => void saveLlm()}>
+                    <Save size={14} /> 保存配置
+                  </button>
+                </div>
+                {llmResult ? (
+                  <div className={"llm-result" + (llmResult.ok ? " is-ok" : " is-err")}>{llmResult.text}</div>
+                ) : null}
+              </section>
+
+              <section className="settings-card">
+                <div className="settings-card__title"><PlugZap size={14} /> 浏览器控制 MCP</div>
+                <p className="settings-card__note">
+                  把工具箱内置浏览器暴露给支持 HTTP MCP 的 AI 客户端。服务仅监听 127.0.0.1，请求需携带下方 token。
+                </p>
+                <div className="mcp-box">
+                  <div><span>端点</span><code>{mcp?.endpoint || "http://127.0.0.1:8765/api/mcp"}</code></div>
+                  <div><span>Token</span><code>{mcp?.token || "（连接桥接后显示）"}</code></div>
+                  <div><span>工具</span><span>{mcp?.tool_count ?? mcp?.tools?.length ?? 0} 个浏览器工具</span></div>
+                </div>
+                <div className="llm-actions">
+                  <span className="settings-card__note">mcpServers → daybreak-browser → url + X-Bridge-Token</span>
+                  <span className="llm-actions__spacer" />
+                  <button className="form-btn primary" onClick={() => void copyMcpConfig()}>
+                    <Copy size={14} /> {mcpCopied ? "已复制" : "复制 MCP 配置"}
+                  </button>
+                </div>
+              </section>
+            </div>
+          ) : null}
 
           {/* ================= 更新设置（GitHub 检查更新 + 工具箱介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}

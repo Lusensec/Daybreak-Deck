@@ -354,6 +354,47 @@ def _get_host(tab_id: str) -> "_Host":
     return host
 
 
+def has_session(tab_id: str) -> bool:
+    """标签会话是否已创建（不触发 UI 线程调用，可在任意线程安全使用）。"""
+    if not available():
+        return False
+    with _LOCK:
+        return bool(tab_id) and str(tab_id) in _HOSTS
+
+
+def active_tab_id() -> str:
+    """当前可见的内置浏览器标签；没有可见标签时返回空串（调用方退回隐藏会话）。"""
+    if not available():
+        return ""
+    with _LOCK:
+        hosts = list(_HOSTS.values())
+    for host in hosts:
+        if getattr(host, "visible", False):
+            return host.tab_id
+    return ""
+
+
+def list_sessions() -> "list[dict]":
+    """列出全部内置浏览器会话（tab_id / url / visible / ready）。"""
+    if not available():
+        return []
+    with _LOCK:
+        hosts = list(_HOSTS.values())
+    out = []
+    for host in hosts:
+        try:
+            url = host.url or ""
+        except Exception:  # noqa: BLE001
+            url = ""
+        out.append({
+            "tab_id": host.tab_id,
+            "url": url,
+            "visible": bool(getattr(host, "visible", False)),
+            "ready": bool(getattr(host, "ready", False)),
+        })
+    return out
+
+
 def core_for(tab_id: str):
     """取标签对应的 CoreWebView2（在宿主自己的 UI 线程上读取）；未就绪按 NO_TAB 处理。"""
     host = _get_host(tab_id)

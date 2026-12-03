@@ -209,6 +209,9 @@ class _Handler(BaseHTTPRequestHandler):
     # ---- RPC ----
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+        if path == "/api/mcp":
+            self._serve_mcp()
+            return
         if path != "/api/rpc":
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return
@@ -242,6 +245,62 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001 —— 任何 handler 异常都回结构化错误
             self._send_json({"v": 1, "id": req_id, "type": "err",
                              "payload": {"code": E_INTERNAL, "message": str(e)}})
+
+    # ---- MCP（浏览器控制，JSON-RPC 2.0 over HTTP）----
+    def _send_empty(self, status: int) -> None:
+        self.send_response(status)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _serve_mcp(self) -> None:
+        """POST /api/mcp：MCP 客户端请求入口（支持单条与批量 JSON-RPC）。"""
+        if not self._authed():
+            self._send_json(
+                {"jsonrpc": "2.0", "id": None,
+                 "error": {"code": -32001, "message": E_TOKEN_INVALID}},
+                status=401)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY_BYTES:
+            self._send_json(
+                {"jsonrpc": "2.0", "id": None,
+                 "error": {"code": -32600, "message": "empty or oversized body"}},
+                status=413)
+            return
+        raw = self.rfile.read(length)
+        try:
+            msg = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send_json(
+                {"jsonrpc": "2.0", "id": None,
+                 "error": {"code": -32700, "message": "parse error"}},
+                status=400)
+            return
+        from . import mcp_service
+
+        try:
+            if isinstance(msg, list):
+                results = [mcp_service.handle_message(item) for item in msg]
+                results = [r for r in results if r is not None]
+                if not results:
+                    self._send_empty(202)
+                    return
+                self._send_json(results)
+                return
+            result = mcp_service.handle_message(msg)
+            if result is None:
+                self._send_empty(202)
+                return
+            self._send_json(result)
+        except Exception as e:  # noqa: BLE001 —— MCP 内部异常同样返回 JSON-RPC error
+            msg_id = msg.get("id") if isinstance(msg, dict) else None
+            self._send_json(
+                {"jsonrpc": "2.0", "id": msg_id,
+                 "error": {"code": -32603, "message": str(e)}})
 
     # ---- 事件流（SSE）----
     def _serve_events(self) -> None:
@@ -280,6 +339,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/ping":
             self._send_json({"ok": True})
+            return
+        if path == "/api/mcp":
+            from . import mcp_service
+
+            self._send_json({"ok": True, **mcp_service.server_info()})
             return
         if path == "/api/token":
             self._send_json({"token": self.token_getter()})

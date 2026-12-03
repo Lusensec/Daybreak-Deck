@@ -6,6 +6,7 @@ import { sendCommand } from "../services/ws";
 import { useToastStore } from "./toast";
 import { useSettingsModal } from "../store/settingsModal";
 import { promptOpen } from "./PromptDialog";
+import { confirmOpen } from "./ConfirmDialog";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
 import { detachToFloat, closeFloat } from "../features/floating/floatClient";
@@ -123,7 +124,13 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
       {
         label: "删除菜单栏", icon: "trash", danger: true,
         run: async () => {
-          if (!window.confirm(`删除菜单栏「${m}」？其下全部工具将从配置中移除（磁盘文件不删）`)) return;
+          const ok = await confirmOpen({
+            title: `删除菜单栏「${m}」？`,
+            message: "其下全部工具将从配置中移除（磁盘文件不删）。此操作不可恢复。",
+            danger: true,
+            confirmText: "确认删除",
+          });
+          if (!ok) return;
           try {
             await sendCommand("menu.remove", { name: m });
             toast.ok(`菜单栏「${m}」已删除`);
@@ -169,7 +176,13 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
     {
       label: "删除导航栏", icon: "trash", danger: true,
       run: async () => {
-        if (!window.confirm(`删除导航栏「${n}」？该导航栏下的工具将一并删除，不可恢复`)) return;
+        const ok = await confirmOpen({
+          title: `删除导航栏「${n}」？`,
+          message: "该导航栏下的工具将一并删除，此操作不可恢复。",
+          danger: true,
+          confirmText: "确认删除",
+        });
+        if (!ok) return;
         try {
           const r = await sendCommand("menu.remove_nav", { menu: menuName, nav: n });
           const removed = Number((r as { removed_tools?: number }).removed_tools ?? 0);

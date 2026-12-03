@@ -9,6 +9,7 @@ import { SideNav } from "./SideNav";
 import { WindowResizer } from "./WindowResizer";
 import { ToastHost, useToast } from "./toast";
 import { PromptDialogHost } from "./PromptDialog";
+import { ConfirmDialogHost } from "./ConfirmDialog";
 import { useSettingsModal } from "../store/settingsModal";
 import { bindMenuEvents, useMenuStore, isFixedVisible } from "../features/menu/store";
 import { FIXED_MENUS } from "../features/menu/fixedMenus";
@@ -572,9 +573,9 @@ export default function AppShell() {
               onClick={async () => {
                 try {
                   const r = await sendCommand("echo", { msg: "ping" });
-                  alert(`echo 回传: ${JSON.stringify(r)}`);
+                  toast.info(`echo 回传: ${JSON.stringify(r)}`);
                 } catch (e) {
-                  alert(`echo 失败: ${e}`);
+                  toast.err(`echo 失败: ${e}`);
                 }
               }}
               disabled={!online}
@@ -608,6 +609,9 @@ export default function AppShell() {
 
       {/* 全局重命名对话框（替代 window.prompt；顶栏右键 / 设置页 / 子窗口 共用） */}
       <PromptDialogHost />
+
+      {/* 全局确认/提示框（替代 window.confirm / alert） */}
+      <ConfirmDialogHost />
 
       {/* v2.2.1：窗口边缘缩放手柄（左右下三条边 + 四角），复刻 Windows 原生体验。
           无边框窗口没有系统缩放边框，这里自绘透明手柄 → window.set_rect 流 → 后端 SetWindowPos。 */}

@@ -50,6 +50,8 @@ from .update_service import (
     save_source,
 )
 from .shortcut_service import get_shortcuts, set_shortcuts, ShortcutError
+from . import llm_service as _llm_service
+from . import mcp_service as _mcp_service
 from .workflow_service import (list_workflows, get_workflow, create_workflow,
                                save_workflow, rename_workflow, delete_workflow,
                                validate_workflow, run_workflow, cancel_run,
@@ -59,6 +61,7 @@ from .tray import start_tray
 # ---- 端口探测（8765..8770）----
 _BASE_PORT = 8765
 _MAX_RETRY = 5
+_ACTIVE_PORT = _BASE_PORT  # 实际监听端口（start_bridge 写入；mcp.info 拼接端点）
 
 # ---- v2.0.14 启动计时：各阶段耗时（ms）打 [perf] 行进 daybreak.log（启动优化的数据基线）----
 _PERF_T0 = time.perf_counter()
@@ -339,6 +342,38 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.run", _workflow_run)
     _bus.register("workflow.cancel", _workflow_cancel)
     _bus.register("workflow.status", _workflow_status)
+
+    # ---- AI 模型配置（config/llm.json，独立于 config.json / settings.json）----
+    async def _llm_get(_p, _ws):
+        return {"config": await asyncio.to_thread(_llm_service.get_config)}
+
+    async def _llm_save(p, _ws):
+        try:
+            cfg = await asyncio.to_thread(_llm_service.save_config, p.get("config"))
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+        return {"ok": True, "config": cfg}
+
+    async def _llm_test(p, _ws):
+        try:
+            return await asyncio.to_thread(_llm_service.test_connection, p.get("config"))
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    _bus.register("llm.get", _llm_get)
+    _bus.register("llm.save", _llm_save)
+    _bus.register("llm.test", _llm_test)
+
+    # ---- 浏览器控制 MCP 连接信息（/api/mcp 由 server.py 提供）----
+    async def _mcp_info(_p, _ws):
+        info = _mcp_service.server_info()
+        return {
+            **info,
+            "endpoint": f"http://127.0.0.1:{_ACTIVE_PORT}/api/mcp",
+            "token": _token_mod.get_token(),
+        }
+
+    _bus.register("mcp.info", _mcp_info)
 
     # ---- 原生文件/文件夹选择对话框（Web 端「浏览路径」按钮）----
     # 模态对话框阻塞线程 → to_thread 跑，不卡事件循环；取消返回 {"path": ""}
@@ -788,6 +823,8 @@ def start_bridge(port: int):
 
     v2.1.4：取代旧的 build_app() + uvicorn.Config/Server —— 服务端零第三方框架依赖。
     """
+    global _ACTIVE_PORT
+    _ACTIVE_PORT = port
     _register_builtin_commands()
     _bus.start_loop()          # 常驻 asyncio loop（handler 全是 async）
     _token_mod.get_token()     # 确保 token 已生成（同源 /api/token 供前端读取）

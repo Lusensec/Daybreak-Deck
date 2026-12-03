@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.0.1"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.0.1":
+"""
+工作流体验升级与 AI 接入：
+1、画布视觉全面美化：新增浏览器式工作流标签栏，可随时切换/关闭已打开工作流，未保存状态有圆点提示
+2、移除左侧节点列表，改为画布空白处右键搜索添加节点或现有工具；节点右键支持复制、删除，Ctrl+左键多选
+3、新增「设置 → AI 模型」：配置 DeepSeek / OpenAI / 自定义接口的 Base URL、API Key、模型、温度与系统提示词，支持连接测试
+4、新增浏览器控制 MCP：把内置浏览器以 browser_open / click / input / extract / js / screenshot 等 9 个工具暴露给支持 HTTP MCP 的 AI 客户端，设置页可一键复制配置
+5、所有确认/提示弹框改为项目自绘样式，移除 WebView 默认 alert / confirm
+""",
     "v3.0.0":
 """
 工作流画布（全新）：
