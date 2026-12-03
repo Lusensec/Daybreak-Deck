@@ -465,17 +465,18 @@ function NavButton({ menu, nav, active, barRef, onGo, onReorder, onCtx }: {
   onCtx: (x: number, y: number) => void;
 }) {
   const key = `${menu}::${nav}`;
-  const label = `${menu} · ${nav}`;
+  // 浮窗标题保留「菜单 · 导航」以区分归属；拖拽 ghost 只显示导航名（v2.3.30，避免跟手块被拉长）
+  const floatLabel = `${menu} · ${nav}`;
   const detached = useDetachStore((s) => key in s.detached);
   const { startDrag, suppressClick, ghost, hoverMe } = useDetachDrag({
     name: nav,
     key,
-    label,
+    label: nav,
     barRef,
     reorderable: true,
     onInBarDrop: onReorder,
     detach: (x, y) => {
-      void detachToFloat({ key, label, kind: "nav", menu, nav, x, y });
+      void detachToFloat({ key, label: floatLabel, kind: "nav", menu, nav, x, y });
     },
   });
 
@@ -503,7 +504,7 @@ function NavButton({ menu, nav, active, barRef, onGo, onReorder, onCtx }: {
         }}
         title={
           detached
-            ? `「${label}」已脱离为子窗口，点击收回导航栏`
+            ? `「${floatLabel}」已脱离为子窗口，点击收回导航栏`
             : "点选打开；拖动排序；拖出导航栏脱离为子窗口；右键 重命名/删除"
         }
       >

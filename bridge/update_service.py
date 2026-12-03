@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.29"
+APP_VERSION = "2.3.30"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.30":
+"""
+导航栏拖拽：
+1、拖动导航栏排序时，跟手提示只显示导航栏名称，不再拼接「菜单栏 · 导航栏」导致变长
+2、拖出为子窗口时，子窗口标题仍保留「菜单栏 · 导航栏」以区分归属
+""",
     "v2.3.29":
 """
 首页星标：
