@@ -1,12 +1,13 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { Package, Plus, Loader2 } from "lucide-react";
+import { Plus, Loader2 } from "lucide-react";
 import { sendCommand } from "../../services/ws";
 import { useMenuStore } from "../menu/store";
 import { useSettingsModal } from "../../store/settingsModal";
 import { FIXED_MENUS } from "../menu/fixedMenus";
 import { useWheelScrollHorizontal } from "../../hooks/useWheelScroll";
 import { CtxMenu, ctxItemsFor, type CtxState } from "../../components/DynamicMenuNav";
+import { ToolIcon } from "../../components/ToolIcon";
 import { HomePage } from "../../pages/HomePage";
 import "../../pages/ToolCanvas.css";
 
@@ -50,6 +51,8 @@ interface ToolItem {
   启动方式: string;
   工具命令: string;
   备注?: string;
+  /** 工具级图标文件名（空 = 默认箱子图标） */
+  图标?: string;
   active: boolean;
 }
 
@@ -211,7 +214,7 @@ export function FloatingMenuCanvas({ menu, initialNav, showNav = true }: {
               onClick={() => void runTool(t.工具名称)}
             >
               <span className="tool-btn__top">
-                {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <Package size={14} />}
+                {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <ToolIcon name={t.图标} />}
                 <span className="tool-btn__run">{t.启动方式}</span>
               </span>
               <span className="tool-btn__name">{t.工具名称}</span>

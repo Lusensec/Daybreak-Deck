@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { AboutDialog } from "./AboutDialog";
+import { ToolIcon } from "./ToolIcon";
 import { useToast } from "./toast";
 import { useSettingsModal } from "../store/settingsModal";
 import { useMenuStore } from "../features/menu/store";
@@ -38,6 +39,8 @@ interface ToolInfo {
   工具路径: string;
   启动方式: string;
   工具命令: string;
+  /** 工具级图标文件名（空/缺失 = 默认箱子图标） */
+  图标?: string;
   /** 所属导航栏名（新模型：结构即数据，list_tools 展平回带） */
   nav?: string;
 }
@@ -130,6 +133,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [tRun, setTRun] = useState(RUN_TYPES[0]);
   const [tCmd, setTCmd] = useState("");
   const [tRemark, setTRemark] = useState("");
+  // 新增工具的可选图标：暂存用户选中的本地图片路径，点「添加工具」时随 add_tool 一起提交
+  const [tIcon, setTIcon] = useState("");
+  // 已选图标的文件名（展示在工具名称行下方提示）
+  const tIconName = tIcon ? (tIcon.split(/[\\/]/).pop() ?? "") : "";
   const isLink = tRun === "链接打开" || tRun === "下载链接"; // 链接类：路径为 http(s)，不弹文件管理器
   // 当前菜单的导航栏名列表（② 段列表数据源）
   const activeNavs = menus.find((m) => m.name === activeMenu)?.navigation_bar_name ?? [];
@@ -153,6 +160,24 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       }
     } catch (e) {
       toast.err(`文件选择失败：${e instanceof Error ? e.message : e}`);
+    }
+  }
+
+  /** 选图标：原生文件对话框选图片；路径先暂存，添加工具时由后端复制进 data/tool-icons */
+  async function pickIcon() {
+    try {
+      const r = await sendCommand("dialog.pick_file", {
+        title: "选择工具图标（png/jpg/webp/gif/bmp/ico，≤2MB）",
+      }, 600000);
+      const path = String(r.path ?? "");
+      if (path) {
+        setTIcon(path);
+        toast.ok("图标已选择（添加工具时生效）");
+      } else {
+        toast.info("已取消选择（图标保持不变）");
+      }
+    } catch (e) {
+      toast.err(`图标选择失败：${e instanceof Error ? e.message : e}`);
     }
   }
 
@@ -726,9 +751,29 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   </select>
                 </label>
               </div>
-              <div className="form-row">
+              <div className="form-row form-row--tool-name">
                 <input placeholder="工具名称" value={tName} onChange={(e) => setTName(e.target.value)} />
+                {/* 工具级图标（选填）：与工具名称同一行；未设置时卡片显示默认箱子图标 */}
+                <button
+                  className={"form-btn icon-pick" + (tIcon ? " is-set" : "")}
+                  disabled={busy}
+                  title={tIcon ? `已选图标：${tIconName}（点击更换）` : "选择图标（选填；未设置则显示默认箱子图标）"}
+                  onClick={() => void pickIcon()}
+                >
+                  <ImagePlus size={14} />
+                  <span>图标</span>
+                </button>
+                {tIcon ? (
+                  <button className="form-btn" disabled={busy} title="清除已选图标" onClick={() => setTIcon("")}>
+                    <X size={13} />
+                  </button>
+                ) : null}
               </div>
+              {tIcon ? (
+                <div className="settings-sub__hint settings-tool-icon-hint" title={tIcon}>
+                  {tIconName}（添加后生效，仅支持 png/jpg/webp/gif/bmp/ico，≤2MB）
+                </div>
+              ) : null}
               <div className="form-row">
                 {/* v2.3.13：备注（工具卡名称下方展示；留空即「无备注」） */}
                 <input
@@ -773,9 +818,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                       await sendCommand("menu.add_tool", {
                         name: tName.trim(), path: tPath.trim(), menu: activeMenu,
                         use: activeNav || "首页", run_type: tRun, command: tCmd.trim(),
-                        remark: tRemark.trim(),
+                        remark: tRemark.trim(), icon_source: tIcon.trim(),
                       });
-                      setTName(""); setTPath(""); setTCmd(""); setTRemark("");
+                      setTName(""); setTPath(""); setTCmd(""); setTRemark(""); setTIcon("");
                       // v2.2.0：主动拉一次全局菜单/工具数据（menu.changed 事件是异步的，
                       // 这里先刷新保证关闭弹框后顶栏/左侧栏已是新数据）
                       await useMenuStore.getState().refresh();
@@ -814,6 +859,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   )}
                 {visibleTools.map((t) => (
                   <div key={t.工具名称} className="tool-item">
+                    <ToolIcon name={t.图标} />
                     <span className="tool-item__name">{t.工具名称}</span>
                     <span className="tool-item__meta">[{t.启动方式}] {t.工具路径}</span>
                     <span className="tool-item__use">{t.nav || "首页"}</span>

@@ -136,6 +136,7 @@ def home_tools_detailed() -> list[dict]:
             "menu": m, "name": str(pin["name"]), "nav": nav,
             "启动方式": str(tool.get("启动方式", "")),
             "工具路径": str(tool.get("工具路径", "")),
+            "图标": str(tool.get("图标", "")),
             "active": tool_active(tool, m, nav),
         })
     return out
@@ -266,7 +267,7 @@ def tool_grid(menu: str, nav: str) -> dict:
         real_nav = next((n for n, g in navs.items()
                          if any(str(x.get("工具名称", "")) == name for x in g)), nav)
         out.append({
-            **{k: t.get(k, "") for k in ("工具名称", "工具路径", "启动方式", "工具命令", "备注")},
+            **{k: t.get(k, "") for k in ("工具名称", "工具路径", "启动方式", "工具命令", "备注", "图标")},
             "工具使用": real_nav,   # 前端展示用：归属导航（新结构中由键位体现，显式回带）
             "active": tool_active(t, menu, real_nav),
         })

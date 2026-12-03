@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { Package, Loader2, Plus, X } from "lucide-react";
+import { Loader2, Plus, X } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { launchTool } from "../features/browser/launch";
 import { useToast } from "../components/toast";
 import { useSettingsModal } from "../store/settingsModal";
 import { CtxMenu, type CtxItem, type CtxState } from "../components/DynamicMenuNav";
+import { ToolIcon } from "../components/ToolIcon";
 import { promptOpen } from "../components/PromptDialog";
 import "./ToolCanvas.css";
 
@@ -18,6 +19,8 @@ interface ToolItem {
   工具命令: string;
   /** v2.3.13：备注（工具卡名称下方展示，缺省「无备注」） */
   备注?: string;
+  /** 工具级图标文件名（空 = 默认箱子图标） */
+  图标?: string;
   active: boolean;
   index: number;
 }
@@ -219,6 +222,32 @@ export function ToolCanvas() {
           } catch (e) { errToast(e); }
         },
       },
+      {
+        label: "修改图标", icon: "pencil",
+        run: async () => {
+          try {
+            const r = await sendCommand("dialog.pick_file", {
+              title: "选择工具图标（png/jpg/webp/gif/bmp/ico，≤2MB）",
+            }, 600000);
+            const p = String(r.path ?? "");
+            if (!p) {
+              toast.info("已取消选择（图标保持不变）");
+              return;
+            }
+            await sendCommand("tool.update", { menu, name: t.工具名称, icon_source: p });
+            toast.ok("图标已更新");
+          } catch (e) { errToast(e, "设置图标失败"); }
+        },
+      },
+      ...(t.图标 ? [{
+        label: "移除图标", icon: "trash",
+        run: async () => {
+          try {
+            await sendCommand("tool.update", { menu, name: t.工具名称, icon_source: "" });
+            toast.ok("已恢复默认图标");
+          } catch (e) { errToast(e, "移除图标失败"); }
+        },
+      } as CtxItem] : []),
       { label: "", sep: true, run: noop },
       {
         label: "删除工具", icon: "trash", danger: true,
@@ -389,7 +418,7 @@ export function ToolCanvas() {
               }}
             >
               <span className="tool-btn__top">
-                {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <Package size={14} />}
+                {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <ToolIcon name={t.图标} />}
                 <span className="tool-btn__run">{t.启动方式}</span>
               </span>
               <span className="tool-btn__name">{t.工具名称}</span>

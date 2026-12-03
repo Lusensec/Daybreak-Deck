@@ -77,7 +77,7 @@ interface BridgeOpts {
   token?: string;
 }
 
-function apiUrl(path: string): string {
+export function apiUrl(path: string): string {
   return `${BRIDGE_ORIGIN}${path}`;
 }
 

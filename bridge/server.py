@@ -25,17 +25,21 @@ from __future__ import annotations
 import asyncio
 import json
 import queue
+import re
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 MAX_BODY_BYTES = 8 * 1024 * 1024  # 请求体上限（工具网格/菜单树等大对象留足余量）
 CALL_TIMEOUT_S = 600.0            # 单条命令兜底超时（前端另有自己的预算，这里只防线程永久挂住）
 SSE_HEARTBEAT_S = 15.0            # SSE 心跳（防中间层/浏览器判定空闲断连）
+
+# 工具图标文件名白名单：uuid + 图片扩展名（只允许裸文件名，防目录穿越）
+_ICON_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.(?:png|jpe?g|webp|gif|bmp|ico)$", re.IGNORECASE)
 
 # 错误码（与旧 ws.py 保持一致，前端已有映射文案）
 E_TOKEN_INVALID = "TOKEN_INVALID"
@@ -278,10 +282,48 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/token":
             self._send_json({"token": self.token_getter()})
             return
+        if path.startswith("/api/tool-icon/"):
+            self._serve_tool_icon(unquote(path[len("/api/tool-icon/"):]))
+            return
         if path.startswith("/api/"):
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return
         self._serve_static(path)
+
+    def _serve_tool_icon(self, name: str) -> None:
+        """工具级图标图片：只读 data/tool-icons 下的白名单文件名。
+
+        免 token：服务仅监听 127.0.0.1，文件名是随机 uuid，内容是用户自选的小图标；
+        与 web/dist 静态资源同级别（不暴露额外敏感面）。
+        """
+        if not _ICON_NAME_RE.match(name):
+            self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
+            return
+        try:
+            from .menu_service import icon_dir
+
+            base = icon_dir().resolve()
+            target = (base / name).resolve()
+            target.relative_to(base)  # 防目录穿越（双保险）
+        except Exception:
+            self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
+            return
+        if not target.is_file():
+            self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
+            return
+        try:
+            body = target.read_bytes()
+        except OSError:
+            self._send_json({"ok": False, "message": "read error"}, status=500)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", self._guess_type(target))
+        self.send_header("Content-Length", str(len(body)))
+        # 文件名含随机 uuid，替换图标即换名 → 内容不会变，可长缓存
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(body)
 
     def _serve_static(self, path: str) -> None:
         dist = self.dist

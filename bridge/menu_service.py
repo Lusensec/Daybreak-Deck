@@ -36,6 +36,7 @@ import os
 import sys
 import shutil
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -49,6 +50,10 @@ _CONFIG_PATH = _PROJECT_ROOT / "config" / "config.json"
 # 5 种启动方式（与旧版 add_Tools 的 Combobox 完全一致）
 RUN_TYPES = ["直接打开", "命令行打开", "文件夹打开", "链接打开", "下载链接"]
 _LINK_TYPES = ("下载链接", "链接打开")
+
+# 工具级图标：用户自选图片复制进 data/tool-icons/，config 里只存文件名（空 = 用默认箱子图标）
+_ICON_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico")
+_ICON_MAX_BYTES = 2 * 1024 * 1024
 _FIXED_VISIBLE_KEY = "__fixed_menu_visible__"
 _HOME_TOOLS_KEY = "__home_tools__"     # v2.2.5：首页固定工具（[{"menu":…, "name":…}]，保持加入顺序）
 _CONFIG_BACKUP = "config.json.bak"  # 迁移前自动备份（同目录）
@@ -64,6 +69,51 @@ def set_root(root) -> None:
 def project_root() -> Path:
     """当前项目根（execute_service 等跨模块复用，保证 set_root 单一真相源）。"""
     return _PROJECT_ROOT
+
+
+# ---- 工具图标存储（v2.3.22）----
+def icon_dir() -> Path:
+    """图标目录：<项目根>/data/tool-icons（frozen = exe 旁）。"""
+    return _PROJECT_ROOT / "data" / "tool-icons"
+
+
+def _save_icon(source: str) -> str:
+    """把用户选中的图片复制进 data/tool-icons/，返回存储文件名（uuid + 原扩展名）。
+
+    校验：源文件存在、扩展名白名单、大小 ≤ 2MB。复制而非记原路径——源图被移动/删除
+    后图标仍有效，同时图片服务可严格限制在该目录内。
+    """
+    src = Path(str(source or "").strip())
+    if not src.is_file():
+        raise MenuError("ICON_INVALID", f"图标文件不存在：{src}")
+    ext = src.suffix.lower()
+    if ext not in _ICON_EXTS:
+        raise MenuError("ICON_INVALID", "图标仅支持 png/jpg/jpeg/webp/gif/bmp/ico 格式")
+    try:
+        size = src.stat().st_size
+    except OSError as e:
+        raise MenuError("ICON_INVALID", f"图标文件不可读：{e}")
+    if size > _ICON_MAX_BYTES:
+        raise MenuError("ICON_TOO_LARGE", "图标文件不能超过 2MB")
+    target_dir = icon_dir()
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{uuid.uuid4().hex}{ext}"
+        shutil.copyfile(src, target_dir / name)
+    except OSError as e:
+        raise MenuError("ICON_INVALID", f"图标复制失败：{e}")
+    return name
+
+
+def _remove_icon_file(name: str) -> None:
+    """删除图标文件（best-effort；只接受裸文件名，防目录穿越）。"""
+    name = str(name or "").strip()
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        return
+    try:
+        (icon_dir() / name).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class MenuError(Exception):
@@ -227,8 +277,13 @@ def delete_menu(name: str) -> dict:
     cfg = load_config()
     if name not in dict(_menu_items(cfg)):
         raise MenuError("MENU_NOT_FOUND", f"菜单 {name} 不存在")
+    entry = cfg[name]
+    icons = [str(t.get("图标", "")) for tools in _navs(entry).values()
+             for t in tools if t.get("图标")]
     del cfg[name]
     _atomic_write_json(_CONFIG_PATH, cfg)
+    for icon in icons:
+        _remove_icon_file(icon)
     return {"deleted": name}
 
 
@@ -325,9 +380,14 @@ def delete_nav(menu_name: str, nav_name: str) -> dict:
     navs = _navs(entry)
     if nav_name not in navs:
         raise MenuError("NAV_NAME_EXISTS", f"导航栏 {nav_name} 不存在")
-    removed = len(navs.pop(nav_name))
+    dropped = navs[nav_name]
+    removed = len(dropped)
+    icons = [str(t.get("图标", "")) for t in dropped if t.get("图标")]
+    navs.pop(nav_name)
     entry["navigation_bar_name"] = navs
     _atomic_write_json(_CONFIG_PATH, cfg)
+    for icon in icons:
+        _remove_icon_file(icon)
     return {"menu": menu_name, "navigation_bar_name": list(navs.keys()),
             "removed_tools": removed}
 
@@ -383,12 +443,14 @@ def _resolved_dir(entry_menu: str, nav: str, tool_path: str) -> Path:
 
 
 def add_tool(name: str, path: str, menu: str, use: str,
-             run_type: str, command: str = "", remark: str = "") -> dict:
+             run_type: str, command: str = "", remark: str = "",
+             icon_source: str | None = None) -> dict:
     """新增工具：写入 cfg[菜单].navigation_bar_name[use]。
     - 工具名全菜单唯一（跨导航）
     - use 必须是该菜单已有导航（前端只会传已有导航）
     - 命令行打开需带 * 占位；链接类需 http
     - 非链接类的相对路径：自动逐级创建 <根>/<菜单>/<导航>/<目录段>
+    - icon_source：用户选中的图片路径（选填）；复制进 data/tool-icons 后存文件名
     """
     name = (name or "").strip()
     path = (path or "").strip()
@@ -424,6 +486,8 @@ def add_tool(name: str, path: str, menu: str, use: str,
         "工具命令": command or "",
         "备注": (remark or "").strip() or "无备注",
     }
+    if icon_source:
+        tool_info["图标"] = _save_icon(icon_source)
     navs[use].append(tool_info)
     entry["navigation_bar_name"] = navs
     _atomic_write_json(_CONFIG_PATH, cfg)
@@ -439,14 +503,18 @@ def delete_tool(menu: str, name: str) -> dict:
         raise MenuError("MENU_NOT_FOUND", f"菜单 {menu} 不存在")
     navs = _navs(entry)
     hit = False
+    icons: list[str] = []
     for nav, tools in navs.items():
-        kept = [t for t in tools if t.get("工具名称") != name]
-        if len(kept) != len(tools):
-            navs[nav] = kept
+        removed = [t for t in tools if t.get("工具名称") == name]
+        if removed:
+            icons += [str(t.get("图标", "")) for t in removed if t.get("图标")]
+            navs[nav] = [t for t in tools if t.get("工具名称") != name]
             hit = True
     if not hit:
         raise MenuError("TOOL_NOT_FOUND", f"工具 {name} 不存在")
     _atomic_write_json(_CONFIG_PATH, cfg)
+    for icon in icons:
+        _remove_icon_file(icon)
     return {"menu": menu, "deleted": name}
 
 
@@ -485,9 +553,11 @@ def changed_snapshot() -> dict:
 # ---- v2.2.5：工具右键编辑 / 栏内排序 / 首页固定 ----
 def update_tool(menu: str, name: str, new_name: str | None = None,
                 new_path: str | None = None, run_type: str | None = None,
-                command: str | None = None, remark: str | None = None) -> dict:
+                command: str | None = None, remark: str | None = None,
+                icon_source: str | None = None) -> dict:
     """编辑工具右键项：名称 / 路径 / 运行方式 / 启动命令 / 备注（只改传入的字段）。
     校验语义与 add_tool 一致：名称全菜单唯一；命令行打开需 * 占位；链接类需 http。
+    icon_source：None = 不改；"" = 移除图标；图片路径 = 复制替换。
     注意：工具名在 add_tool 时即全菜单唯一，这里按名定位必然只命中一条。"""
     cfg = load_config()
     entry = cfg.get(menu)
@@ -528,10 +598,19 @@ def update_tool(menu: str, name: str, new_name: str | None = None,
     hit["工具命令"] = eff_cmd
     if remark is not None:
         hit["备注"] = (remark or "").strip() or "无备注"
+    if icon_source is not None:
+        old_icon = str(hit.get("图标", "") or "")
+        src = str(icon_source).strip()
+        if not src:
+            hit.pop("图标", None)
+        else:
+            hit["图标"] = _save_icon(src)  # 先落新文件；校验失败抛错，旧图标原样保留
+        if old_icon and old_icon != str(hit.get("图标", "")):
+            _remove_icon_file(old_icon)
     _atomic_write_json(_CONFIG_PATH, cfg)
     return {"menu": menu, "old_name": name, "name": eff_name,
             "工具路径": eff_path, "启动方式": eff_type, "工具命令": eff_cmd,
-            "备注": str(hit.get("备注", ""))}
+            "备注": str(hit.get("备注", "")), "图标": str(hit.get("图标", ""))}
 
 
 def reorder_tools(menu: str, nav: str, order: list[str]) -> dict:

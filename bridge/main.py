@@ -164,7 +164,8 @@ def _register_builtin_commands() -> None:
         _menu_call(add_tool, str(p.get("name", "")), str(p.get("path", "")),
                    str(p.get("menu", "")), str(p.get("use", "")),
                    str(p.get("run_type", "直接打开")), str(p.get("command", "")),
-                   str(p.get("remark", "")))
+                   str(p.get("remark", "")),
+                   str(p["icon_source"]) if p.get("icon_source") else None)
         await _bus.broadcast("menu.changed", changed_snapshot())
         return {"ok": True}
 
@@ -224,7 +225,8 @@ def _register_builtin_commands() -> None:
                                     new_path=str(p["new_path"]) if p.get("new_path") else None,
                                     run_type=str(p["run_type"]) if p.get("run_type") else None,
                                     command=str(p["command"]) if p.get("command") is not None else None,
-                                    remark=str(p["remark"]) if p.get("remark") is not None else None)
+                                    remark=str(p["remark"]) if p.get("remark") is not None else None,
+                                    icon_source=str(p["icon_source"]) if p.get("icon_source") is not None else None)
         await _bus.broadcast("menu.changed", changed_snapshot())
         return r
 

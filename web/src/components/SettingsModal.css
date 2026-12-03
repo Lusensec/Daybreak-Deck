@@ -446,6 +446,10 @@
 }
 .form-row > select { font-family: var(--font-ui); }
 
+/* 工具管理：工具名称 + 图标按钮固定同一行（面板变窄时输入框收缩，不换行） */
+.form-row--tool-name { flex-wrap: nowrap; }
+.form-row--tool-name > input { flex: 1 1 auto; min-width: 0; }
+
 /* 列向表单（工具管理：一行一个字段，铺满宽度、高度自适应） */
 .form-row--col { flex-direction: column; align-items: stretch; }
 .form-row--col > input { flex: 0 0 auto; width: 100%; }
@@ -486,6 +490,18 @@
 .form-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .form-btn.primary:hover:not(:disabled) { opacity: 0.9; color: #fff; }
 .form-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* 工具管理：工具名称行内的图标选择按钮（已选图标 → 高亮描边） */
+.form-btn.icon-pick { padding: 7px 12px; }
+.form-btn.icon-pick.is-set { border-color: var(--accent); color: var(--accent); }
+/* 已选图标文件名提示：单行省略，完整路径见 title */
+.settings-tool-icon-hint {
+  margin-top: -2px;
+  padding-left: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .nav-tags {
   display: flex;

@@ -121,6 +121,14 @@
   width: 100%;
   gap: 8px;
 }
+/* 工具级自定义图标（14px，与默认 Package 图标同尺寸；未设置时前端渲染箱子图标） */
+.tool-btn__icon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex: 0 0 auto;
+  border-radius: 2px;
+}
 .tool-btn__run {
   padding: 1px 7px;
   border: 1px solid var(--border);

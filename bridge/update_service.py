@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.21"
+APP_VERSION = "2.3.22"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.22":
+"""
+工具图标与更新记录：
+1、工具支持自定义图标：工具管理添加工具、或工具右键「修改图标」选择本地图片（png/jpg/webp/gif/bmp/ico，≤2MB），卡片左上角以 14px 展示；未设置时保持默认箱子图标
+2、图标图片复制到 data/tool-icons 目录，源图移动/删除不影响显示；删除工具/导航/菜单时自动清理
+3、工具管理「添加工具」表单布局优化：图标按钮与工具名称同一行，已选图标文件名在下方提示
+4、修复更新记录版本排序错误（v2.3.9 曾排在 v2.3.21 之前，导致看起来「一直没更新」）
+""",
     "v2.3.21":
 """
 首页与工具属性：
