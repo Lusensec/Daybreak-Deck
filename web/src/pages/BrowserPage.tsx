@@ -172,6 +172,13 @@ export function BrowserPage() {
     };
   }, [nativeMode, activeTab, detached, readRect]);
 
+  // v2.3.28：当前标签已脱离 → 隐藏主窗口内其它标签的原生页面，露出「已脱离」占位。
+  // 否则切到已脱离标签时，上一个标签的 WebView2 会继续盖在占位上，出现「导航是 A、内容却是 B」。
+  useEffect(() => {
+    if (!nativeMode || !activeTab || !detached) return;
+    void sendCommand("browser.hide", {}).catch(() => {});
+  }, [nativeMode, activeTab, detached]);
+
   // 设置弹窗/重命名弹窗是 HTML 层，原生控件会盖住它们 → 打开时隐藏浏览器，关闭后恢复
   useEffect(() => {
     if (!nativeMode || !activeTab || detached) return;

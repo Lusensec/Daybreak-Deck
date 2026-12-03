@@ -619,6 +619,11 @@ def hide_for(tab_id: str) -> dict:
     with _LOCK:
         host = _HOSTS.get(tab_id)
     if host is not None:
+        # v2.3.28：宿主已被还原逻辑重挂回主窗口 → 不再隐藏，避免浮窗卸载时的
+        # hide_float 把刚还原的页面又清空（多个脱离标签时表现为「还原错了/空白」）
+        main = _active_form()
+        if host.form is main:
+            return {"ok": True}
         try:
             _ui(host.form, lambda: host.set_visible(False))
         except Exception as e:
