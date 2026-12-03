@@ -1,0 +1,508 @@
+"""工作流浏览器自动化：直接驱动内置原生 WebView2（仅标准库 + pythonnet）。
+
+设计要点：
+- CoreWebView2 只能在 UI 线程调用。`ExecuteScriptAsync` / `CallDevToolsProtocolMethodAsync`
+  返回 .NET `Task`，完成回调也回到 UI 线程。因此采用「UI 线程发起、调用线程等待」：
+  在 `_ui(form, fn)` 的 fn 里只取 Task 句柄，绝不在 fn 内等待，否则与 UI 线程互等死锁。
+- 所有公开函数在非 Windows 抛 `BROWSER_UNSUPPORTED`（与 native_browser 保持一致），
+  错误信息尽量带上 tab_id / selector，便于工作流日志定位。
+- 等待/轮询期间不持任何锁。
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import native_browser
+
+
+class BrowserAutomationError(Exception):
+    """浏览器自动化失败，携带错误码供工作流日志与前端映射。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+# ---- 基础工具 ----
+
+def _require_supported() -> None:
+    if sys.platform != "win32":
+        raise BrowserAutomationError("BROWSER_UNSUPPORTED", "浏览器自动化仅支持 Windows")
+
+
+def _native_error(err: Exception) -> BrowserAutomationError:
+    return BrowserAutomationError(
+        getattr(err, "code", "BROWSER_ERROR"),
+        getattr(err, "message", str(err)),
+    )
+
+
+def _ms(timeout: float) -> int:
+    """秒 → 毫秒；非法超时统一抛 BAD_TIMEOUT。"""
+    try:
+        seconds = float(timeout)
+    except (TypeError, ValueError):
+        raise BrowserAutomationError("BAD_TIMEOUT", f"超时参数无效: {timeout!r}") from None
+    if seconds <= 0:
+        raise BrowserAutomationError("BAD_TIMEOUT", f"超时参数必须大于 0: {timeout!r}")
+    return int(seconds * 1000)
+
+
+def _js_literal(value: Any) -> str:
+    """把任意字符串安全嵌入 JS（转义引号 / 反斜杠 / 换行 / 中文）。"""
+    return json.dumps(value if isinstance(value, str) else str(value), ensure_ascii=False)
+
+
+# ---- Task 等待：UI 线程发起，调用线程阻塞 ----
+
+def _wait_task(task, timeout_ms: int) -> bool:
+    """等待 Task 完成，返回是否已完成。
+
+    pythonnet 对 `Task.Wait(int)` / `IsCompleted` 的重载解析在不同版本下可能不同：
+    优先 `Wait(ms)`；若抛异常（含任务自身失败导致的 AggregateException）或不可用，
+    退化为轮询 `IsCompleted`。
+    """
+    try:
+        task.Wait(int(timeout_ms))
+    except Exception:
+        # 任务已完成但带异常时 .NET 抛 AggregateException；真正错误交给 _task_result 重新抛出
+        pass
+    try:
+        if bool(task.IsCompleted):
+            return True
+    except Exception:
+        pass
+    # 降级：轮询 IsCompleted
+    deadline = time.monotonic() + max(0, int(timeout_ms)) / 1000.0
+    while time.monotonic() < deadline:
+        try:
+            if bool(task.IsCompleted):
+                return True
+        except Exception:
+            break
+        time.sleep(0.02)
+    try:
+        return bool(task.IsCompleted)
+    except Exception:
+        return False
+
+
+def _task_result(task) -> Any:
+    """取 Task 结果；优先 GetAwaiter().GetResult()，失败降级 Result 属性。"""
+    try:
+        awaiter = task.GetAwaiter()
+        return awaiter.GetResult()
+    except Exception as awaiter_error:
+        try:
+            return task.Result
+        except Exception:
+            raise BrowserAutomationError(
+                "BROWSER_TASK_FAILED", f"浏览器异步操作失败：{awaiter_error}"
+            ) from awaiter_error
+
+
+def _invoke_and_wait(form, start_fn: Callable[[], Any], timeout_ms: int) -> Any:
+    """在 UI 线程调用 start_fn 取得 Task，再到调用线程等待结果（禁止在 fn 内等待）。"""
+    holder: dict = {}
+    try:
+        native_browser._ui(form, lambda: holder.__setitem__("task", start_fn()))
+    except Exception as e:
+        raise BrowserAutomationError("BROWSER_INVOKE_FAILED", f"浏览器调用失败：{e}") from e
+    task = holder.get("task")
+    if task is None:
+        raise BrowserAutomationError("BROWSER_INVOKE_FAILED", "未取得浏览器异步任务")
+    if not _wait_task(task, timeout_ms):
+        raise BrowserAutomationError("TIMEOUT", f"浏览器操作超时（{timeout_ms} ms）")
+    return _task_result(task)
+
+
+# ---- 会话与原生对象 ----
+
+def _session(tab_id: str):
+    """返回 (form, core)；宿主不存在/未就绪时抛出带 native 错误码的自动化错误。"""
+    try:
+        form = native_browser._require_form()
+        host = native_browser._get_host(tab_id)
+        core = native_browser.core_for(tab_id)
+    except native_browser.NativeBrowserError as e:
+        raise _native_error(e) from None
+    return (host.form or form), core
+
+
+def _wait_core(tab_id: str, timeout: float = 30.0):
+    """等待 WebView2 初始化完成（隐藏会话创建是异步的）。"""
+    deadline = time.monotonic() + float(timeout)
+    while True:
+        try:
+            return native_browser.core_for(tab_id)
+        except native_browser.NativeBrowserError as e:
+            if e.code == "BROWSER_UNSUPPORTED":
+                raise _native_error(e) from None
+            if time.monotonic() >= deadline:
+                raise BrowserAutomationError(
+                    "SESSION_NOT_READY", f"浏览器会话未就绪 (tab={tab_id})"
+                ) from None
+        time.sleep(0.1)
+
+
+def ensure_session(tab_id: str, url: str = "about:blank") -> dict:
+    """确保会话存在（默认隐藏），已有则复用并保留页面状态。"""
+    _require_supported()
+    try:
+        native_browser.create_hidden_session(tab_id, url or "about:blank")
+    except native_browser.NativeBrowserError as e:
+        raise _native_error(e) from None
+    _wait_core(tab_id)
+    return {"tab_id": tab_id}
+
+
+def show_session(tab_id: str, rect: dict) -> dict:
+    _require_supported()
+    try:
+        native_browser.show_session(tab_id, rect)
+    except native_browser.NativeBrowserError as e:
+        raise _native_error(e) from None
+    return {"tab_id": tab_id}
+
+
+def hide_session(tab_id: str) -> dict:
+    _require_supported()
+    try:
+        native_browser.hide_session(tab_id)
+    except native_browser.NativeBrowserError as e:
+        raise _native_error(e) from None
+    return {"tab_id": tab_id}
+
+
+def release_session(tab_id: str) -> dict:
+    _require_supported()
+    try:
+        native_browser.release_session(tab_id)
+    except native_browser.NativeBrowserError as e:
+        raise _native_error(e) from None
+    return {"tab_id": tab_id}
+
+
+# ---- JS / CDP ----
+
+def _parse_js_result(raw: Any) -> Any:
+    """ExecuteScriptAsync 返回 JSON 字符串；空或 null/undefined 视为 None。"""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text or text in ("null", "undefined"):
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        # 非 JSON 返回值通常是脚本异常信息，尽量抛可读错误
+        raise BrowserAutomationError("JS_ERROR", f"脚本返回值无法解析: {text[:200]}") from None
+
+
+def eval_js(tab_id: str, script: str, timeout: float = 30) -> Any:
+    """在页面主框架执行 JS，返回 JSON 可序列化的 Python 值。"""
+    _require_supported()
+    _ms(timeout)
+    if not script or not str(script).strip():
+        raise BrowserAutomationError("BAD_SCRIPT", f"脚本为空 (tab={tab_id})")
+    form, core = _session(tab_id)
+    raw = _invoke_and_wait(
+        form, lambda: core.ExecuteScriptAsync(str(script)), _ms(timeout)
+    )
+    return _parse_js_result(raw)
+
+
+def call_cdp(tab_id: str, method: str, params: Optional[dict] = None, timeout: float = 30) -> Any:
+    """调用 DevTools Protocol 方法，返回解析后的 JSON 结果。"""
+    _require_supported()
+    _ms(timeout)
+    if not method or not str(method).strip():
+        raise BrowserAutomationError("BAD_CDP_METHOD", f"CDP 方法名为空 (tab={tab_id})")
+    try:
+        payload = json.dumps(params or {}, ensure_ascii=False)
+    except (TypeError, ValueError) as e:
+        raise BrowserAutomationError("BAD_CDP_PARAMS", f"CDP 参数无法序列化: {e}") from None
+    form, core = _session(tab_id)
+    raw = _invoke_and_wait(
+        form,
+        lambda: core.CallDevToolsProtocolMethodAsync(str(method), payload),
+        _ms(timeout),
+    )
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except Exception:
+        raise BrowserAutomationError("CDP_ERROR", f"CDP 返回值无法解析: {text[:200]}") from None
+
+
+# ---- 导航 ----
+
+def get_page_info(tab_id: str) -> dict:
+    _require_supported()
+    form, core = _session(tab_id)
+    holder: dict = {}
+
+    def _do():
+        try:
+            holder["url"] = core.Source or ""
+            holder["title"] = core.DocumentTitle or ""
+        except Exception:
+            pass
+
+    native_browser._ui(form, _do)
+    title = holder.get("title") or ""
+    if not title:
+        try:
+            title = eval_js(tab_id, "document.title", timeout=10) or ""
+        except BrowserAutomationError:
+            title = ""
+    return {"url": holder.get("url") or "", "title": title}
+
+
+def _cancelled(cancel_event, tab_id: str) -> bool:
+    """取消信号检查；已置位时抛 NODE_CANCELLED。"""
+    if cancel_event is not None and cancel_event.is_set():
+        raise BrowserAutomationError(
+            "NODE_CANCELLED", f"浏览器操作已取消 (tab={tab_id})")
+    return False
+
+
+def navigate(tab_id: str, url: str, timeout: float = 30, cancel_event=None) -> dict:
+    """导航到 URL 并轮询等待 document.readyState == complete。"""
+    _require_supported()
+    if not url:
+        raise BrowserAutomationError("BAD_URL", f"链接地址为空 (tab={tab_id})")
+    _ms(timeout)
+    ensure_session(tab_id, url)
+    form, core = _session(tab_id)
+    try:
+        native_browser._ui(form, lambda: core.Navigate(str(url)))
+    except Exception as e:
+        raise BrowserAutomationError(
+            "NAV_FAILED", f"导航失败 (tab={tab_id}, url={url}): {e}"
+        ) from e
+
+    deadline = time.monotonic() + float(timeout)
+    while True:
+        _cancelled(cancel_event, tab_id)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        state = None
+        try:
+            state = eval_js(tab_id, "document.readyState", timeout=max(0.2, min(5.0, remaining)))
+        except BrowserAutomationError:
+            state = None
+        holder: dict = {}
+        try:
+            native_browser._ui(form, lambda: holder.__setitem__("src", core.Source or ""))
+        except Exception:
+            pass
+        if state == "complete" and holder.get("src"):
+            return get_page_info(tab_id)
+        time.sleep(0.2)
+    raise BrowserAutomationError(
+        "NAV_TIMEOUT", f"页面加载超时 (tab={tab_id}, url={url}, {timeout}s)"
+    )
+
+
+# ---- 元素操作 ----
+
+def wait_element(
+    tab_id: str,
+    selector: str,
+    timeout: float = 30,
+    visible: bool = True,
+    interval: float = 0.2,
+    cancel_event=None,
+) -> dict:
+    """轮询等待选择器命中（可选要求可见）。超时抛 ELEMENT_TIMEOUT。"""
+    _require_supported()
+    if not selector or not str(selector).strip():
+        raise BrowserAutomationError("BAD_SELECTOR", f"选择器为空 (tab={tab_id})")
+    _ms(timeout)
+    sel = _js_literal(selector)
+    script = (
+        "(() => { const el = document.querySelector(%s); if (!el) return null; "
+        "const r = el.getBoundingClientRect(); "
+        "const st = window.getComputedStyle(el); "
+        "const vis = (el.offsetParent !== null || el.getClientRects().length > 0) "
+        "&& st.visibility !== 'hidden' && st.display !== 'none' "
+        "&& (r.width > 0 || r.height > 0); "
+        "return {found: true, visible: vis}; })()" % sel
+    )
+    deadline = time.monotonic() + float(timeout)
+    while True:
+        _cancelled(cancel_event, tab_id)
+        result = None
+        try:
+            remaining = max(0.2, min(5.0, deadline - time.monotonic()))
+            result = eval_js(tab_id, script, timeout=remaining)
+        except BrowserAutomationError:
+            result = None
+        if isinstance(result, dict) and result.get("found"):
+            if not visible or result.get("visible"):
+                return {"found": True, "visible": bool(result.get("visible"))}
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(interval)
+    raise BrowserAutomationError(
+        "ELEMENT_TIMEOUT",
+        f"等待元素超时 (tab={tab_id}, selector={selector}, {timeout}s)",
+    )
+
+
+def click(
+    tab_id: str,
+    selector: str,
+    use_cdp: bool = False,
+    timeout: float = 30,
+    cancel_event=None,
+) -> dict:
+    """点击元素：默认 JS element.click()；use_cdp=True 用真实鼠标事件。"""
+    _require_supported()
+    _ms(timeout)
+    wait_element(tab_id, selector, timeout=timeout, visible=True,
+                 cancel_event=cancel_event)
+    sel = _js_literal(selector)
+    if not use_cdp:
+        script = (
+            "(() => { const el = document.querySelector(%s); if (!el) return false; "
+            "el.click(); return true; })()" % sel
+        )
+        if not eval_js(tab_id, script, timeout=timeout):
+            raise BrowserAutomationError(
+                "CLICK_FAILED", f"点击失败 (tab={tab_id}, selector={selector})"
+            )
+        return {"clicked": True, "mode": "js"}
+
+    rect_script = (
+        "(() => { const el = document.querySelector(%s); if (!el) return null; "
+        "el.scrollIntoView({block: 'center', inline: 'center'}); "
+        "const r = el.getBoundingClientRect(); "
+        "return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()" % sel
+    )
+    rect = eval_js(tab_id, rect_script, timeout=timeout)
+    if not isinstance(rect, dict):
+        raise BrowserAutomationError(
+            "CLICK_FAILED", f"未取得元素坐标 (tab={tab_id}, selector={selector})"
+        )
+    x, y = float(rect.get("x", 0)), float(rect.get("y", 0))
+    for event_type in ("mousePressed", "mouseReleased"):
+        call_cdp(
+            tab_id,
+            "Input.dispatchMouseEvent",
+            {
+                "type": event_type,
+                "x": x,
+                "y": y,
+                "button": "left",
+                "clickCount": 1,
+            },
+            timeout=timeout,
+        )
+    return {"clicked": True, "mode": "cdp", "x": x, "y": y}
+
+
+def type_text(
+    tab_id: str, selector: str, text: str, timeout: float = 30, cancel_event=None
+) -> dict:
+    """聚焦并清空元素后输入文本；优先 CDP insertText，失败降级为 JS 赋值。"""
+    _require_supported()
+    _ms(timeout)
+    wait_element(tab_id, selector, timeout=timeout, visible=True,
+                 cancel_event=cancel_event)
+    sel = _js_literal(selector)
+    focus_script = (
+        "(() => { const el = document.querySelector(%s); if (!el) return false; "
+        "el.focus(); try { el.value = ''; } catch (e) {} "
+        "try { el.dispatchEvent(new Event('input', {bubbles: true})); } catch (e) {} "
+        "return true; })()" % sel
+    )
+    if not eval_js(tab_id, focus_script, timeout=timeout):
+        raise BrowserAutomationError(
+            "TYPE_FAILED", f"无法聚焦输入元素 (tab={tab_id}, selector={selector})"
+        )
+    value = text if isinstance(text, str) else str(text)
+    try:
+        call_cdp(tab_id, "Input.insertText", {"text": value}, timeout=timeout)
+        return {"typed": True, "mode": "cdp", "length": len(value)}
+    except BrowserAutomationError:
+        # 降级：部分页面 insertText 无效，直接设置 value 并派发事件
+        fallback = (
+            "(() => { const el = document.querySelector(%s); if (!el) return false; "
+            "el.value = %s; "
+            "el.dispatchEvent(new Event('input', {bubbles: true})); "
+            "el.dispatchEvent(new Event('change', {bubbles: true})); "
+            "return true; })()" % (sel, _js_literal(value))
+        )
+        if not eval_js(tab_id, fallback, timeout=timeout):
+            raise BrowserAutomationError(
+                "TYPE_FAILED", f"输入失败 (tab={tab_id}, selector={selector})"
+            ) from None
+        return {"typed": True, "mode": "js", "length": len(value)}
+
+
+def extract(
+    tab_id: str, selector: str, mode: str = "text", attr: str = "", timeout: float = 30
+) -> dict:
+    """提取元素文本 / 属性 / 内部 HTML，返回 {"value": ...}。"""
+    _require_supported()
+    if mode not in ("text", "attr", "html"):
+        raise BrowserAutomationError(
+            "BAD_MODE", f"提取模式无效: {mode!r} (tab={tab_id})"
+        )
+    if mode == "attr" and not attr:
+        raise BrowserAutomationError(
+            "BAD_ATTR", f"属性提取需要指定属性名 (tab={tab_id}, selector={selector})"
+        )
+    _ms(timeout)
+    wait_element(tab_id, selector, timeout=timeout, visible=False)
+    sel = _js_literal(selector)
+    if mode == "html":
+        expr = "el.innerHTML"
+    elif mode == "attr":
+        expr = "el.getAttribute(%s)" % _js_literal(attr)
+    else:
+        expr = "el.textContent"
+    script = (
+        "(() => { const el = document.querySelector(%s); if (!el) return null; "
+        "return %s; })()" % (sel, expr)
+    )
+    return {"value": eval_js(tab_id, script, timeout=timeout)}
+
+
+def screenshot(
+    tab_id: str, path: str, timeout: float = 30, full_page: bool = True
+) -> dict:
+    """截图并写入 PNG 文件，父目录自动创建；full_page 控制是否捕获视口外内容。"""
+    _require_supported()
+    if not path or not str(path).strip():
+        raise BrowserAutomationError("BAD_PATH", f"截图路径为空 (tab={tab_id})")
+    _ms(timeout)
+    result = call_cdp(
+        tab_id,
+        "Page.captureScreenshot",
+        {"format": "png", "captureBeyondViewport": bool(full_page)},
+        timeout=timeout,
+    )
+    data = result.get("data") if isinstance(result, dict) else None
+    if not data:
+        raise BrowserAutomationError(
+            "SCREENSHOT_FAILED", f"截图数据为空 (tab={tab_id})"
+        )
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(base64.b64decode(data))
+    return {"path": str(target)}

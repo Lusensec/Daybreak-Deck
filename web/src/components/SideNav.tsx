@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { createPortal } from "react-dom";
 import {
-  ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen,
+  ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch,
   PanelLeftClose, PanelLeftOpen, Pin, Plus, Search, Wrench, X,
 } from "lucide-react";
 import { useMenuStore } from "../features/menu/store";
@@ -55,6 +55,8 @@ export function SideNav() {
   const activeNav = useMenuStore((s) => s.activeNav);
   const pinned = useMenuStore((s) => s.pinned);
   const navigate = useNavigate();
+  const location = useLocation();
+  const workflowActive = location.pathname.startsWith("/workflows");
   const openSettings = useSettingsModal((s) => s.openModal);
 
   const [version, setVersion] = useState("");
@@ -252,6 +254,19 @@ export function SideNav() {
           setBlankCtx({ x: e.clientX, y: e.clientY });
         }}
       >
+        {/* 固定入口「工作流」：独立路由 /workflows（不写 config.json、不参与菜单排序） */}
+        <div className="side-nav__menu">
+          <div className="side-nav__row">
+            <button
+              className={"side-nav__menu-btn" + (workflowActive ? " is-active" : "")}
+              title="工作流画布（节点编排）"
+              onClick={() => navigate("/workflows")}
+            >
+              <GitBranch size={14} className="side-nav__folder" />
+              {collapsed ? null : <span className="side-nav__name">工作流</span>}
+            </button>
+          </div>
+        </div>
         {searching ? (
           <div className="side-nav__search-results">
             {searchResults.length === 0 ? (

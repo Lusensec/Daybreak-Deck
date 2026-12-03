@@ -110,6 +110,16 @@ def _devtools_enabled() -> bool:
         return False
 
 
+# 隐藏会话（工作流）后台运行：Chromium 默认会对隐藏/被遮挡页面降频，定时器与渲染
+# 回调被节流后，等待元素、轮询页面状态很容易误超时。这里统一关闭相关节流开关。
+_EXTRA_BROWSER_ARGS = (
+    "--disable-features=ElasticOverscroll "
+    "--disable-background-timer-throttling "
+    "--disable-renderer-backgrounding "
+    "--disable-backgrounding-occluded-windows"
+)
+
+
 def _norm_rect(rect: dict) -> tuple[float, float, float, float]:
     try:
         x = float(rect.get("x", 0))
@@ -149,8 +159,9 @@ class _Host:
         self.view = ec.WebView2()
         props = ec.CoreWebView2CreationProperties()
         props.UserDataFolder = profile_dir
-        # 与 pywebview 主 WebView2 保持相同的滚动行为，避免幽灵回弹
-        props.AdditionalBrowserArguments = "--disable-features=ElasticOverscroll"
+        # 与 pywebview 主 WebView2 保持相同的滚动行为（ElasticOverscroll），并追加
+        # 后台节流开关：工作流的隐藏会话不可见，必须避免 Chromium 降频导致等待超时
+        props.AdditionalBrowserArguments = _EXTRA_BROWSER_ARGS
         self.view.CreationProperties = props
         self.container.Controls.Add(self.view)
         self.view.Dock = ec.WinForms.DockStyle.Fill
@@ -328,6 +339,34 @@ def _require_form():
     if form is None:
         raise NativeBrowserError("BROWSER_NO_WINDOW", "主窗口尚未就绪，无法创建原生浏览器")
     return form
+
+
+def _get_host(tab_id: str) -> "_Host":
+    """按标签标识取宿主；未 Windows / 标签不存在时抛错（工作流会话内部接口）。"""
+    if not available():
+        raise NativeBrowserError("BROWSER_UNSUPPORTED", "当前平台不支持原生内嵌浏览器")
+    if not tab_id:
+        raise NativeBrowserError("BROWSER_BAD_TAB", "缺少浏览器标签标识")
+    with _LOCK:
+        host = _HOSTS.get(tab_id)
+    if host is None:
+        raise NativeBrowserError("BROWSER_NO_TAB", f"浏览器会话不存在: {tab_id}")
+    return host
+
+
+def core_for(tab_id: str):
+    """取标签对应的 CoreWebView2（在宿主自己的 UI 线程上读取）；未就绪按 NO_TAB 处理。"""
+    host = _get_host(tab_id)
+    holder: dict = {}
+
+    def _do():
+        holder["core"] = host.view.CoreWebView2
+
+    _ui(host.form, _do)
+    core = holder.get("core")
+    if core is None:
+        raise NativeBrowserError("BROWSER_NO_TAB", f"浏览器会话尚未就绪: {tab_id}")
+    return core
 
 
 def attach(tab_id: str, url: str, rect: dict, show: bool = True) -> dict:
@@ -628,4 +667,71 @@ def hide_for(tab_id: str) -> dict:
             _ui(host.form, lambda: host.set_visible(False))
         except Exception as e:
             print(f"[bridge] 浮动浏览器隐藏失败 tab={tab_id}: {e}")
+    return {"ok": True}
+
+
+# ---- 工作流浏览器会话：独立隐藏宿主，显示/隐藏只作用于自身，不参与标签互斥 ----
+
+def create_hidden_session(tab_id: str, url: str = "about:blank") -> dict:
+    """在主窗口 UI 线程创建（或复用）一个隐藏宿主，供工作流后台操作。
+
+    与 attach 的区别：不隐藏其它标签、不抢占焦点，默认不可见；
+    真正显示由 show_session 单独设置矩形后触发。
+    """
+    if not available():
+        raise NativeBrowserError("BROWSER_UNSUPPORTED", "当前平台不支持原生内嵌浏览器")
+    if not tab_id:
+        raise NativeBrowserError("BROWSER_BAD_TAB", "缺少浏览器标签标识")
+    form = _require_form()
+
+    with _LOCK:
+        def _do():
+            host = _HOSTS.get(tab_id)
+            created = host is None
+            if host is None:
+                host = _Host(form, tab_id, _profile_dir())
+                _HOSTS[tab_id] = host
+            else:
+                # 复用同一宿主与页面，保留登录态；不在隐藏时会话时重置页面
+                if host.form is not form:
+                    host.reparent(form)
+            # 先给一个占位尺寸，显示时由 show_session 覆盖
+            host.set_rect(0, 0, 1024, 768, _dpi_scale(form))
+            host.set_visible(False)
+            if created and url:
+                host.navigate(url)
+
+        _ui(form, _do)
+    return {"ok": True, "tab_id": tab_id}
+
+
+def show_session(tab_id: str, rect: dict) -> dict:
+    """只显示指定会话：设置矩形并可见，不影响其它标签的显隐。"""
+    host = _get_host(tab_id)
+    x, y, w, h = _norm_rect(rect)
+    form = host.form or _require_form()
+
+    def _do():
+        host.set_rect(x, y, w, h, _dpi_scale(form))
+        host.set_visible(True)
+
+    _ui(form, _do)
+    return {"ok": True}
+
+
+def hide_session(tab_id: str) -> dict:
+    """只隐藏指定会话。"""
+    host = _get_host(tab_id)
+    _ui(host.form, lambda: host.set_visible(False))
+    return {"ok": True}
+
+
+def release_session(tab_id: str) -> dict:
+    """释放会话（best-effort，复用 close 语义，失败只记录日志）。"""
+    if not available():
+        raise NativeBrowserError("BROWSER_UNSUPPORTED", "当前平台不支持原生内嵌浏览器")
+    try:
+        close(tab_id)
+    except Exception as e:
+        print(f"[bridge] 浏览器会话释放失败 tab={tab_id}: {e}")
     return {"ok": True}

@@ -1,0 +1,575 @@
+import { create } from "zustand";
+import { sendCommand, subscribeEvent } from "../../services/ws";
+
+/** 工作流节点类型（与 bridge/workflow_service.py 的数据模型一致） */
+export type WorkflowNodeType =
+  | "start" | "end" | "tool" | "command" | "http" | "delay"
+  | "browser_open" | "browser_wait" | "browser_click" | "browser_input"
+  | "browser_extract" | "browser_js" | "browser_screenshot";
+
+export interface WorkflowNode {
+  id: string;
+  type: string;
+  x: number;
+  y: number;
+  data: Record<string, unknown>;
+}
+
+export interface WorkflowEdge {
+  id: string;
+  source: string;
+  target: string;
+}
+
+export interface WorkflowViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface Workflow {
+  version: number;
+  id: string;
+  name: string;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  viewport: WorkflowViewport;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** workflow.list 的列表项 */
+export interface WorkflowSummary {
+  id: string;
+  name: string;
+  node_count: number;
+  updated_at: string;
+}
+
+/** 运行/节点状态（与后端 workflow_service.py 一致） */
+export type RunStatus =
+  | "pending" | "running" | "success" | "failed" | "skipped" | "cancelled";
+
+/** 单个节点的运行态 */
+export interface NodeRunState {
+  status: RunStatus;
+  output: unknown;
+  error: unknown;
+  logs: string[];
+}
+
+/** 运行日志时间线条目 */
+export interface RunLogEntry {
+  id: string;
+  at: string;
+  nodeId?: string;
+  nodeType?: string;
+  nodeStatus?: string;
+  level: "info" | "error";
+  message: string;
+}
+
+/** workflow.status 返回的运行快照 */
+export interface WorkflowRunSnapshot {
+  run_id: string;
+  workflow_id: string;
+  status: string;
+  started_at?: string;
+  finished_at?: string | null;
+  nodes?: Record<string, {
+    id: string;
+    type: string;
+    status: string;
+    output?: unknown;
+    error?: unknown;
+    logs?: string[];
+  }>;
+  variables?: Record<string, unknown>;
+}
+
+export const RUN_STATUS_LABEL: Record<string, string> = {
+  pending: "等待",
+  running: "运行中",
+  success: "成功",
+  failed: "失败",
+  skipped: "已跳过",
+  cancelled: "已取消",
+};
+
+const RUN_STATUSES: string[] = ["pending", "running", "success", "failed", "skipped", "cancelled"];
+
+function normalizeRunStatus(value: unknown, fallback: RunStatus = "pending"): RunStatus {
+  const s = String(value ?? "");
+  return RUN_STATUSES.includes(s) ? (s as RunStatus) : fallback;
+}
+
+function toNodeRunState(raw: {
+  status?: unknown;
+  output?: unknown;
+  error?: unknown;
+  logs?: unknown;
+}): NodeRunState {
+  return {
+    status: normalizeRunStatus(raw.status),
+    output: raw.output ?? null,
+    error: raw.error ?? null,
+    logs: Array.isArray(raw.logs) ? raw.logs.map(String) : [],
+  };
+}
+
+function makeRunLog(
+  message: string,
+  extra: Partial<Omit<RunLogEntry, "id" | "message">> = {},
+): RunLogEntry {
+  return {
+    id: crypto.randomUUID(),
+    at: extra.at || new Date().toISOString(),
+    level: extra.level ?? "info",
+    message,
+    nodeId: extra.nodeId,
+    nodeType: extra.nodeType,
+    nodeStatus: extra.nodeStatus,
+  };
+}
+
+function runErrorText(error: unknown): string {
+  if (!error) return "";
+  if (typeof error === "string") return error;
+  if (typeof error === "object") {
+    const o = error as Record<string, unknown>;
+    const code = typeof o.code === "string" ? o.code : "";
+    const message = typeof o.message === "string" ? o.message : "";
+    if (code || message) return [code, message].filter(Boolean).join(" · ");
+    try { return JSON.stringify(error); } catch { return String(error); }
+  }
+  return String(error);
+}
+
+/** 节点快照每次携带全量 logs：只取上次之后的增量，避免重复刷屏 */
+function appendedLines(prev: string[], next: string[]): string[] {
+  let i = 0;
+  while (i < prev.length && i < next.length && prev[i] === next[i]) i += 1;
+  return next.slice(i);
+}
+
+function buildRunState(run: WorkflowRunSnapshot): {
+  nodeStates: Record<string, NodeRunState>;
+  runLogs: RunLogEntry[];
+} {
+  const nodeStates: Record<string, NodeRunState> = {};
+  const runLogs: RunLogEntry[] = [];
+  const startedAt = run.started_at || "";
+  const total = Object.keys(run.nodes ?? {}).length;
+  runLogs.push(makeRunLog(
+    `运行开始${total > 0 ? `（共 ${total} 个节点）` : ""}`,
+    { at: startedAt, nodeStatus: "running" },
+  ));
+  for (const [nodeId, raw] of Object.entries(run.nodes ?? {})) {
+    const state = toNodeRunState(raw);
+    nodeStates[nodeId] = state;
+    const level = state.status === "failed" || state.status === "cancelled" ? "error" : "info";
+    for (const line of state.logs) {
+      if (!line.trim()) continue;
+      runLogs.push(makeRunLog(line, {
+        at: startedAt,
+        nodeId,
+        nodeType: raw.type,
+        nodeStatus: state.status,
+        level,
+      }));
+    }
+  }
+  if (run.finished_at) {
+    const status = normalizeRunStatus(run.status, "failed");
+    runLogs.push(makeRunLog(`运行结束：${RUN_STATUS_LABEL[status]}`, {
+      at: run.finished_at,
+      nodeStatus: status,
+      level: status === "success" ? "info" : "error",
+    }));
+  }
+  return { nodeStates, runLogs };
+}
+
+/** 事件 → 状态：只处理当前工作流；防重入/旧运行事件串扰 */
+function handleRunStarted(payload: Record<string, unknown>): void {
+  const st = useWorkflowStore.getState();
+  const workflowId = String(payload.workflow_id ?? "");
+  if (!st.current || workflowId !== st.current.id) return;
+  const runId = String(payload.run_id ?? "");
+  if (st.runId && runId && runId !== st.runId) return;
+  const total = Number(payload.total ?? 0);
+  useWorkflowStore.setState({
+    runId: runId || st.runId,
+    runStatus: "running",
+    running: true,
+    nodeStates: {},
+    runLogs: [makeRunLog(
+      `运行开始${total > 0 ? `（共 ${total} 个节点）` : ""}`,
+      { nodeStatus: "running" },
+    )],
+  });
+}
+
+function handleNodeUpdated(payload: Record<string, unknown>): void {
+  const st = useWorkflowStore.getState();
+  const workflowId = String(payload.workflow_id ?? "");
+  if (!st.current || workflowId !== st.current.id) return;
+  const runId = String(payload.run_id ?? "");
+  if (st.runId && runId && runId !== st.runId) return;
+  const raw = payload.node;
+  if (!raw || typeof raw !== "object") return;
+  const node = raw as {
+    id?: unknown; type?: unknown; status?: unknown;
+    output?: unknown; error?: unknown; logs?: unknown;
+  };
+  const nodeId = String(node.id ?? "");
+  if (!nodeId) return;
+  const prev = st.nodeStates[nodeId];
+  const next = toNodeRunState(node);
+  const level = next.status === "failed" || next.status === "cancelled" ? "error" : "info";
+  const logs = appendedLines(prev?.logs ?? [], next.logs)
+    .filter((line) => line.trim())
+    .map((line) => makeRunLog(line, {
+      nodeId,
+      nodeType: String(node.type ?? ""),
+      nodeStatus: next.status,
+      level,
+    }));
+  const terminal = st.runStatus === "success"
+    || st.runStatus === "failed"
+    || st.runStatus === "cancelled";
+  useWorkflowStore.setState({
+    runId: st.runId || runId,
+    runStatus: terminal ? st.runStatus : "running",
+    running: terminal ? st.running : true,
+    nodeStates: { ...st.nodeStates, [nodeId]: next },
+    runLogs: [...st.runLogs, ...logs].slice(-2000),
+  });
+}
+
+function handleRunFinished(payload: Record<string, unknown>): void {
+  const st = useWorkflowStore.getState();
+  const workflowId = String(payload.workflow_id ?? "");
+  if (!st.current || workflowId !== st.current.id) return;
+  const runId = String(payload.run_id ?? "");
+  if (st.runId && runId && runId !== st.runId) return;
+  const status = normalizeRunStatus(payload.status, "failed");
+  const error = payload.error;
+  const errorText = runErrorText(error);
+  const errObj = error && typeof error === "object" ? error as Record<string, unknown> : null;
+  const nodeId = errObj && typeof errObj.node_id === "string" ? errObj.node_id : undefined;
+  const message = errorText
+    ? `运行结束：${RUN_STATUS_LABEL[status]} · ${errorText}`
+    : `运行结束：${RUN_STATUS_LABEL[status]}`;
+  useWorkflowStore.setState({
+    runId: runId || st.runId,
+    runStatus: status,
+    running: false,
+    runLogs: [...st.runLogs, makeRunLog(message, {
+      nodeId,
+      nodeStatus: status,
+      level: status === "success" ? "info" : "error",
+    })].slice(-2000),
+  });
+}
+
+interface WorkflowStore {
+  list: WorkflowSummary[];
+  current: Workflow | null;
+  loading: boolean;
+  saving: boolean;
+  dirty: boolean;
+  /** 最近一次操作/校验的错误（列表页与编辑页共用展示） */
+  errors: string[];
+  /** 当前/最近一次运行 */
+  runId: string | null;
+  runStatus: RunStatus | "";
+  nodeStates: Record<string, NodeRunState>;
+  runLogs: RunLogEntry[];
+  running: boolean;
+
+  loadList: () => Promise<void>;
+  open: (id: string) => Promise<Workflow | null>;
+  create: (name: string) => Promise<Workflow | null>;
+  rename: (id: string, name: string) => Promise<boolean>;
+  remove: (id: string) => Promise<boolean>;
+  /** 保存当前工作流（可合并画布最新 nodes/edges/viewport/name） */
+  saveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport">>) => Promise<boolean>;
+  /** 调用后端图校验（check_tools=true；工具引用失效也会被指出） */
+  validateCurrent: (workflow?: Workflow) => Promise<string[]>;
+  /** 启动运行：先清空上一轮状态，返回是否成功拿到 run 任务 */
+  startRun: (id: string) => Promise<boolean>;
+  /** 请求停止当前运行（实际结束以 workflow.run.finished 为准） */
+  stopRun: () => Promise<void>;
+  /** 页面加载/切换工作流时恢复最近一次运行状态 */
+  loadLatestRun: (id: string) => Promise<void>;
+  setCurrent: (workflow: Workflow | null) => void;
+  markDirty: () => void;
+}
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** 后端数据归一化：缺字段时补默认值，避免画布拿到 undefined 崩溃 */
+export function normalizeWorkflow(raw: Workflow): Workflow {
+  return {
+    version: Number(raw?.version ?? 1),
+    id: String(raw?.id ?? ""),
+    name: String(raw?.name ?? ""),
+    nodes: (Array.isArray(raw?.nodes) ? raw.nodes : []).map((n) => ({
+      id: String(n.id ?? ""),
+      type: String(n.type ?? ""),
+      x: Number(n.x ?? 0),
+      y: Number(n.y ?? 0),
+      data: (n.data && typeof n.data === "object" ? n.data : {}) as Record<string, unknown>,
+    })),
+    edges: (Array.isArray(raw?.edges) ? raw.edges : []).map((e) => ({
+      id: String(e.id ?? ""),
+      source: String(e.source ?? ""),
+      target: String(e.target ?? ""),
+    })),
+    viewport: {
+      x: Number(raw?.viewport?.x ?? 0),
+      y: Number(raw?.viewport?.y ?? 0),
+      zoom: Number(raw?.viewport?.zoom ?? 1),
+    },
+    created_at: raw?.created_at,
+    updated_at: raw?.updated_at,
+  };
+}
+
+export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
+  list: [],
+  current: null,
+  loading: false,
+  saving: false,
+  dirty: false,
+  errors: [],
+  runId: null,
+  runStatus: "",
+  nodeStates: {},
+  runLogs: [],
+  running: false,
+
+  loadList: async () => {
+    set({ loading: true });
+    try {
+      const r = await sendCommand("workflow.list", {});
+      const list = (Array.isArray(r.workflows) ? r.workflows : []) as WorkflowSummary[];
+      set({ list, loading: false });
+    } catch (e) {
+      set({ loading: false, errors: [`加载工作流列表失败：${errorText(e)}`] });
+    }
+  },
+
+  open: async (id) => {
+    set({ errors: [] });
+    try {
+      const r = await sendCommand("workflow.get", { id });
+      const wf = normalizeWorkflow(r.workflow as Workflow);
+      set({ current: wf, dirty: false });
+      return wf;
+    } catch (e) {
+      set({ current: null, errors: [`打开工作流失败：${errorText(e)}`] });
+      return null;
+    }
+  },
+
+  create: async (name) => {
+    try {
+      const r = await sendCommand("workflow.create", { name: name.trim() });
+      const wf = normalizeWorkflow(r.workflow as Workflow);
+      set({ current: wf, dirty: false, errors: [] });
+      await get().loadList();
+      return wf;
+    } catch (e) {
+      set({ errors: [`新建工作流失败：${errorText(e)}`] });
+      return null;
+    }
+  },
+
+  rename: async (id, name) => {
+    try {
+      await sendCommand("workflow.rename", { id, name: name.trim() });
+      const cur = get().current;
+      if (cur && cur.id === id) set({ current: { ...cur, name: name.trim() } });
+      await get().loadList();
+      return true;
+    } catch (e) {
+      set({ errors: [`重命名失败：${errorText(e)}`] });
+      return false;
+    }
+  },
+
+  remove: async (id) => {
+    try {
+      await sendCommand("workflow.delete", { id });
+      if (get().current?.id === id) set({ current: null, dirty: false });
+      await get().loadList();
+      return true;
+    } catch (e) {
+      set({ errors: [`删除失败：${errorText(e)}`] });
+      return false;
+    }
+  },
+
+  saveCurrent: async (patch) => {
+    const cur = get().current;
+    if (!cur) return false;
+    const workflow: Workflow = { ...cur, ...(patch ?? {}) };
+    set({ saving: true, errors: [] });
+    try {
+      const r = await sendCommand("workflow.save", { workflow });
+      const saved = normalizeWorkflow(r.workflow as Workflow);
+      set({ current: saved, saving: false, dirty: false });
+      await get().loadList();
+      return true;
+    } catch (e) {
+      set({ saving: false, errors: [`保存失败：${errorText(e)}`] });
+      return false;
+    }
+  },
+
+  validateCurrent: async (workflow) => {
+    const target = workflow ?? get().current;
+    if (!target) return ["当前没有打开的工作流"];
+    try {
+      const r = await sendCommand("workflow.validate", { workflow: target });
+      const errors = (Array.isArray(r.errors) ? r.errors : []).map(String);
+      set({ errors });
+      return errors;
+    } catch (e) {
+      const msg = `校验失败：${errorText(e)}`;
+      set({ errors: [msg] });
+      return [msg];
+    }
+  },
+
+  startRun: async (id) => {
+    if (get().running) return false;
+    // 运行开始清空上一轮状态；节点默认回到等待
+    set({
+      runId: null,
+      runStatus: "running",
+      nodeStates: {},
+      runLogs: [],
+      running: true,
+      errors: [],
+    });
+    try {
+      const r = await sendCommand("workflow.run", { id });
+      const runId = String(r.run_id ?? "");
+      if (runId) set({ runId });
+      return true;
+    } catch (e) {
+      const msg = `启动运行失败：${errorText(e)}`;
+      set({
+        running: false,
+        runStatus: "failed",
+        errors: [msg],
+        runLogs: [...get().runLogs, makeRunLog(msg, {
+          level: "error",
+          nodeStatus: "failed",
+        })],
+      });
+      return false;
+    }
+  },
+
+  stopRun: async () => {
+    const { runId, running } = get();
+    if (!runId || !running) return;
+    try {
+      await sendCommand("workflow.cancel", { run_id: runId });
+      set({
+        runLogs: [...get().runLogs, makeRunLog("已请求停止运行", {
+          nodeStatus: "cancelled",
+        })],
+      });
+    } catch (e) {
+      set({ errors: [`停止运行失败：${errorText(e)}`] });
+    }
+  },
+
+  loadLatestRun: async (id) => {
+    const before = get();
+    if (!before.current || before.current.id !== id) return;
+    // 切换工作流时先清掉上一份状态：旧工作流可能仍在后台运行，但不能显示在新页面上
+    set({ runId: null, runStatus: "", nodeStates: {}, runLogs: [], running: false });
+    try {
+      const r = await sendCommand("workflow.status", { id });
+      const st = get();
+      // 期间已经开始新运行 / 切换了工作流：不要用旧快照覆盖
+      if (st.running) return;
+      if (!st.current || st.current.id !== id) return;
+      const run = (r.run ?? null) as WorkflowRunSnapshot | null;
+      if (!run) {
+        // 等待期间已经收到运行事件：保留实时状态
+        if (st.runId) return;
+        set({ runId: null, runStatus: "", nodeStates: {}, runLogs: [], running: false });
+        return;
+      }
+      const runId = String(run.run_id ?? "");
+      if (st.runId && runId && st.runId !== runId) return;
+      // 同一运行已通过事件进入终态：避免用较早的快照回退状态
+      const terminal = st.runStatus === "success"
+        || st.runStatus === "failed"
+        || st.runStatus === "cancelled";
+      if (st.runId === runId && terminal) return;
+      const { nodeStates, runLogs } = buildRunState(run);
+      const status = normalizeRunStatus(run.status, "failed");
+      set({
+        runId,
+        runStatus: status,
+        nodeStates,
+        runLogs,
+        running: status === "running",
+      });
+    } catch (e) {
+      set({ errors: [`加载运行状态失败：${errorText(e)}`] });
+    }
+  },
+
+  setCurrent: (workflow) => set({ current: workflow, dirty: false }),
+
+  markDirty: () => set({ dirty: true }),
+}));
+
+let _workflowBound = false;
+
+/** 订阅 workflow.changed 刷新列表（列表/编辑页挂载时调用，返回解绑函数） */
+export function bindWorkflowEvents(): () => void {
+  if (_workflowBound) return () => {};
+  _workflowBound = true;
+  const unsubscribe = subscribeEvent("workflow.changed", () => {
+    void useWorkflowStore.getState().loadList();
+  });
+  return () => {
+    unsubscribe();
+    _workflowBound = false;
+  };
+}
+
+let _runBound = false;
+
+/** 订阅运行事件（仅当前工作流生效；编辑页挂载时调用，返回解绑函数） */
+export function bindWorkflowRunEvents(): () => void {
+  if (_runBound) return () => {};
+  _runBound = true;
+  const unsubscribers = [
+    subscribeEvent("workflow.run.started", (p) => {
+      handleRunStarted((p ?? {}) as Record<string, unknown>);
+    }),
+    subscribeEvent("workflow.node.updated", (p) => {
+      handleNodeUpdated((p ?? {}) as Record<string, unknown>);
+    }),
+    subscribeEvent("workflow.run.finished", (p) => {
+      handleRunFinished((p ?? {}) as Record<string, unknown>);
+    }),
+  ];
+  return () => {
+    unsubscribers.forEach((off) => off());
+    _runBound = false;
+  };
+}

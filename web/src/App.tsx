@@ -11,6 +11,9 @@ import { HomePage } from "./pages/HomePage";
 const ToolCanvas = lazy(() => import("./pages/ToolCanvas").then((m) => ({ default: m.ToolCanvas })));
 /** 内置浏览器页同样懒加载：仅在打开「链接打开」类工具时才需要 */
 const BrowserPage = lazy(() => import("./pages/BrowserPage").then((m) => ({ default: m.BrowserPage })));
+/** 工作流：列表与画布编辑共用同一个懒加载 chunk（列表/节点面板/编辑器一并按需加载） */
+const WorkflowListPage = lazy(() => import("./pages/WorkflowPage").then((m) => ({ default: m.WorkflowListPage })));
+const WorkflowEditorPage = lazy(() => import("./pages/WorkflowPage").then((m) => ({ default: m.WorkflowEditorPage })));
 
 /** 懒块加载中的占位（本地 127.0.0.1 毫秒级；用已有样式类，不引入额外 CSS） */
 function PageLoader() {
@@ -39,6 +42,9 @@ export default function App() {
           <Route path="tools/:menu/:nav" element={<ToolCanvas />} />
           {/* 内置浏览器：/browser/:menu/:name（多标签常驻，iframe 按标签挂载） */}
           <Route path="browser/:menu/:name" element={<BrowserPage />} />
+          {/* 工作流：列表 + 节点画布编辑（数据在 data/workflows，不进 config.json） */}
+          <Route path="workflows" element={<WorkflowListPage />} />
+          <Route path="workflows/:id" element={<WorkflowEditorPage />} />
           <Route path="*" element={<PlaceholderPage title="404" hint="路由不存在" />} />
         </Route>
       </Routes>
