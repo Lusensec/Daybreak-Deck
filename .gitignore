@@ -49,3 +49,7 @@ smoke_*.png
 # 运行时数据（WebView2 持久化缓存、本地构建 venv）
 data/
 .venv_perf/
+
+# 本地工程辅助目录（CI 工作流 / Agent 规格文档，不随仓库分发）
+.github/
+.trae/
