@@ -652,11 +652,16 @@ function BrowserTabButton({ tab, active, barRef, onOpen, onClose }: {
       <button
         className={"nav-bar-row__btn" + (active ? " active" : "") + (hoverMe ? " drop-target" : "")}
         data-detach-btn={key}
-        title={`${tab.url}\n拖动可脱离为子窗口`}
+        title={
+          detached
+            ? `${tab.url}\n已脱离为子窗口（点击仅切换到该标签页，子窗口保持不变；关闭子窗口或点页面内「还原」才会收回）`
+            : `${tab.url}\n拖动可脱离为子窗口`
+        }
         onPointerDown={startDrag}
         onClick={(e) => {
           if (suppressClick()) { e.preventDefault(); return; }
-          if (detached) { e.preventDefault(); closeFloat(key); return; }
+          // v2.3.27：已脱离的标签点击只切到该标签页（主窗口显示「已脱离」占位），
+          // 不收回子窗口——收回只能由关闭子窗口或页面内「点击还原」触发
           onOpen();
         }}
       >

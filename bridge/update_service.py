@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.26"
+APP_VERSION = "2.3.27"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.27":
+"""
+已脱离浏览器标签：
+1、点击顶部「已脱离」的浏览器标签只切换到该标签页（主窗口显示「已脱离」占位），不再收回子窗口
+2、只有关闭脱离的子窗口，或在原页面占位中点击「还原」，才会把同一个页面收回主窗口
+""",
     "v2.3.26":
 """
 工具右键与删除确认：
