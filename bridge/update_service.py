@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.28"
+APP_VERSION = "2.3.29"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.29":
+"""
+首页星标：
+1、工具已加入首页时，工具卡左上角图标右侧显示五角星，便于快速识别
+2、加入/移除首页后星标自动同步刷新
+""",
     "v2.3.28":
 """
 已脱离浏览器标签（二）：

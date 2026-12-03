@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { Loader2, Plus, X } from "lucide-react";
+import { Loader2, Plus, Star, X } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { launchTool } from "../features/browser/launch";
@@ -440,7 +440,7 @@ export function ToolCanvas() {
                 ((t.启动方式 === "下载链接" || t.启动方式 === "链接打开") ? " tool-btn--link" : "") +
                 (i === dragIdx ? " tool-btn--dragging" : "")
               }
-              title={`${t.启动方式} · ${t.工具路径}${t.工具使用 ? "\n用途：" + t.工具使用 : ""}${!t.active ? "\n（路径不存在，已置灰）" : ""}\n按住拖动可排序；右键更多操作`}
+              title={`${t.启动方式} · ${t.工具路径}${pins.has(`${menu}::${t.工具名称}`) ? "\n★ 已加入首页" : ""}${t.工具使用 ? "\n用途：" + t.工具使用 : ""}${!t.active ? "\n（路径不存在，已置灰）" : ""}\n按住拖动可排序；右键更多操作`}
               onClick={() => {
                 if (clickSuppressed.current) return; // 拖拽松手后的那次 click
                 if (!t.active || busy !== "") return;
@@ -453,7 +453,12 @@ export function ToolCanvas() {
               }}
             >
               <span className="tool-btn__top">
-                {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <ToolIcon name={t.图标} />}
+                <span className="tool-btn__lead">
+                  {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <ToolIcon name={t.图标} />}
+                  {pins.has(`${menu}::${t.工具名称}`) ? (
+                    <Star size={11} strokeWidth={2.2} className="tool-btn__pin" aria-label="已加入首页" />
+                  ) : null}
+                </span>
                 <span className="tool-btn__run">{t.启动方式}</span>
               </span>
               <span className="tool-btn__name">{t.工具名称}</span>

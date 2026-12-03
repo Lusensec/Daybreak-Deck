@@ -121,6 +121,14 @@
   width: 100%;
   gap: 8px;
 }
+/* 左上角图标组：工具图标 + 「已加入首页」星标 */
+.tool-btn__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+.tool-btn__pin { color: var(--accent); flex: 0 0 auto; }
 /* 工具级自定义图标（14px，与默认 Package 图标同尺寸；未设置时前端渲染箱子图标） */
 .tool-btn__icon {
   width: 14px;
