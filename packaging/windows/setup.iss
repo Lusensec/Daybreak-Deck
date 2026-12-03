@@ -47,7 +47,9 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 [Files]
 ; v2.2.3：排除运行时生成的 WebView2 用户缓存（data\）与日志——本地真机验证后这些目录会
 ; 长大到数十 MB，打进安装包既增大体积又把验证机的浏览器状态带给所有用户（首次启动自动重建）。
-Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "data\*,daybreak.log"
+; v3.0.2：排除 config\ —— 升级安装绝不覆盖用户的菜单/工具配置；首次运行由 run_bridge.py
+; 从 _internal\config 种子复制（已存在则跳过）。
+Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "data\*,config\*,daybreak.log,daybreak.log.*"
 
 [Icons]
 Name: "{group}\Daybreak Toolbox"; Filename: "{app}\DaybreakToolbox.exe"

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.0.1"
+APP_VERSION = "3.0.2"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.0.2":
+"""
+修复：
+1、修复安装包启动时出现黑色控制台窗口的问题（改用无控制台窗口构建）
+2、修复升级安装覆盖用户配置导致菜单/工具丢失的问题：安装包不再覆盖已有 config，仅首次安装写入默认配置
+3、清理项目根目录历史安装包、构建缓存与临时文件
+""",
     "v3.0.1":
 """
 工作流体验升级与 AI 接入：
