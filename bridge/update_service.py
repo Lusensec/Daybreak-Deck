@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.30"
+APP_VERSION = "3.0.0"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.0.0":
+"""
+工作流画布（全新）：
+1、新增独立「工作流」入口，与原有「菜单 → 导航 → 工具」画布并存；节点画布支持拖拽、连线、缩放平移与保存
+2、节点类型：开始/结束、工具触发、命令执行（捕获 stdout/stderr）、HTTP 请求、延时，以及内置浏览器节点（打开网页、等待元素、点击、输入、提取、执行 JS、截图）
+3、工作流后台执行，节点状态与日志实时推送，支持停止运行；变量 ${节点.字段} 可在节点间传递
+4、浏览器会话独立复用登录态，可在画布内预览；浏览器节点仅 Windows 支持
+""",
     "v2.3.30":
 """
 导航栏拖拽：

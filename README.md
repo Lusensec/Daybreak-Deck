@@ -6,7 +6,7 @@
 
 ### 把常用工具、脚本与网页入口，收进一个桌面应用
 
-[![版本](https://img.shields.io/badge/version-v2.3.30-orange)](https://github.com/Lusensec/Daybreak-Toolbox/releases)
+[![版本](https://img.shields.io/badge/version-v3.0.0-orange)](https://github.com/Lusensec/Daybreak-Toolbox/releases)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](requirements.txt)
 [![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-green)]()
 [![许可](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -23,6 +23,7 @@
 
 - **桌面应用优先**：双击安装包即用，原生窗口（WebView2 渲染），支持托盘常驻、全局快捷键、开机即用；无需部署服务、无需打开浏览器
 - **不止攻防**：办公效率、资料归档、运维巡检、开发调试、学习笔记、安全测试……只要是「常用的一堆东西」，都能收进来
+- **双工作台**：保留原有「菜单 → 导航 → 工具」工具画布，新增独立的「工作流」画布，用节点把多个工具与浏览器操作串成跨步骤流程
 - **分类自由**：菜单与导航自己定义，色点区分，支持拖拽排序、拖出成独立子窗口
 - **健壮**：绝对 / 相对路径、未安装、链接等多种情况分别处理，路径不存在的工具自动置灰，修好路径即恢复
 
@@ -51,7 +52,8 @@
 | 菜单子窗口 | 顶栏菜单按钮直接拖出成独立子窗口（可拖动/拉伸/双击全屏），子窗口内导航行与主视图同款 |
 | 首页置顶 | 工具右键「加入首页」，固定卡一键启动；已删工具自动剪枝 |
 | 拖拽排序 | 菜单、导航、工具卡均支持拖拽调整顺序，即时持久化 |
-| 内置浏览器 | 链接类工具可在应用内打开（原生 WebView2 嵌入），规避 X-Frame-Options 限制，支持标签管理；可选开启网页调试 |
+| 内置浏览器 | 链接类工具可在应用内打开（原生 WebView2 嵌入），规避 X-Frame-Options 限制，支持标签管理；可选开启网页调试；同一浏览器可作为工作流节点被自动操作 |
+| 工作流画布 | 独立「工作流」入口，节点式编排工具、命令、HTTP、延时与浏览器操作；支持连线、变量传递、实时日志、停止运行与浏览器预览 |
 | 全局快捷键 | 任意键或组合键直达菜单/导航/工具（设置 → 快捷键设置） |
 | 程序内更新 | 对比 GitHub / Gitee 仓库 latest Release，一键下载安装 Windows 安装包（实时进度，装完自动重启） |
 | 外观主题 | 浅色 / 深色 / 跟随系统 |
