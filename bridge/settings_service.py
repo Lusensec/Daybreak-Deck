@@ -3,6 +3,9 @@
 当前键：
   close_to_tray  「关闭后进入最小化」——开启时 顶栏关闭(X) / Alt+F4 → 窗口最小化并驻留托盘
                  （进程常驻，托盘菜单可重新唤回），而非退出进程。默认 False（关闭=退出，旧语义）。
+  browser_devtools 「允许调试内置浏览器网页」——开启时原生 WebView2 的 AreDevToolsEnabled
+                 为 True，且目标网页右键菜单追加「调试页面…」（打开 DevTools 窗口）。
+                 默认 False；仅 Windows 窗口模式（原生 WebView2）生效。
 
 设计对齐 shortcut_service / menu_service：
   - 相对项目根（frozen → exe 旁；开发 → 仓库根），set_root 供测试隔离
@@ -29,6 +32,7 @@ _SETTINGS_PATH = _PROJECT_ROOT / "config" / "settings.json"
 # 默认值（新增键在此扩展）
 _DEFAULTS: Dict[str, Any] = {
     "close_to_tray": False,
+    "browser_devtools": False,
 }
 
 

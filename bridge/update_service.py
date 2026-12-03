@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "2.3.22"
+APP_VERSION = "2.3.23"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v2.3.23":
+"""
+内置浏览器调试开关：
+1、通用设置新增「内置浏览器」分组，可开关「允许调试内置浏览器打开的网页」（默认关闭）
+2、开启后，内置浏览器页面右键菜单出现「调试页面…」，点击即打开 DevTools 调试目标站点；切换即时生效，无需重启
+3、仅 Windows 窗口模式（原生 WebView2）生效；服务模式 / iframe 回退不适用
+""",
     "v2.3.22":
 """
 工具图标与更新记录：

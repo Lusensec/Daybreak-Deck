@@ -29,7 +29,7 @@ def iso_root(tmp_path, monkeypatch):
 
 
 def test_missing_file_defaults(iso_root):
-    assert settings_service.get_all() == {"close_to_tray": False}
+    assert settings_service.get_all() == {"close_to_tray": False, "browser_devtools": False}
 
 
 def test_set_bool_roundtrip(iso_root):
@@ -39,6 +39,14 @@ def test_set_bool_roundtrip(iso_root):
     # 原子写：文件是合法 JSON
     raw = json.loads((iso_root / "config" / "settings.json").read_text(encoding="utf-8"))
     assert raw["close_to_tray"] is True
+
+
+def test_set_devtools_roundtrip(iso_root):
+    """browser_devtools 与 close_to_tray 同为布尔键，可独立读写。"""
+    r = settings_service.set({"browser_devtools": True})
+    assert r["browser_devtools"] is True
+    assert r["close_to_tray"] is False
+    assert settings_service.get_all()["browser_devtools"] is True
 
 
 def test_set_rejects_invalid(iso_root):
@@ -58,7 +66,7 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
     p = iso_root / "config" / "settings.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("{not json", encoding="utf-8")
-    assert settings_service.get_all() == {"close_to_tray": False}
+    assert settings_service.get_all() == {"close_to_tray": False, "browser_devtools": False}
     # 损坏文件仍可被 set 覆盖修复
     assert settings_service.set({"close_to_tray": True})["close_to_tray"] is True
 

@@ -10,6 +10,8 @@
 - 子窗体 `TopLevel=False` 挂到 pywebview 主窗体，坐标用物理像素（DPI 换算由后端完成）；
 - 每个浏览器标签一个子窗体 + WebView2，切换标签只显隐、不销毁，保留页面状态；
 - 所有 WinForms 操作经 `form.Invoke` 切到 UI 线程；
+- 调试：通用设置「允许调试内置浏览器网页」（browser_devtools）开启时，AreDevToolsEnabled
+  为 True，且每次右键在默认菜单追加「调试页面…」→ 打开独立 DevTools 窗口；默认关闭。
 - 任何环境问题（非 Windows / 窗口未就绪 / WebView2 初始化失败）都抛 NativeBrowserError，
   由前端回退到 iframe 方案。
 """
@@ -98,6 +100,16 @@ def _profile_dir() -> str:
     return str(target)
 
 
+def _devtools_enabled() -> bool:
+    """通用设置「允许调试内置浏览器网页」当前值（默认关；读失败按关处理）。"""
+    try:
+        from . import settings_service
+
+        return bool(settings_service.get_all().get("browser_devtools", False))
+    except Exception:
+        return False
+
+
 def _norm_rect(rect: dict) -> tuple[float, float, float, float]:
     try:
         x = float(rect.get("x", 0))
@@ -123,6 +135,7 @@ class _Host:
         self.ready = False
         self.visible = False
         self._pending_url = ""
+        self._menu_refs = ()  # 右键菜单自定义项引用（防 pythonnet 提前回收）
 
         self.container = wf.WinForms.Form()
         # .NET 枚举成员名 None 与 Python 关键字冲突，只能 getattr
@@ -157,9 +170,11 @@ class _Host:
             core = self.view.CoreWebView2
             try:
                 core.NewWindowRequested += self._on_new_window
+                # 「允许调试内置浏览器网页」开关：关时不暴露 DevTools，也不在右键菜单加项
+                core.ContextMenuRequested += self._on_context_menu
                 settings = core.Settings
                 settings.AreDefaultContextMenusEnabled = True
-                settings.AreDevToolsEnabled = False
+                settings.AreDevToolsEnabled = _devtools_enabled()
                 settings.IsStatusBarEnabled = False
                 settings.IsSwipeNavigationEnabled = False
             except Exception as e:
@@ -181,6 +196,37 @@ class _Host:
             print(f"[bridge] 原生浏览器初始化完成 tab={self.tab_id} url={self.url}")
         except Exception as e:
             print(f"[bridge] 原生浏览器 ready 回调异常 tab={self.tab_id}: {e}")
+
+    def _on_context_menu(self, _sender, args) -> None:
+        """右键菜单：开关开启时在默认菜单末尾追加「分隔线 + 调试页面…」。
+
+        每次右键都重新读设置 → 切换开关后无需重建宿主，下次右键立即生效。"""
+        try:
+            if not _devtools_enabled():
+                return
+            from Microsoft.Web.WebView2.Core import CoreWebView2ContextMenuItemKind
+
+            core = self.view.CoreWebView2
+            env = core.Environment
+            sep = env.CreateContextMenuItem("", None, CoreWebView2ContextMenuItemKind.Separator)
+            item = env.CreateContextMenuItem("调试页面…", None, CoreWebView2ContextMenuItemKind.Command)
+            item.CustomItemSelected += self._on_devtools_selected
+            args.MenuItems.Add(sep)
+            args.MenuItems.Add(item)
+            # 持有引用直到下次右键（避免 pythonnet 提前回收导致点击回调丢失）
+            self._menu_refs = (sep, item)
+        except Exception as e:
+            print(f"[bridge] 浏览器右键菜单追加调试项失败（忽略）：{e}")
+
+    def _on_devtools_selected(self, _sender, _args) -> None:
+        """点击「调试页面…」：打开当前页面 DevTools（独立窗口，可重复打开聚焦）。"""
+        try:
+            core = self.view.CoreWebView2
+            core.Settings.AreDevToolsEnabled = True
+            core.OpenDevToolsWindow()
+            print(f"[bridge] 已打开内置浏览器 DevTools tab={self.tab_id} url={self.url}")
+        except Exception as e:
+            print(f"[bridge] 打开 DevTools 失败 tab={self.tab_id}: {e}")
 
     def _on_new_window(self, _sender, args) -> None:
         """target=_blank / window.open：在当前标签内跳转，避免弹出无壳窗口。"""
@@ -441,6 +487,28 @@ def close_all() -> None:
     for host in hosts:
         try:
             _ui(host.form, host.dispose)
+        except Exception:
+            pass
+
+
+def apply_settings() -> None:
+    """通用设置变更后同步到所有存活宿主（目前仅 AreDevToolsEnabled 需要即时应用）。"""
+    if not available():
+        return
+    enabled = _devtools_enabled()
+    with _LOCK:
+        hosts = list(_HOSTS.values())
+    for host in hosts:
+        def _do(h=host):
+            try:
+                core = h.view.CoreWebView2
+                if core is not None:
+                    core.Settings.AreDevToolsEnabled = enabled
+            except Exception:
+                pass
+
+        try:
+            _ui(host.form, _do)
         except Exception:
             pass
 

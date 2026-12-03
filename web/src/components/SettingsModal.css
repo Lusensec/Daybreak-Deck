@@ -805,6 +805,15 @@
   cursor: pointer;
   flex: 0 0 auto;
 }
+/* 内置浏览器调试开关（复选框形态，沿用单选格样式） */
+.radio-opt input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
 .radio-opt:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
 
 /* 程序内一键下载安装 */

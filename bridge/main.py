@@ -426,6 +426,14 @@ def _register_builtin_commands() -> None:
             r = await asyncio.to_thread(_settings_mod.set, p)
         except _settings_mod.SettingsError as e:
             raise BridgeError(e.code, e.message)
+        # 「允许调试内置浏览器网页」切换后，把 AreDevToolsEnabled 同步到已打开的浏览器标签
+        if "browser_devtools" in (p or {}):
+            try:
+                from . import native_browser as _nb_mod
+
+                await asyncio.to_thread(_nb_mod.apply_settings)
+            except Exception:
+                pass
         await _bus.broadcast("settings.changed", r)  # 多客户端同步（第二 webview/浏览器端同显）
         return {"ok": True, **r}
 

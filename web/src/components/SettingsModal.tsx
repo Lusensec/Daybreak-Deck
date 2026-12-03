@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bug } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { AboutDialog } from "./AboutDialog";
 import { ToolIcon } from "./ToolIcon";
@@ -72,6 +72,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   // v2.0.15「关闭后进入最小化」：桥接侧共享偏好（config/settings.json），开启后
   // 顶栏 X / Alt+F4 → 最小化驻留托盘（托盘菜单唤回），而非退出进程；切换即时生效无需重启
   const [closeToTray, setCloseToTray] = useState<boolean | null>(null);
+  // 「允许调试内置浏览器网页」：原生 WebView2 的 AreDevToolsEnabled + 右键「调试页面…」
+  const [browserDevtools, setBrowserDevtools] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
   // 打开定位参数（store 提供，打开后消费一次）：指定标签页 + 工具管理内预选 菜单栏/导航栏
@@ -438,8 +440,15 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   useEffect(() => {
     if (!open) return;
     sendCommand("settings.get", {})
-      .then((r) => setCloseToTray(Boolean((r as { close_to_tray?: boolean }).close_to_tray)))
-      .catch(() => setCloseToTray(false));
+      .then((r) => {
+        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean };
+        setCloseToTray(Boolean(cfg.close_to_tray));
+        setBrowserDevtools(Boolean(cfg.browser_devtools));
+      })
+      .catch(() => {
+        setCloseToTray(false);
+        setBrowserDevtools(false);
+      });
   }, [open]);
 
   if (!open) return null;
@@ -468,6 +477,17 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }, next
       ? "已设为：关闭窗口时最小化到托盘（托盘菜单可唤回）"
       : "已设为：关闭窗口时退出程序");
+  }
+
+  /** 允许调试内置浏览器网页（browser_devtools 存桥接侧 config/settings.json，即时生效） */
+  async function setDevtoolsEnabled(next: boolean) {
+    if (browserDevtools === next) return;
+    await run(async () => {
+      await sendCommand("settings.set", { browser_devtools: next });
+      setBrowserDevtools(next);
+    }, next
+      ? "已允许调试内置浏览器（网页右键菜单将出现「调试页面…」）"
+      : "已关闭内置浏览器调试");
   }
 
   const TABS: { key: TabKey; label: string; icon: React.ComponentType<{ size?: number | string }> }[] = [
@@ -574,6 +594,23 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 </div>
                 <span className="settings-sub__hint">
                   选择「最小化到托盘」后，点顶栏「关闭（×）」或 Alt+F4 时窗口最小化并驻留托盘（托盘菜单「打开…」可重新唤回）；「退出破晓工具箱」为真正的退出。切换即时生效。
+                </span>
+              </div>
+
+              <div className="menu-vis-group">
+                <div className="menu-vis-group__title">内置浏览器</div>
+                {/* 调试开关：开启后目标网页右键菜单出现「调试页面…」，可打开 DevTools */}
+                <label className={"radio-opt" + (browserDevtools === true ? " is-active" : "")}>
+                  <input
+                    type="checkbox"
+                    checked={browserDevtools === true}
+                    disabled={busy || browserDevtools === null}
+                    onChange={(e) => void setDevtoolsEnabled(e.target.checked)}
+                  />
+                  <Bug size={13} /> <span>允许调试内置浏览器打开的网页</span>
+                </label>
+                <span className="settings-sub__hint">
+                  开启后，在内置浏览器页面的右键菜单中会出现「调试页面…」，点击即可打开 DevTools 调试目标站点；默认关闭。仅 Windows 窗口模式（原生 WebView2）生效，服务模式 / iframe 回退不适用。
                 </span>
               </div>
             </div>
