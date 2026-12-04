@@ -8,6 +8,7 @@ import { useSettingsModal } from "../../store/settingsModal";
 import { sendCommand, subscribeEvent } from "../../services/ws";
 import { useShortcutsStore } from "./store";
 import { allSlots, effectiveCombo, eventCombo, SLOT_PANEL, toolDefaults } from "./shortcuts";
+import { confirmLeaveWorkflow } from "../workflow/store";
 
 /** 系统固定菜单栏 → 路由（与 App.tsx 一致）。v2.1.3：固定菜单只剩「首页」，
  *  其余固定功能面板（AI 对话 / 终端管理 / 编解码 / 汉英翻译 / 临时笔记）已移除。 */
@@ -56,7 +57,11 @@ export function GlobalShortcuts() {
       if (!slot) return;
 
       e.preventDefault();
-      dispatchSlot(slot, st, navigate);
+      void (async () => {
+        // 从工作流编辑页离开前先确认未保存修改
+        if (!(await confirmLeaveWorkflow())) return;
+        dispatchSlot(slot, st, navigate);
+      })();
     };
     window.addEventListener("keydown", onKey, true); // capture：先于页面内其它 keydown 处理
     return () => window.removeEventListener("keydown", onKey, true);
@@ -91,7 +96,10 @@ export function GlobalShortcuts() {
         const slot = String((payload as { slot?: unknown } | null)?.slot ?? "");
         if (!slot) return;
         if (useSettingsModal.getState().open) return; // 改键期间不误触发
-        dispatchSlot(slot, useMenuStore.getState(), navigate);
+        void (async () => {
+          if (!(await confirmLeaveWorkflow())) return;
+          dispatchSlot(slot, useMenuStore.getState(), navigate);
+        })();
       }),
     [navigate],
   );

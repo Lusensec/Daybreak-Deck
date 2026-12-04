@@ -9,6 +9,8 @@ import { useMenuStore } from "../features/menu/store";
 import type { MenuInfo } from "../features/menu/store";
 import { useSettingsModal } from "../store/settingsModal";
 import { sendCommand } from "../services/ws";
+import { confirmLeaveWorkflow } from "../features/workflow/store";
+import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
 import { CtxMenu, ctxItemsFor, type CtxState, type CtxTarget } from "./DynamicMenuNav";
 import { promptOpen } from "./PromptDialog";
 import { useToast } from "./toast";
@@ -57,6 +59,9 @@ export function SideNav() {
   const navigate = useNavigate();
   const location = useLocation();
   const workflowActive = location.pathname.startsWith("/workflows");
+  // 「工作流」入口回到上次停留的工作流页面（与其它菜单记忆上次导航页一致）
+  const workflowTabId = useWorkflowTabs((s) => s.activeId);
+  const workflowTo = workflowEntryPath(workflowTabId);
   const openSettings = useSettingsModal((s) => s.openModal);
 
   const [version, setVersion] = useState("");
@@ -147,8 +152,9 @@ export function SideNav() {
     window.addEventListener("blur", teardown);
   }
 
-  /** 打开菜单：上架到顶栏 + 展开导航行 + 跳到首个导航 */
-  function openMenu(m: MenuInfo, nav?: string) {
+  /** 打开菜单：上架到顶栏 + 展开导航行 + 跳到首个导航（离开工作流编辑页前先确认未保存修改） */
+  async function openMenu(m: MenuInfo, nav?: string) {
+    if (!(await confirmLeaveWorkflow())) return;
     const st = useMenuStore.getState();
     st.pinMenu(m.name);
     const target = nav ?? st.navForMenu(m.name);
@@ -165,7 +171,7 @@ export function SideNav() {
       setExpanded((prev) => ({ ...prev, [m.name]: false }));
       return;
     }
-    openMenu(m);
+    void openMenu(m);
   }
 
   const allExpanded = visible.length > 0 && visible.every((m) => expanded[m.name]);
@@ -232,7 +238,7 @@ export function SideNav() {
               if (e.key === "Escape") { setQuery(""); e.currentTarget.blur(); return; }
               if (e.key === "Enter" && searchResults.length > 0) {
                 const r = searchResults[0];
-                openMenu(r.menu, r.nav);
+                void openMenu(r.menu, r.nav);
                 setQuery("");
               }
             }}
@@ -260,7 +266,12 @@ export function SideNav() {
             <button
               className={"side-nav__menu-btn" + (workflowActive ? " is-active" : "")}
               title="工作流画布（节点编排）"
-              onClick={() => navigate("/workflows")}
+              onClick={() => {
+                if (location.pathname === workflowTo) return; // 已在该工作流页：不重复跳转/打扰
+                void (async () => {
+                  if (await confirmLeaveWorkflow()) navigate(workflowTo);
+                })();
+              }}
             >
               <GitBranch size={14} className="side-nav__folder" />
               {collapsed ? null : <span className="side-nav__name">工作流</span>}
@@ -277,7 +288,7 @@ export function SideNav() {
                   key={`${r.menu.name}__${r.nav ?? ""}__${i}`}
                   className="side-nav__search-item"
                   title={r.nav ? `打开「${r.menu.name} / ${r.nav}」` : `打开菜单「${r.menu.name}」`}
-                  onClick={() => { openMenu(r.menu, r.nav); setQuery(""); }}
+                  onClick={() => { void openMenu(r.menu, r.nav); setQuery(""); }}
                 >
                   <span className="side-nav__dot" style={{ background: r.menu.menu_color || "#2980b9" }} />
                   {r.nav ? (

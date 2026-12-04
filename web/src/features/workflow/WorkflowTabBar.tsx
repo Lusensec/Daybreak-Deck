@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Loader2, Plus, X } from "lucide-react";
-import { useWorkflowStore } from "./store";
+import { useWorkflowStore, confirmLeaveWorkflow } from "./store";
 import type { WorkflowSummary } from "./store";
 import { useWorkflowTabs } from "./tabs";
 import { useToast } from "../../components/toast";
-import { confirmOpen } from "../../components/ConfirmDialog";
 
 /** 工作流顶部标签栏：固定「全部工作流」+ 已打开工作流标签（类似浏览器标签页） */
 export function WorkflowTabBar() {
@@ -44,15 +43,7 @@ export function WorkflowTabBar() {
 
   async function confirmDiscard(): Promise<boolean> {
     if (!dirty || !current) return true;
-    const ok = await confirmOpen({
-      title: "放弃未保存的修改？",
-      message: "当前工作流有未保存的修改，继续操作后这些修改会丢失。",
-      danger: true,
-      confirmText: "放弃修改",
-      cancelText: "继续编辑",
-    });
-    if (ok) useWorkflowStore.setState({ dirty: false });
-    return ok;
+    return confirmLeaveWorkflow();
   }
 
   async function openList() {

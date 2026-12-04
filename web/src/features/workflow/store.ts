@@ -1,9 +1,12 @@
 import { create } from "zustand";
 import { sendCommand, subscribeEvent } from "../../services/ws";
+import { confirmChoice } from "../../components/ConfirmDialog";
 
 /** 工作流节点类型（与 bridge/workflow_service.py 的数据模型一致） */
 export type WorkflowNodeType =
   | "start" | "end" | "tool" | "command" | "http" | "delay"
+  | "llm" | "image_ai" | "video_ai" | "audio_ai"
+  | "code" | "if" | "loop" | "batch" | "aggregate" | "async_task"
   | "browser_open" | "browser_wait" | "browser_click" | "browser_input"
   | "browser_extract" | "browser_js" | "browser_screenshot";
 
@@ -19,6 +22,8 @@ export interface WorkflowEdge {
   id: string;
   source: string;
   target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
 }
 
 export interface WorkflowViewport {
@@ -53,9 +58,12 @@ export type RunStatus =
 /** 单个节点的运行态 */
 export interface NodeRunState {
   status: RunStatus;
+  input: unknown;
   output: unknown;
   error: unknown;
   logs: string[];
+  startedAt?: string;
+  finishedAt?: string;
 }
 
 /** 运行日志时间线条目 */
@@ -80,9 +88,12 @@ export interface WorkflowRunSnapshot {
     id: string;
     type: string;
     status: string;
+    input?: unknown;
     output?: unknown;
     error?: unknown;
     logs?: string[];
+    started_at?: string | null;
+    finished_at?: string | null;
   }>;
   variables?: Record<string, unknown>;
 }
@@ -105,15 +116,21 @@ function normalizeRunStatus(value: unknown, fallback: RunStatus = "pending"): Ru
 
 function toNodeRunState(raw: {
   status?: unknown;
+  input?: unknown;
   output?: unknown;
   error?: unknown;
   logs?: unknown;
+  started_at?: unknown;
+  finished_at?: unknown;
 }): NodeRunState {
   return {
     status: normalizeRunStatus(raw.status),
+    input: raw.input ?? null,
     output: raw.output ?? null,
     error: raw.error ?? null,
     logs: Array.isArray(raw.logs) ? raw.logs.map(String) : [],
+    startedAt: typeof raw.started_at === "string" ? raw.started_at : undefined,
+    finishedAt: typeof raw.finished_at === "string" ? raw.finished_at : undefined,
   };
 }
 
@@ -220,7 +237,8 @@ function handleNodeUpdated(payload: Record<string, unknown>): void {
   if (!raw || typeof raw !== "object") return;
   const node = raw as {
     id?: unknown; type?: unknown; status?: unknown;
-    output?: unknown; error?: unknown; logs?: unknown;
+    input?: unknown; output?: unknown; error?: unknown; logs?: unknown;
+    started_at?: unknown; finished_at?: unknown;
   };
   const nodeId = String(node.id ?? "");
   if (!nodeId) return;
@@ -297,8 +315,8 @@ interface WorkflowStore {
   saveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport">>) => Promise<boolean>;
   /** 调用后端图校验（check_tools=true；工具引用失效也会被指出） */
   validateCurrent: (workflow?: Workflow) => Promise<string[]>;
-  /** 启动运行：先清空上一轮状态，返回是否成功拿到 run 任务 */
-  startRun: (id: string) => Promise<boolean>;
+  /** 启动运行：先清空上一轮状态，返回是否成功拿到 run 任务；inputs 为开始节点运行参数 */
+  startRun: (id: string, inputs?: Record<string, string>) => Promise<boolean>;
   /** 请求停止当前运行（实际结束以 workflow.run.finished 为准） */
   stopRun: () => Promise<void>;
   /** 页面加载/切换工作流时恢复最近一次运行状态 */
@@ -446,7 +464,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     }
   },
 
-  startRun: async (id) => {
+  startRun: async (id, inputs) => {
     if (get().running) return false;
     // 运行开始清空上一轮状态；节点默认回到等待
     set({
@@ -458,7 +476,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       errors: [],
     });
     try {
-      const r = await sendCommand("workflow.run", { id });
+      const r = await sendCommand("workflow.run", { id, inputs: inputs ?? {} });
       const runId = String(r.run_id ?? "");
       if (runId) set({ runId });
       return true;
@@ -536,9 +554,45 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   markDirty: () => set({ dirty: true }),
 }));
 
-let _workflowBound = false;
+/** 编辑页注册的「用画布最新状态保存」实现：画布节点/连线在编辑页本地 state，
+ *  store 里的 current 可能落后，离开确认的「保存跳转」必须走这里。 */
+let _canvasSaver: (() => Promise<boolean>) | null = null;
 
-/** 订阅 workflow.changed 刷新列表（列表/编辑页挂载时调用，返回解绑函数） */
+/** 编辑页挂载时注册、卸载时传 null 注销 */
+export function setWorkflowCanvasSaver(fn: (() => Promise<boolean>) | null): void {
+  _canvasSaver = fn;
+}
+
+/**
+ * 离开工作流前的未保存修改守卫：
+ * 有未保存修改时弹确认框，三种选择：
+ *  - 「继续编辑」→ 返回 false（留在原页）
+ *  - 「放弃修改」→ 清除 dirty 并返回 true
+ *  - 「保存跳转」→ 用画布最新状态保存成功后返回 true（保存失败则返回 false）
+ * 顶栏/侧栏/动态菜单等所有离开工作流编辑页的入口在跳转前都调用它。
+ */
+export async function confirmLeaveWorkflow(): Promise<boolean> {
+  const { dirty, current } = useWorkflowStore.getState();
+  if (!dirty || !current) return true;
+  const choice = await confirmChoice({
+    title: "放弃未保存的修改？",
+    message: "当前工作流有未保存的修改，继续操作后这些修改会丢失。",
+    danger: true,
+    confirmText: "放弃修改",
+    cancelText: "继续编辑",
+    saveText: "保存跳转",
+  });
+  if (choice === "cancel") return false;
+  if (choice === "save") {
+    // 画布 nodes/edges 在编辑页本地 state，必须由编辑页注册的保存器取最新值
+    const saved = _canvasSaver ? await _canvasSaver() : await useWorkflowStore.getState().saveCurrent();
+    return saved;
+  }
+  useWorkflowStore.setState({ dirty: false });
+  return true;
+}
+
+let _workflowBound = false;/** 订阅 workflow.changed 刷新列表（列表/编辑页挂载时调用，返回解绑函数） */
 export function bindWorkflowEvents(): () => void {
   if (_workflowBound) return () => {};
   _workflowBound = true;

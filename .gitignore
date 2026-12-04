@@ -12,6 +12,7 @@ uploads/
 
 # 用户本地配置（含 API key / 凭证等敏感信息，不随仓库分发）
 config/ai.json
+config/llm.json
 config/bridge_secrets.json
 # SSH 主机表（config/ssh_hosts.json 内含明文 SSH 密码，严禁随仓库分发）
 config/ssh_hosts.json

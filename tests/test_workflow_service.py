@@ -82,10 +82,12 @@ def test_create_get(iso_root):
 
     got = ws.get_workflow(wf["id"])
     assert got["name"] == "我的流程"
-    assert len(got["nodes"]) == 1
+    assert len(got["nodes"]) == 2
     start = got["nodes"][0]
     assert start["type"] == "start"
     assert (start["x"], start["y"]) == (120, 120)
+    end = got["nodes"][1]
+    assert end["type"] == "end"
     assert got["edges"] == []
     assert got["viewport"] == {"x": 0, "y": 0, "zoom": 1}
 
@@ -97,7 +99,7 @@ def test_list(iso_root):
     assert {i["id"] for i in items} == {a["id"], b["id"]}
     by_id = {i["id"]: i for i in items}
     assert by_id[a["id"]]["name"] == "A"
-    assert all(i["node_count"] == 1 for i in items)
+    assert all(i["node_count"] == 2 for i in items)
 
 
 def test_rename(iso_root):
@@ -180,6 +182,14 @@ def test_validate_missing_start(iso_root):
     assert any("开始节点" in e for e in errors)
 
 
+def test_validate_multiple_start_and_end_allowed(iso_root):
+    """支持多入口 / 多出口：多个开始、结束节点不算错误。"""
+    errors = ws.validate_workflow(_wf(
+        [_node("s1", "start"), _node("s2", "start"),
+         _node("e1", "end"), _node("e2", "end")], []))
+    assert errors == []
+
+
 def test_validate_duplicate_node_id(iso_root):
     errors = ws.validate_workflow(_wf([_node("s", "start"), _node("s")], []))
     assert any("重复" in e for e in errors)
@@ -229,8 +239,16 @@ def test_validate_tool_node_missing_data(iso_root):
 
 # ---- 执行引擎 ----
 def _persist(nodes: list, edges: list) -> dict:
-    """创建并保存一个真实工作流文件（执行引擎按 id 读取）。"""
+    """创建并保存一个真实工作流文件（执行引擎按 id 读取）。
+
+    画布要求固定一个结束节点：测试未提供时自动补一个并接到链尾。
+    """
     wf = ws.create_workflow("执行测试")
+    if not any(isinstance(n, dict) and n.get("type") == "end" for n in nodes):
+        end_id = "autoend"
+        nodes = [*nodes, _node(end_id, "end")]
+        tail = edges[-1]["target"] if edges else nodes[0]["id"]
+        edges = [*edges, {"id": "autoend-edge", "source": tail, "target": end_id}]
     wf["nodes"] = nodes
     wf["edges"] = edges
     return ws.save_workflow(wf)
@@ -755,3 +773,200 @@ def test_delete_workflow_ignores_release_failure(iso_root, monkeypatch, win32):
     wf = ws.create_workflow("待删")
     assert ws.delete_workflow(wf["id"]) == {"deleted": wf["id"]}
     assert not (iso_root / "data" / "workflows" / f"{wf['id']}.json").exists()
+
+
+# ---- 业务逻辑系统节点 ----
+def _code_wf(code: str, wid: str = "code1") -> dict:
+    return _wf([_node("s", "start"), _node("c", "code", code=code),
+                _node("e", "end")], _chain("s", "c", "e"), wid=wid)
+
+
+def test_code_node_output(iso_root):
+    base = _code_wf("print('code-ok')")
+    wf = _persist(base["nodes"], base["edges"])
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    out = run["nodes"]["c"]["output"]
+    assert run["status"] == "success"
+    assert "code-ok" in out["stdout"] and out["exit_code"] == 0
+
+
+def test_code_node_main_returns_json(iso_root):
+    """主函数约定：params 注入 + main() 返回值展开为节点输出（嵌套对象/数组保留）。"""
+    code = (
+        "async function main() {\n"
+        "  return { key0: params.input + params.input, key1: ['a', 'b'], key2: { key21: 'hi' } };\n"
+        "}\n"
+    )
+    wf = _persist(
+        [_node("s", "start"), _node("c", "code", code=code, language="javascript",
+                                    input_vars=[{"name": "input", "type": "string", "value": "ab"}]),
+         _node("e", "end")],
+        _chain("s", "c", "e"),
+    )
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    out = run["nodes"]["c"]["output"]
+    assert out["key0"] == "abab"
+    assert out["key1"] == ["a", "b"]
+    assert out["key2"] == {"key21": "hi"}
+
+
+def test_if_branch_skips_other_branch(iso_root):
+    nodes = [
+        _node("s", "start", variables=[{"name": "n", "value": 5, "type": "number"}]),
+        _node("f", "if", left="${s.n}", operator=">", right="2"),
+        _node("yes", "delay", seconds=0.01),
+        _node("no", "delay", seconds=0.01),
+        _node("e", "end"),
+    ]
+    edges = [
+        {"id": "e0", "source": "s", "target": "f"},
+        {"id": "e1", "source": "f", "target": "yes", "sourceHandle": "true"},
+        {"id": "e2", "source": "f", "target": "no", "sourceHandle": "false"},
+        {"id": "e3", "source": "yes", "target": "e"},
+        {"id": "e4", "source": "no", "target": "e"},
+    ]
+    wf = _persist(nodes, edges)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["f"]["output"]["branch"] == "true"
+    assert run["nodes"]["yes"]["status"] == "success"
+    assert run["nodes"]["no"]["status"] == "skipped"
+
+
+def test_loop_batch_and_aggregate(iso_root):
+    loop_body = {"nodes": [_node("lc", "code", code="print('${loop.item}')")], "edges": []}
+    batch_body = {"nodes": [_node("bc", "code", code="print('${batch.index}')")], "edges": []}
+    nodes = [
+        _node("s", "start"),
+        _node("g", "aggregate", items=[{"name": "x", "value": "ok"}]),
+        _node("l", "loop", items='["a","b"]', max_iterations=10, body=loop_body),
+        _node("b", "batch", items='["p","q"]', concurrency=2, body=batch_body),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "g", "l", "b", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["g"]["output"] == {"x": "ok"}
+    assert run["nodes"]["l"]["output"]["count"] == 2
+    assert "a" in run["nodes"]["l"]["output"]["results"][0]["lc"]["stdout"]
+    assert run["nodes"]["l"]["output"]["last"] == run["nodes"]["l"]["output"]["results"][1]
+    assert run["nodes"]["b"]["output"]["count"] == 2
+    assert "1" in run["nodes"]["b"]["output"]["results"][1]["bc"]["stdout"]
+    assert run["nodes"]["b"]["output"]["last"] == run["nodes"]["b"]["output"]["results"][1]
+
+
+def test_loop_subflow_start_end_bridge(iso_root):
+    """子画布开始节点映射循环项，结束节点把子画布结果回传给外层。"""
+    body = {
+        "nodes": [
+            _node("ls", "start", variables=[
+                {"name": "cur", "type": "string", "value": "${loop.item}"},
+            ]),
+            _node("lc", "code", code="print('${ls.cur}')"),
+            _node("le", "end", return_items=[{"name": "out", "value": "${lc.stdout}"}]),
+        ],
+        "edges": _chain("ls", "lc", "le"),
+    }
+    nodes = [
+        _node("s", "start"),
+        _node("l", "loop", items='["a","b"]', max_iterations=10, body=body),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "l", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    out = run["nodes"]["l"]["output"]
+    assert out["count"] == 2
+    assert "a" in out["results"][0]["le"]["out"]
+    assert "b" in out["results"][1]["le"]["out"]
+    assert out["last"] == out["results"][1]
+
+
+def test_loop_by_count(iso_root):
+    """指定循环次数：按 count 执行，item 为当前序号。"""
+    body = {"nodes": [_node("lc", "code", code="print('${loop.index}')")], "edges": []}
+    nodes = [
+        _node("s", "start"),
+        _node("l", "loop", loop_type="count", count=3, max_iterations=10, body=body),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "l", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    out = run["nodes"]["l"]["output"]
+    assert out["count"] == 3
+    for i in range(3):
+        assert str(i) in out["results"][i]["lc"]["stdout"]
+    assert out["last"] == out["results"][2]
+
+
+def test_loop_infinite_uses_safety_limit(iso_root):
+    """无限循环：未手动停止时按最大循环次数安全上限结束。"""
+    body = {"nodes": [_node("dc", "delay", seconds=0.001)], "edges": []}
+    nodes = [
+        _node("s", "start"),
+        _node("l", "loop", loop_type="infinite", max_iterations=3, body=body),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "l", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["l"]["output"]["count"] == 3
+
+
+def test_llm_node_interpolates_prompt_and_returns_content(iso_root, monkeypatch):
+    """AI 对话节点：提示词先插值，再调用模型并回传 content/model/usage。"""
+    captured: dict = {}
+
+    def fake_chat(prompt, **kwargs):
+        captured["prompt"] = prompt
+        captured.update(kwargs)
+        return {"content": f"回复：{prompt}", "model": "fake-model", "usage": {"total_tokens": 8}}
+
+    monkeypatch.setattr(ws.llm_service, "chat", fake_chat)
+    nodes = [
+        _node("s", "start", variables=[{"name": "topic", "type": "string", "value": "日报"}]),
+        _node("a", "llm", prompt="请写${s.topic}", system_prompt="你是助手", temperature=0.3, max_tokens=128, timeout=30),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "a", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    out = run["nodes"]["a"]["output"]
+    assert out["content"] == "回复：请写日报"
+    assert out["model"] == "fake-model"
+    assert out["usage"]["total_tokens"] == 8
+    assert captured["prompt"] == "请写日报"
+    assert captured["system_prompt"] == "你是助手"
+    assert captured["temperature"] == 0.3
+    assert captured["max_tokens"] == 128
+
+
+def test_image_video_audio_nodes_dispatch(iso_root, monkeypatch):
+    """图片 / 视频 / 音频模型节点能按类型分派并回传各自输出字段。"""
+    monkeypatch.setattr(
+        ws.llm_service, "generate_image",
+        lambda *a, **k: {"url": "https://img", "b64_json": "", "revised_prompt": ""},
+    )
+    monkeypatch.setattr(
+        ws.llm_service, "generate_video",
+        lambda *a, **k: {"url": "https://vid", "task_id": "t1", "status": "completed"},
+    )
+    monkeypatch.setattr(
+        ws.llm_service, "generate_audio",
+        lambda *a, **k: {"path": "/tmp/a.mp3", "format": "mp3", "model": "fake"},
+    )
+    nodes = [
+        _node("s", "start"),
+        _node("i", "image_ai", prompt="一只猫", size="1024x1024", n=1),
+        _node("v", "video_ai", prompt="一段海浪", size="1280x720", seconds=2),
+        _node("a", "audio_ai", text="你好", voice="alloy", format="mp3"),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "i", "v", "a", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["i"]["output"]["url"] == "https://img"
+    assert run["nodes"]["v"]["output"]["task_id"] == "t1"
+    assert run["nodes"]["a"]["output"]["path"] == "/tmp/a.mp3"

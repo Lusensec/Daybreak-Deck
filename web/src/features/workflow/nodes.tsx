@@ -1,10 +1,13 @@
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import {
-  Camera, Clock, Code2, Flag, Globe, Keyboard, LoaderCircle,
-  MousePointerClick, Play, ScanText, Send, Terminal, Wrench,
+  AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, Flag,
+  GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Repeat, ScanText, Send,
+  Terminal, Video, Wrench, XCircle, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useMenuStore } from "../menu/store";
+import { useWorkflowStore } from "./store";
 import type { WorkflowNodeType } from "./store";
 
 /** React Flow 节点数据：__status 由运行引擎（Task 9）写入 */
@@ -14,7 +17,7 @@ export interface NodeData extends Record<string, unknown> {
 
 export type FlowNode = Node<NodeData, string>;
 
-export type NodeCategory = "system" | "tool" | "browser";
+export type NodeCategory = "system" | "tool" | "ai" | "browser";
 
 export interface NodeMeta {
   type: WorkflowNodeType;
@@ -27,6 +30,7 @@ export interface NodeMeta {
 export const CATEGORY_LABEL: Record<NodeCategory, string> = {
   system: "系统节点",
   tool: "工具节点",
+  ai: "AI 模型",
   browser: "浏览器节点",
 };
 
@@ -41,8 +45,62 @@ export const STATUS_LABEL: Record<string, string> = {
 
 /** 节点类型元数据：中文名 / 图标 / 分类 / 默认 data（与后端节点 data 结构对齐） */
 export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
-  start: { type: "start", label: "开始", category: "system", icon: Play, defaultData: {} },
-  end: { type: "end", label: "结束", category: "system", icon: Flag, defaultData: {} },
+  start: { type: "start", label: "开始", category: "system", icon: Play, defaultData: { variables: [] } },
+  end: {
+    type: "end", label: "结束", category: "system", icon: Flag,
+    defaultData: { return_mode: "vars", return_items: [] },
+  },
+  code: {
+    type: "code", label: "代码运行", category: "system", icon: Code2,
+    defaultData: {
+      language: "javascript",
+      code: `async function main() {
+    // 构建输出对象
+    const ret = {
+        "key0": params.input + params.input, // 拼接两次入参 input 的值
+        "key1": ["hello", "world"], // 输出一个数组
+        "key2": { // 输出一个Object
+            "key21": "hi"
+        },
+    };
+
+    return ret;
+}`,
+      timeout: 30,
+      input_vars: [{ name: "input", type: "string", value: "" }],
+      output_vars: [
+        { name: "key0", type: "string" },
+        { name: "key1", type: "array" },
+        {
+          name: "key2", type: "object",
+          children: [{ name: "key21", type: "string" }],
+        },
+      ],
+    },
+  },
+  if: {
+    type: "if", label: "IF 选择器", category: "system", icon: GitBranch,
+    defaultData: { left: "", operator: "==", right: "" },
+  },
+  loop: {
+    type: "loop", label: "循环", category: "system", icon: Repeat,
+    defaultData: {
+      loop_type: "array", items: "", count: 1, max_iterations: 100,
+      body: { nodes: [], edges: [] },
+    },
+  },
+  batch: {
+    type: "batch", label: "批处理", category: "system", icon: Layers,
+    defaultData: { items: "", concurrency: 3, body: { nodes: [], edges: [] } },
+  },
+  aggregate: {
+    type: "aggregate", label: "变量聚合", category: "system", icon: Combine,
+    defaultData: { items: [{ name: "Group1", value: "" }] },
+  },
+  async_task: {
+    type: "async_task", label: "异步任务", category: "system", icon: Zap,
+    defaultData: { timeout: 60, body: { nodes: [], edges: [] } },
+  },
   tool: { type: "tool", label: "工具", category: "tool", icon: Wrench, defaultData: { menu: "", name: "" } },
   command: {
     type: "command", label: "命令", category: "tool", icon: Terminal,
@@ -53,6 +111,35 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
     defaultData: { method: "GET", url: "", headers: "", body: "", timeout: 15 },
   },
   delay: { type: "delay", label: "延时", category: "tool", icon: Clock, defaultData: { seconds: 1 } },
+  llm: {
+    type: "llm", label: "AI 对话", category: "ai", icon: Bot,
+    defaultData: {
+      prompt: "", system_prompt: "", model: "",
+      temperature: 0.7, max_tokens: 2048,
+      base_url: "", api_key: "", timeout: 120,
+    },
+  },
+  image_ai: {
+    type: "image_ai", label: "图片模型", category: "ai", icon: ImageIcon,
+    defaultData: {
+      prompt: "", model: "", size: "1024x1024", n: 1,
+      base_url: "", api_key: "", timeout: 180,
+    },
+  },
+  video_ai: {
+    type: "video_ai", label: "视频模型", category: "ai", icon: Video,
+    defaultData: {
+      prompt: "", model: "", size: "1280x720", seconds: 4,
+      base_url: "", api_key: "", timeout: 600,
+    },
+  },
+  audio_ai: {
+    type: "audio_ai", label: "音频模型", category: "ai", icon: AudioLines,
+    defaultData: {
+      text: "", voice: "alloy", format: "mp3", model: "",
+      base_url: "", api_key: "", timeout: 180,
+    },
+  },
   browser_open: {
     type: "browser_open", label: "打开网页", category: "browser", icon: Globe,
     defaultData: { url: "", timeout: 30 },
@@ -85,10 +172,16 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
 
 /** 节点面板按分类展示的顺序 */
 export const NODE_ORDER: WorkflowNodeType[] = [
-  "start", "end", "tool", "command", "http", "delay",
+  "start", "end",
+  "code", "if", "loop", "batch", "aggregate", "async_task",
+  "tool", "command", "http", "delay",
+  "llm", "image_ai", "video_ai", "audio_ai",
   "browser_open", "browser_wait", "browser_click", "browser_input",
   "browser_extract", "browser_js", "browser_screenshot",
 ];
+
+/** 添加节点面板：开始/结束节点也允许新增（支持多入口 / 多出口） */
+export const PALETTE_ORDER: WorkflowNodeType[] = NODE_ORDER;
 
 function text(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -99,6 +192,40 @@ export function nodeSummary(type: string, data: Record<string, unknown>): string
   switch (type) {
     case "start": return "流程入口";
     case "end": return "流程出口";
+    case "code": {
+      const code = text(data.code);
+      return code ? code.split("\n")[0].slice(0, 36) : "未配置代码";
+    }
+    case "if": {
+      const left = text(data.left);
+      const op = text(data.operator) || "==";
+      const right = text(data.right);
+      return left || right ? `${left || "?"} ${op} ${right || "?"}` : "未配置条件";
+    }
+    case "loop": {
+      const body = data.body as { nodes?: unknown[] } | undefined;
+      const count = Array.isArray(body?.nodes) ? body.nodes.length : 0;
+      const mode = text(data.loop_type) || "array";
+      const base = mode === "count" ? `循环 ${Number(data.count ?? 1)} 次`
+        : mode === "infinite" ? "无限循环"
+          : `循环 ${text(data.items) || "未配置数组"}`;
+      return `${base} · 子节点 ${count}`;
+    }
+    case "batch":
+    case "async_task": {
+      const body = data.body as { nodes?: unknown[] } | undefined;
+      const count = Array.isArray(body?.nodes) ? body.nodes.length : 0;
+      const base = type === "batch" ? `批处理 ${text(data.items) || "未配置数组"}`
+        : "异步分支";
+      return `${base} · 子节点 ${count}`;
+    }
+    case "aggregate": {
+      const items = Array.isArray(data.items) ? data.items : [];
+      const names = items
+        .map((v) => (v && typeof v === "object" ? String((v as Record<string, unknown>).name ?? "") : ""))
+        .filter(Boolean);
+      return names.length ? names.join("、") : "未配置聚合变量";
+    }
     case "tool": {
       const menu = text(data.menu);
       const name = text(data.name);
@@ -107,6 +234,23 @@ export function nodeSummary(type: string, data: Record<string, unknown>): string
     case "command": return text(data.command) || "未配置命令";
     case "http": return `${text(data.method) || "GET"} ${text(data.url) || "未配置 URL"}`;
     case "delay": return `${Number(data.seconds ?? 1)} 秒`;
+    case "llm": {
+      const prompt = text(data.prompt);
+      const model = text(data.model) || "默认模型";
+      return `${model} · ${prompt ? prompt.slice(0, 36) : "未配置提示词"}`;
+    }
+    case "image_ai": {
+      const prompt = text(data.prompt);
+      return `图片 · ${prompt ? prompt.slice(0, 36) : "未配置提示词"}`;
+    }
+    case "video_ai": {
+      const prompt = text(data.prompt);
+      return `视频 · ${prompt ? prompt.slice(0, 36) : "未配置提示词"}`;
+    }
+    case "audio_ai": {
+      const content = text(data.text);
+      return `音频 · ${content ? content.slice(0, 36) : "未配置文本"}`;
+    }
     case "browser_open": return text(data.url) || "未配置 URL";
     case "browser_wait":
     case "browser_click":
@@ -124,8 +268,275 @@ export function nodeSummary(type: string, data: Record<string, unknown>): string
   }
 }
 
+/** 节点卡片上的运行状态色条：状态 → 文案 / 图标 */
+const RUN_ICON: Record<string, LucideIcon> = {
+  running: LoaderCircle,
+  success: CheckCircle2,
+  failed: XCircle,
+  cancelled: CircleSlash,
+  skipped: CircleSlash,
+};
+
+const RUN_LABEL: Record<string, string> = {
+  running: "运行中",
+  success: "运行成功",
+  failed: "运行失败",
+  cancelled: "运行取消",
+  skipped: "已跳过",
+};
+
+function fmtDuration(start?: string, end?: string): string {
+  if (!start) return "";
+  const s = new Date(start).getTime();
+  const e = end ? new Date(end).getTime() : Date.now();
+  if (Number.isNaN(s) || Number.isNaN(e) || e < s) return "";
+  const ms = e - s;
+  if (ms < 950) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}s`;
+  return `${(ms / 60_000).toFixed(1)}min`;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** 单层值的展示（字符串带引号、布尔/数字高亮） */
+function ScalarValue({ value }: { value: unknown }) {
+  if (value === null || value === undefined) return <span className="wf-jt__null">null</span>;
+  if (typeof value === "string") return <span className="wf-jt__str">{`"${value}"`}</span>;
+  if (typeof value === "boolean") return <span className="wf-jt__bool">{String(value)}</span>;
+  if (typeof value === "number") return <span className="wf-jt__num">{String(value)}</span>;
+  return <span className="wf-jt__str">{String(value)}</span>;
+}
+
+/** 可折叠 JSON 树（对齐 coze 节点输出的 key: value / 数组计数 形式） */
+function JsonNode({ name, value, depth = 0 }: { name?: string; value: unknown; depth?: number }) {
+  const container = isPlainObject(value) || Array.isArray(value);
+  const [open, setOpen] = useState(depth < 1);
+  const entries: [string, unknown][] = Array.isArray(value)
+    ? value.map((v, i) => [String(i), v] as [string, unknown])
+    : isPlainObject(value) ? Object.entries(value) : [];
+  const label = name !== undefined ? <span className="wf-jt__key">{name}</span> : null;
+
+  if (!container) {
+    return (
+      <div className="wf-jt__row">
+        {label}
+        {name !== undefined ? <span className="wf-jt__sep">:</span> : null}
+        <ScalarValue value={value} />
+      </div>
+    );
+  }
+  if (entries.length === 0) {
+    return (
+      <div className="wf-jt__row">
+        {label}
+        {name !== undefined ? <span className="wf-jt__sep">:</span> : null}
+        <span className="wf-jt__null">{Array.isArray(value) ? "[ ]" : "{ }"}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="wf-jt__node">
+      <button
+        type="button"
+        className="wf-jt__row wf-jt__row--toggle nodrag nopan"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+      >
+        <ChevronRight size={11} className={`wf-jt__chev${open ? " is-open" : ""}`} />
+        {label}
+        {name !== undefined ? <span className="wf-jt__sep">:</span> : null}
+        <span className="wf-jt__count">
+          {Array.isArray(value) ? `[${entries.length}]` : `{${entries.length}}`}
+        </span>
+      </button>
+      {open ? (
+        <div className="wf-jt__children">
+          {entries.map(([k, v]) => (
+            <JsonNode key={k} name={k} value={v} depth={depth + 1} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** 输入区展示内容：开始节点展示变量值，结束节点展示返回配置，其余展示节点参数 */
+function buildInputView(type: string, data: Record<string, unknown>): Record<string, unknown> {
+  if (type === "start") {
+    const out: Record<string, unknown> = {};
+    for (const v of Array.isArray(data.variables) ? data.variables : []) {
+      if (v && typeof v === "object") {
+        const o = v as Record<string, unknown>;
+        const name = String(o.name ?? "").trim();
+        if (name) out[name] = o.value ?? "";
+      }
+    }
+    return out;
+  }
+  if (type === "end") {
+    if (String(data.return_mode ?? "vars") === "text") {
+      return { 返回文本: String(data.return_text ?? "") };
+    }
+    const out: Record<string, unknown> = {};
+    for (const it of Array.isArray(data.return_items) ? data.return_items : []) {
+      if (it && typeof it === "object") {
+        const o = it as Record<string, unknown>;
+        const name = String(o.name ?? "").trim();
+        if (name) out[name] = o.value ?? "";
+      }
+    }
+    return out;
+  }
+  return Object.fromEntries(Object.entries(data).filter(([k]) => !k.startsWith("__")));
+}
+
+function isEmptyContainer(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length === 0;
+  if (isPlainObject(v)) return Object.keys(v).length === 0;
+  return true;
+}
+
+/** 小节标题（带复制） */
+function RunSectionTitle({ title, data }: { title: string; data: unknown }) {
+  const [copied, setCopied] = useState(false);
+  function copy(e: ReactMouseEvent) {
+    e.stopPropagation();
+    const text = typeof data === "string" ? data : JSON.stringify(data ?? null, null, 2);
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    }).catch(() => {});
+  }
+  return (
+    <div className="wf-noderun__title">
+      <span>{title}</span>
+      <button
+        type="button"
+        className="wf-noderun__copy nodrag nopan"
+        title="复制"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={copy}
+      >
+        {copied ? <Check size={10} /> : <Copy size={10} />}
+      </button>
+    </div>
+  );
+}
+
+/** 节点下方可展开的运行状态（输入 / 输出 / 错误） */
+function NodeRunPanel({ nodeId, type, input }: {
+  nodeId: string;
+  type: string;
+  input: Record<string, unknown>;
+}) {
+  const state = useWorkflowStore((s) => s.nodeStates[nodeId]);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const hasState = state != null;
+
+  /**
+   * 结果框内的滚轮：在输入/输出区域内滚动内容，绝不让事件冒泡去缩放画布。
+   * 修复点：此前滚到内容底部后继续滚动会「漏」给画布触发缩放——
+   * 现在只要指针位于结果框正文内就始终阻止冒泡；最近的可滚动容器还能滚就滚，
+   * 滚到边界后由浏览器钳制，不再传递给 React Flow。
+   * 依赖 hasState：面板 div 只在有运行状态时渲染，首次挂载时 rootRef 可能仍为空，
+   * 需要在其出现后重新挂载监听器。
+   */
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target || !root.contains(target)) return;
+      // 标题栏区域不吃滚轮（保留画布缩放），正文（输入/输出框及空白）一律拦截
+      if (!target.closest(".wf-noderun__body")) return;
+      const dy = e.deltaY;
+      if (Math.abs(dy) < 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      // 从光标处向上找最近一个可纵向滚动的容器（box）
+      let el: HTMLElement | null = target as HTMLElement;
+      while (el && el !== root) {
+        const cs = window.getComputedStyle(el);
+        const oy = cs.overflowY;
+        if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 1) {
+          el.scrollTop += dy; // 到达边界时浏览器自动钳制，画布不再响应
+          break;
+        }
+        el = el.parentElement;
+      }
+    };
+    root.addEventListener("wheel", onWheel, { passive: false });
+    return () => root.removeEventListener("wheel", onWheel);
+  }, [hasState]);
+
+  if (!state) return null;
+
+  const status = state.status;
+  const Icon = RUN_ICON[status] ?? LoaderCircle;
+  const duration = fmtDuration(state.startedAt, state.finishedAt);
+  const errObj = state.error as { code?: string; message?: string } | null;
+  const errorText = errObj
+    ? [errObj.code, errObj.message].filter(Boolean).join(" · ")
+    : (state.error ? String(state.error) : "");
+  const inputView = buildInputView(type, isPlainObject(state.input) ? state.input : input);
+  const hasInput = Object.keys(inputView).length > 0;
+  const hasOutput = state.output != null && !isEmptyContainer(state.output);
+
+  return (
+    <div ref={rootRef} className={`wf-noderun wf-noderun--${status}`}>
+      <button
+        type="button"
+        className="wf-noderun__head nodrag nopan"
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+        title={open ? "收起运行详情" : "展开运行详情"}
+      >
+        <Icon size={14} className={status === "running" ? "spin" : ""} />
+        <span className="wf-noderun__label">{RUN_LABEL[status] ?? status}</span>
+        {duration ? <span className="wf-noderun__time">{duration}</span> : null}
+        <ChevronDown size={14} className={`wf-noderun__chev${open ? " is-open" : ""}`} />
+      </button>
+      {open ? (
+        <div className="wf-noderun__body nodrag nopan" onMouseDown={(e) => e.stopPropagation()}>
+          <section className="wf-noderun__sec">
+            <RunSectionTitle title="输入" data={inputView} />
+            {hasInput ? (
+              <div className="wf-jt wf-noderun__box">
+                {Object.entries(inputView).map(([k, v]) => (
+                  <JsonNode key={k} name={k} value={v} />
+                ))}
+              </div>
+            ) : (
+              <div className="wf-noderun__box wf-noderun__box--empty">（无输入）</div>
+            )}
+          </section>
+          <section className="wf-noderun__sec">
+            <RunSectionTitle title="输出" data={errorText || state.output} />
+            {errorText ? (
+              <div className="wf-noderun__box wf-noderun__box--error">{errorText}</div>
+            ) : hasOutput ? (
+              <div className="wf-jt wf-noderun__box">
+                {Array.isArray(state.output)
+                  ? <JsonNode value={state.output} />
+                  : isPlainObject(state.output)
+                    ? Object.entries(state.output).map(([k, v]) => <JsonNode key={k} name={k} value={v} />)
+                    : <JsonNode value={state.output} />}
+              </div>
+            ) : (
+              <div className="wf-noderun__box wf-noderun__box--empty">（无输出）</div>
+            )}
+          </section>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** 自定义节点：按 type 展示中文名与图标，按 data.__status 展示运行状态色 */
-export function WorkflowNodeCard({ type, data }: NodeProps<FlowNode>) {
+export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
   const meta = NODE_META[type as WorkflowNodeType];
   const label = meta?.label ?? type ?? "节点";
   const category = meta?.category ?? "tool";
@@ -142,18 +553,28 @@ export function WorkflowNodeCard({ type, data }: NodeProps<FlowNode>) {
   }
 
   return (
-    <div
-      className={`wf-node wf-node--${category} wf-node--status-${status}`}
-      title={`${label} · ${STATUS_LABEL[status] ?? status}\n${summary}`}
-    >
-      {type !== "start" ? <Handle type="target" position={Position.Left} /> : null}
-      <div className="wf-node__head">
-        <Icon size={13} />
-        <span className="wf-node__label">{label}</span>
-        {refMissing ? <span className="wf-node__badge">引用失效</span> : null}
+    <div className="wf-nodewrap">
+      <div
+        className={`wf-node wf-node--${category} wf-node--status-${status}`}
+        title={`${label} · ${STATUS_LABEL[status] ?? status}\n${summary}`}
+      >
+        {type !== "start" ? <Handle type="target" position={Position.Left} /> : null}
+        <div className="wf-node__head">
+          <Icon size={13} />
+          <span className="wf-node__label">{label}</span>
+          {refMissing ? <span className="wf-node__badge">引用失效</span> : null}
+        </div>
+        <div className="wf-node__summary">{summary}</div>
+        {type === "if" ? (
+          <>
+            <Handle id="true" type="source" position={Position.Right} style={{ top: "34%" }} />
+            <Handle id="false" type="source" position={Position.Right} style={{ top: "72%" }} />
+            <span className="wf-node__branch wf-node__branch--true">是</span>
+            <span className="wf-node__branch wf-node__branch--false">否</span>
+          </>
+        ) : type !== "end" ? <Handle type="source" position={Position.Right} /> : null}
       </div>
-      <div className="wf-node__summary">{summary}</div>
-      {type !== "end" ? <Handle type="source" position={Position.Right} /> : null}
+      <NodeRunPanel nodeId={id} type={String(type ?? "")} input={data} />
     </div>
   );
 }

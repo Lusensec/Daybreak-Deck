@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Outlet, NavLink, useLocation } from "react-router";
+import { Outlet, NavLink, useLocation, useNavigate } from "react-router";
 import { Maximize, Copy, Minus, X } from "lucide-react";
 import { useTheme } from "../theme/ThemeProvider";
 import { connectBridge, disconnectBridge, useConnStore, sendCommand, fetchBridgeToken, subscribeEvent } from "../services/ws";
@@ -14,6 +14,8 @@ import { useSettingsModal } from "../store/settingsModal";
 import { bindMenuEvents, useMenuStore, isFixedVisible } from "../features/menu/store";
 import { FIXED_MENUS } from "../features/menu/fixedMenus";
 import { useBrowserStore } from "../features/browser/store";
+import { confirmLeaveWorkflow } from "../features/workflow/store";
+import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
 import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
@@ -44,6 +46,7 @@ function FixedNavButton({ to, label, end, barRef, onCtx }: {
   barRef: React.RefObject<HTMLElement | null>;
   onCtx: (e: React.MouseEvent, name: string) => void;
 }) {
+  const navigate = useNavigate();
   const { startDrag, suppressClick, ghost } = useDetachDrag({
     name: label,
     key: label,
@@ -73,7 +76,11 @@ function FixedNavButton({ to, label, end, barRef, onCtx }: {
         onPointerDown={startDrag}
         onClick={(e) => {
           if (suppressClick()) { e.preventDefault(); return; }
-          if (detached) { e.preventDefault(); closeFloat(label); }
+          if (detached) { e.preventDefault(); closeFloat(label); return; }
+          e.preventDefault();
+          void (async () => {
+            if (await confirmLeaveWorkflow()) navigate(to);
+          })();
         }}
         onContextMenu={(e) => { e.preventDefault(); onCtx(e, label); }}
       >
@@ -95,6 +102,7 @@ export default function AppShell() {
   const [booting, setBooting] = useState(BRIDGE_HOSTED);
   const { open: settingsOpen, closeModal } = useSettingsModal();
   const location = useLocation();
+  const navigate = useNavigate();
   const menuNavRef = useRef<HTMLElement>(null);
   const topBarRef = useRef<HTMLElement>(null); // 顶栏参照 rect（判定「栏内/栏外」脱离边界）
   useWheelScrollHorizontal(menuNavRef);
@@ -110,6 +118,9 @@ export default function AppShell() {
   const browserTabs = useBrowserStore((s) => s.tabs);
   const browserActiveId = useBrowserStore((s) => s.activeId);
   const browserTab = browserTabs.find((t) => t.id === browserActiveId) ?? browserTabs[0];
+  // 「工作流」入口回到上次停留的工作流页面（与其它顶部菜单记忆上次导航页一致）
+  const workflowTabId = useWorkflowTabs((s) => s.activeId);
+  const workflowTo = workflowEntryPath(workflowTabId);
 
   // ---- 自定义窗口控件（v2.0.8 起窗口形态为无边框：顶栏驱动 移动/最大化/拉伸/关闭；非窗口形态不渲染）----
   const [windowed, setWindowed] = useState(false);
@@ -451,11 +462,18 @@ export default function AppShell() {
           ) : null}
           {/* 固定入口「工作流」：独立路由 /workflows，不参与拖出脱离、不写 config.json */}
           <NavLink
-            to="/workflows"
+            to={workflowTo}
             className={"nav-link" + (location.pathname.startsWith("/workflows") ? " active" : "")}
             draggable={false}
             onDragStart={(e) => e.preventDefault()}
             title="工作流画布（节点编排）"
+            onClick={(e) => {
+              e.preventDefault();
+              if (location.pathname === workflowTo) return; // 已在该工作流页：不重复跳转/打扰
+              void (async () => {
+                if (await confirmLeaveWorkflow()) navigate(workflowTo);
+              })();
+            }}
           >
             工作流
           </NavLink>
@@ -470,6 +488,13 @@ export default function AppShell() {
               draggable={false}
               onDragStart={(e) => e.preventDefault()}
               title="内置浏览器（已打开的链接工具）"
+              onClick={(e) => {
+                e.preventDefault();
+                const to = `/browser/${encodeURIComponent(browserTab.menu)}/${encodeURIComponent(browserTab.name)}`;
+                void (async () => {
+                  if (await confirmLeaveWorkflow()) navigate(to);
+                })();
+              }}
             >
               浏览器
             </NavLink>
@@ -532,7 +557,7 @@ export default function AppShell() {
           {/* 导航栏行：顶栏正下方第二行（v2.2.2 起位于内容列顶部，仅覆盖内容区宽度） */}
           <NavBarRow />
 
-          <main className={"content" + (location.pathname.startsWith("/browser") ? " content--flush" : "")}>
+          <main className={"content" + (location.pathname.startsWith("/browser") || location.pathname.startsWith("/workflows") ? " content--flush" : "")}>
           <Outlet />
 
         {/* 生产（bridge 自托管）模式下确实断开时给出明确提示（连接中/重连中由状态栏提示） */}

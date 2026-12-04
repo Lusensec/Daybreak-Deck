@@ -89,3 +89,8 @@ export const useWorkflowTabs = create<WorkflowTabsState>((set, get) => {
     },
   };
 });
+
+/** 「工作流」入口落点：优先回到上次激活的工作流标签，没有标签（停在列表页）则回列表页 */
+export function workflowEntryPath(activeId: string): string {
+  return activeId ? `/workflows/${encodeURIComponent(activeId)}` : "/workflows";
+}

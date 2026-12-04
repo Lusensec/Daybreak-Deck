@@ -7,7 +7,7 @@
   api_key        API Key（仅保存在本机配置文件）
   model          模型名
   temperature    0 ~ 2
-  max_tokens     1 ~ 131072
+  max_tokens     >= 1（不设上限，由用户决定）
   system_prompt  默认系统提示词
 
 约定与 settings_service 一致：相对项目根（frozen → exe 旁）、原子写、
@@ -23,6 +23,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict
 
@@ -45,7 +46,6 @@ _DEFAULTS: Dict[str, Any] = {
 }
 
 _PROVIDERS = ("deepseek", "openai", "custom")
-_MAX_TOKENS_LIMIT = 131072
 
 _write_guard = threading.Lock()
 
@@ -116,8 +116,8 @@ def _coerce(key: str, value: Any) -> Any:
                 raise LLMError("LLM_INVALID", "temperature 必须在 0 ~ 2 之间")
             return round(number, 2)
         if key == "max_tokens":
-            if not 1 <= number <= _MAX_TOKENS_LIMIT:
-                raise LLMError("LLM_INVALID", f"max_tokens 必须在 1 ~ {_MAX_TOKENS_LIMIT} 之间")
+            if number < 1:
+                raise LLMError("LLM_INVALID", "max_tokens 必须大于等于 1")
             return int(number)
         return number
     if not isinstance(value, str):
@@ -214,3 +214,293 @@ def test_connection(override: dict | None = None) -> dict:
     except (json.JSONDecodeError, ValueError):
         pass
     return {"ok": True, "latency_ms": latency_ms, "model": model, "reply": reply}
+
+
+def chat(
+    prompt: str,
+    system_prompt: str = "",
+    model: str = "",
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    timeout: float = 60.0,
+) -> dict:
+    """单轮对话：返回 {content, model, usage}；配置错误/接口错误统一抛 LLMError。"""
+    text_prompt = str(prompt or "").strip()
+    if not text_prompt:
+        raise LLMError("LLM_EMPTY_PROMPT", "提示词不能为空")
+    cfg = get_config()
+    if not bool(cfg.get("enabled")):
+        raise LLMError("LLM_DISABLED", "请先在「设置 → AI 模型」中启用 AI 能力")
+    api_key = str(cfg.get("api_key") or "").strip()
+    if not api_key:
+        raise LLMError("LLM_NO_API_KEY", "请先填写 API Key")
+    model_name = str(model or cfg.get("model") or "").strip()
+    if not model_name:
+        raise LLMError("LLM_NO_MODEL", "请先填写模型名")
+    temp = cfg.get("temperature") if temperature is None else _coerce("temperature", temperature)
+    tokens = cfg.get("max_tokens") if max_tokens is None else _coerce("max_tokens", max_tokens)
+    sys_text = str(system_prompt or "").strip() or str(cfg.get("system_prompt") or "").strip()
+    messages = []
+    if sys_text:
+        messages.append({"role": "system", "content": sys_text})
+    messages.append({"role": "user", "content": text_prompt})
+    body = {
+        "model": model_name,
+        "messages": messages,
+        "temperature": temp,
+        "max_tokens": tokens,
+        "stream": False,
+    }
+    try:
+        req_timeout = max(1.0, float(timeout))
+    except (TypeError, ValueError):
+        req_timeout = 60.0
+    req = urllib.request.Request(
+        _endpoint(str(cfg.get("base_url") or "")),
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", errors="replace")[:500]
+        except Exception:  # noqa: BLE001
+            pass
+        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
+    except urllib.error.URLError as e:
+        raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
+    except (OSError, ValueError) as e:
+        raise LLMError("LLM_NETWORK_ERROR", f"请求模型接口失败：{e}") from None
+    try:
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+    except (json.JSONDecodeError, ValueError):
+        raise LLMError("LLM_BAD_RESPONSE", f"模型返回非 JSON：{raw[:200]!r}") from None
+    choices = parsed.get("choices") if isinstance(parsed, dict) else None
+    if not isinstance(choices, list) or not choices:
+        err = parsed.get("error") if isinstance(parsed, dict) else None
+        detail = err.get("message") if isinstance(err, dict) else str(parsed)[:300]
+        raise LLMError("LLM_BAD_RESPONSE", f"模型返回异常：{detail}")
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    content = str(message.get("content") or "") if isinstance(message, dict) else ""
+    usage = parsed.get("usage") if isinstance(parsed, dict) else None
+    return {
+        "content": content,
+        "model": str((parsed.get("model") if isinstance(parsed, dict) else "") or model_name),
+        "usage": usage if isinstance(usage, dict) else {},
+    }
+
+
+def _api_root(base_url: str) -> str:
+    """把不同的 OpenAI 兼容路径统一还原成接口根地址。"""
+    base = str(base_url or "").strip().rstrip("/")
+    for suffix in ("/chat/completions", "/images/generations", "/audio/speech", "/videos"):
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
+    return base
+
+
+def _resolve_remote(base_url: str, api_key: str, model: str) -> tuple[str, str, str]:
+    cfg = get_config()
+    if not bool(cfg.get("enabled")):
+        raise LLMError("LLM_DISABLED", "请先在「设置 → AI 模型」中启用 AI 能力")
+    key = str(api_key or cfg.get("api_key") or "").strip()
+    if not key:
+        raise LLMError("LLM_NO_API_KEY", "请先填写 API Key")
+    root = _api_root(str(base_url or cfg.get("base_url") or ""))
+    if not root:
+        raise LLMError("LLM_NO_BASE_URL", "请先填写接口地址")
+    name = str(model or cfg.get("model") or "").strip()
+    if not name:
+        raise LLMError("LLM_NO_MODEL", "请先填写模型名")
+    return root, key, name
+
+
+def _request(
+    method: str,
+    url: str,
+    api_key: str,
+    timeout: float,
+    body: dict | None = None,
+) -> tuple[bytes, str]:
+    data = None
+    headers = {"Authorization": f"Bearer {api_key}"}
+    if body is not None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout))) as resp:
+            return resp.read(), resp.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", errors="replace")[:500]
+        except Exception:  # noqa: BLE001
+            pass
+        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
+    except urllib.error.URLError as e:
+        raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
+    except (OSError, ValueError) as e:
+        raise LLMError("LLM_NETWORK_ERROR", f"请求模型接口失败：{e}") from None
+
+
+def _request_json(
+    method: str,
+    url: str,
+    api_key: str,
+    timeout: float,
+    body: dict | None = None,
+) -> dict:
+    raw, _ = _request(method, url, api_key, timeout, body)
+    try:
+        parsed = json.loads(raw.decode("utf-8", errors="replace"))
+    except (json.JSONDecodeError, ValueError):
+        raise LLMError("LLM_BAD_RESPONSE", f"模型返回非 JSON：{raw[:200]!r}") from None
+    if not isinstance(parsed, dict):
+        raise LLMError("LLM_BAD_RESPONSE", "模型返回格式异常")
+    return parsed
+
+
+def generate_image(
+    prompt: str,
+    model: str = "",
+    size: str = "1024x1024",
+    n: int = 1,
+    base_url: str = "",
+    api_key: str = "",
+    timeout: float = 180.0,
+) -> dict:
+    """OpenAI 兼容图片生成：POST /images/generations。"""
+    text = str(prompt or "").strip()
+    if not text:
+        raise LLMError("LLM_EMPTY_PROMPT", "图片提示词不能为空")
+    root, key, name = _resolve_remote(base_url, api_key, model)
+    try:
+        count = max(1, min(10, int(n)))
+    except (TypeError, ValueError):
+        count = 1
+    data = _request_json("POST", f"{root}/images/generations", key, timeout, {
+        "model": name,
+        "prompt": text,
+        "n": count,
+        "size": str(size or "1024x1024"),
+    })
+    items = data.get("data")
+    first = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+    if not first:
+        err = data.get("error")
+        detail = err.get("message") if isinstance(err, dict) else str(data)[:300]
+        raise LLMError("LLM_BAD_RESPONSE", f"图片模型未返回结果：{detail}")
+    return {
+        "url": str(first.get("url") or ""),
+        "b64_json": str(first.get("b64_json") or ""),
+        "revised_prompt": str(first.get("revised_prompt") or ""),
+    }
+
+
+def generate_audio(
+    text: str,
+    voice: str = "alloy",
+    fmt: str = "mp3",
+    model: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    timeout: float = 180.0,
+) -> dict:
+    """OpenAI 兼容语音合成：POST /audio/speech，音频保存到 data/workflow-assets。"""
+    content = str(text or "").strip()
+    if not content:
+        raise LLMError("LLM_EMPTY_TEXT", "音频文本不能为空")
+    root, key, name = _resolve_remote(base_url, api_key, model)
+    suffix = str(fmt or "mp3").strip().lstrip(".") or "mp3"
+    raw, _ = _request("POST", f"{root}/audio/speech", key, timeout, {
+        "model": name,
+        "input": content,
+        "voice": str(voice or "alloy"),
+        "response_format": suffix,
+    })
+    if not raw:
+        raise LLMError("LLM_BAD_RESPONSE", "音频模型返回了空内容")
+    assets = _PROJECT_ROOT / "data" / "workflow-assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(assets), suffix=".tmp")
+    target = assets / f"audio-{uuid.uuid4().hex}.{suffix}"
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return {"path": str(target), "format": suffix, "model": name}
+
+
+def _video_url(data: dict) -> str:
+    for key in ("url", "video_url", "output_url"):
+        value = data.get(key)
+        if isinstance(value, str) and value:
+            return value
+    for key in ("output", "data"):
+        container = data.get(key)
+        if isinstance(container, dict):
+            for sub in ("url", "video_url"):
+                value = container.get(sub)
+                if isinstance(value, str) and value:
+                    return value
+    return ""
+
+
+def generate_video(
+    prompt: str,
+    model: str = "",
+    size: str = "1280x720",
+    seconds: int = 4,
+    base_url: str = "",
+    api_key: str = "",
+    timeout: float = 600.0,
+) -> dict:
+    """OpenAI 兼容视频生成：POST /videos，必要时轮询 /videos/{id}。"""
+    text = str(prompt or "").strip()
+    if not text:
+        raise LLMError("LLM_EMPTY_PROMPT", "视频提示词不能为空")
+    root, key, name = _resolve_remote(base_url, api_key, model)
+    try:
+        duration = max(1, int(seconds))
+    except (TypeError, ValueError):
+        duration = 4
+    data = _request_json("POST", f"{root}/videos", key, min(float(timeout), 120.0), {
+        "model": name,
+        "prompt": text,
+        "size": str(size or "1280x720"),
+        "seconds": duration,
+    })
+    task_id = str(data.get("id") or data.get("task_id") or "")
+    status = str(data.get("status") or "").lower()
+    url = _video_url(data)
+    deadline = time.monotonic() + max(10.0, float(timeout))
+    while (
+        task_id and not url
+        and status not in ("failed", "error", "cancelled", "canceled")
+        and time.monotonic() < deadline
+    ):
+        time.sleep(2)
+        data = _request_json("GET", f"{root}/videos/{task_id}", key, min(60.0, float(timeout)))
+        status = str(data.get("status") or "").lower()
+        url = _video_url(data)
+    if status in ("failed", "error", "cancelled", "canceled"):
+        err = data.get("error")
+        detail = err.get("message") if isinstance(err, dict) else str(data)[:300]
+        raise LLMError("LLM_BAD_RESPONSE", f"视频生成失败：{detail}")
+    if not url and not task_id:
+        raise LLMError("LLM_BAD_RESPONSE", "视频模型未返回任务或结果地址")
+    return {"url": url, "task_id": task_id, "status": status or "completed"}

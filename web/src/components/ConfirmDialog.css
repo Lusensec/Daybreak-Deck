@@ -104,6 +104,13 @@
   color: #fff;
 }
 .confirm-dialog__btn.danger:hover { filter: brightness(1.08); }
+/* 绿色附加动作（如「保存跳转」）：位于「放弃修改」右侧 */
+.confirm-dialog__btn.save {
+  border-color: var(--success);
+  background: var(--success);
+  color: #fff;
+}
+.confirm-dialog__btn.save:hover { filter: brightness(1.12); color: #fff; }
 .confirm-dialog__btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

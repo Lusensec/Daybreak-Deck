@@ -1,21 +1,22 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
 import {
-  addEdge, Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow,
+  addEdge, Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow, SelectionMode,
   useEdgesState, useNodesState,
-  type Connection, type Edge,
+  type Connection, type Edge, type FinalConnectionState,
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ChevronDown, ChevronRight, Copy, GitBranch, Loader2, Map as MapIcon, Maximize, Monitor, MousePointer2, Pencil, Play, Plus, Save, Search, ShieldCheck, Square, Terminal, Trash2, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Braces, Check, ChevronDown, ChevronRight, Copy, FileText, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Monitor, MousePointer2, Pencil, Play, Plus, Save, Search, Settings, ShieldCheck, Square, Trash2, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
 import { promptOpen } from "../components/PromptDialog";
 import { confirmOpen } from "../components/ConfirmDialog";
-import { CATEGORY_LABEL, NODE_META, NODE_ORDER, nodeTypes } from "../features/workflow/nodes";
+import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
-import { bindWorkflowEvents, bindWorkflowRunEvents, RUN_STATUS_LABEL, useWorkflowStore } from "../features/workflow/store";
+import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
 import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowViewport } from "../features/workflow/store";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
 import { useWorkflowTabs } from "../features/workflow/tabs";
@@ -28,16 +29,35 @@ function newId(): string {
 }
 
 function toFlowNodes(nodes: Workflow["nodes"]): FlowNode[] {
-  return nodes.map((n) => ({
+  const flow: FlowNode[] = nodes.map((n) => ({
     id: n.id,
     type: n.type,
     position: { x: n.x, y: n.y },
     data: stripRuntimeData(n.data),
   }));
+  // 开始/结束节点支持多个，但至少要各有一个
+  if (!flow.some((n) => n.type === "start")) {
+    flow.unshift({ id: newId(), type: "start", position: { x: 120, y: 120 }, data: { variables: [] } });
+  }
+  if (!flow.some((n) => n.type === "end")) {
+    flow.push({
+      id: newId(),
+      type: "end",
+      position: { x: 440, y: 120 },
+      data: { return_mode: "vars", return_items: [] },
+    });
+  }
+  return flow;
 }
 
 function toFlowEdges(edges: Workflow["edges"]): FlowEdge[] {
-  return edges.map((e) => ({ id: e.id, source: e.source, target: e.target }));
+  return edges.map((e) => ({
+    id: e.id,
+    source: e.source,
+    target: e.target,
+    sourceHandle: e.sourceHandle ?? undefined,
+    targetHandle: e.targetHandle ?? undefined,
+  }));
 }
 
 function formatTime(iso: string): string {
@@ -60,10 +80,38 @@ function stripRuntimeData(data: Record<string, unknown>): Record<string, unknown
   return copy;
 }
 
+/** 连线拖到目标节点任意位置（不必落在输入锚点）时，自动吸附到该节点的输入锚点 */
+function snapConnectToNode(
+  event: MouseEvent | TouchEvent,
+  state: FinalConnectionState,
+  setEdges: React.Dispatch<React.SetStateAction<FlowEdge[]>>,
+): boolean {
+  if (state.isValid || !state.fromNode) return false;
+  const point = "changedTouches" in event ? event.changedTouches[0] : event;
+  if (!point) return false;
+  const nodeEl = document.elementFromPoint(point.clientX, point.clientY)
+    ?.closest(".react-flow__node") as HTMLElement | null;
+  const targetId = nodeEl?.getAttribute("data-id");
+  if (!nodeEl || !targetId || targetId === state.fromNode.id) return false;
+  const handleEl = nodeEl.querySelector(".react-flow__handle.target");
+  if (!handleEl) return false; // 目标节点没有输入锚点（如开始节点）
+  const targetHandle = handleEl.getAttribute("data-handleid") || null;
+  setEdges((es) => addEdge<FlowEdge>({
+    source: state.fromHandle?.nodeId ?? state.fromNode!.id,
+    sourceHandle: state.fromHandle?.id ?? null,
+    target: targetId,
+    targetHandle,
+    id: newId(),
+    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+  }, es));
+  return true;
+}
+
 /** ============ 节点变量（${节点id.字段}）============ */
 interface VarField {
   label: string;
   token: string;
+  type?: string;
 }
 interface VarGroup {
   id: string;
@@ -75,9 +123,19 @@ interface VarGroup {
 const NODE_OUTPUT_FIELDS: Record<string, string[]> = {
   start: [],
   end: [],
+  code: ["stdout", "stderr", "exit_code"],
+  if: ["result", "branch"],
+  loop: ["count", "results", "last"],
+  batch: ["count", "results", "last"],
+  aggregate: [],
+  async_task: ["task_id", "status"],
   tool: ["ok", "message", "run_type", "folder", "selected"],
   command: ["stdout", "stderr", "exit_code"],
   http: ["status", "body", "headers"],
+  llm: ["content", "model", "usage"],
+  image_ai: ["url", "b64_json", "revised_prompt"],
+  video_ai: ["url", "task_id", "status"],
+  audio_ai: ["path", "format", "model"],
   delay: [],
   browser_open: ["url", "title"],
   browser_wait: ["found", "selector"],
@@ -87,6 +145,115 @@ const NODE_OUTPUT_FIELDS: Record<string, string[]> = {
   browser_js: ["result"],
   browser_screenshot: ["path", "filename"],
 };
+
+/** 数据键中不属于「节点参数/输出」的保留键（子画布 / 声明型输出 / 运行态标记） */
+const RESERVED_DATA_KEYS = new Set(["body", "output_vars", "variables", "return_items"]);
+
+/** 节点「输入变量」：start 为声明的运行参数，其余为参与运行的参数字段名 */
+function nodeInputFields(type: string, data: Record<string, unknown>): string[] {
+  if (type === "start") {
+    return parseStartVars(data).map((v) => v.name).filter(Boolean);
+  }
+  return Object.keys(data).filter((k) => !k.startsWith("__") && !RESERVED_DATA_KEYS.has(k));
+}
+
+/** 代码节点输出变量展开为「路径 → 类型」：Object 的内部字段递归展开（key2.key21） */
+function collectCodeOutputRows(rows: unknown, prefix = "", out = new Map<string, string>()): Map<string, string> {
+  if (!Array.isArray(rows)) return out;
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const o = row as Record<string, unknown>;
+    const name = String(o.name ?? "").trim();
+    if (!name) continue;
+    const path = prefix ? `${prefix}.${name}` : name;
+    const type = String(o.type ?? "string");
+    out.set(path, type);
+    if (type === "object") collectCodeOutputRows(o.children, path, out);
+  }
+  return out;
+}
+
+/** 结束节点输出字段：文本模式为 text，变量模式为声明的返回变量名 */
+function endOutputFields(data: Record<string, unknown>): string[] {
+  if (String(data.return_mode ?? "vars") === "text") return ["text"];
+  const out: string[] = [];
+  for (const it of Array.isArray(data.return_items) ? data.return_items : []) {
+    if (it && typeof it === "object") {
+      const name = String((it as Record<string, unknown>).name ?? "").trim();
+      if (name) out.push(name);
+    }
+  }
+  return out;
+}
+
+/** 节点「输出变量」：固定输出字段 + 动态声明（聚合变量 / 代码输出变量） */
+function nodeOutputFields(type: string, data: Record<string, unknown>): string[] {
+  const fields = new Set<string>(NODE_OUTPUT_FIELDS[type] ?? []);
+  if (type === "end") {
+    for (const f of endOutputFields(data)) fields.add(f);
+  }
+  if (type === "aggregate" && Array.isArray(data.items)) {
+    for (const it of data.items) {
+      if (it && typeof it === "object") {
+        const name = String((it as Record<string, unknown>).name ?? "").trim();
+        if (name) fields.add(name);
+      }
+    }
+  }
+  if (type === "code") {
+    for (const p of collectCodeOutputRows(data.output_vars).keys()) fields.add(p);
+  }
+  return [...fields];
+}
+
+/** 循环/批处理子画布输出：把 body 内各节点的输出字段展开成
+ *  ${容器id.results.0.子节点id.字段}，供外部节点引用（0 为第一轮下标示例）。 */
+function containerResultFields(nodeId: string, data: Record<string, unknown>): VarField[] {
+  const body = data.body as { nodes?: unknown[] } | undefined;
+  if (!Array.isArray(body?.nodes)) return [];
+  const out: VarField[] = [];
+  for (const raw of body.nodes) {
+    if (!raw || typeof raw !== "object") continue;
+    const n = raw as Record<string, unknown>;
+    const subId = String(n.id ?? "").trim();
+    const subType = String(n.type ?? "");
+    if (!subId || !subType) continue;
+    const subData = (n.data && typeof n.data === "object" ? n.data : {}) as Record<string, unknown>;
+    const subLabel = NODE_META[subType as WorkflowNodeType]?.label ?? subType;
+    const codeRows = subType === "code"
+      ? collectCodeOutputRows(subData.output_vars)
+      : new Map<string, string>();
+    const fields = new Set<string>(NODE_OUTPUT_FIELDS[subType] ?? []);
+    if (subType === "end") {
+      for (const f of endOutputFields(subData)) fields.add(f);
+    }
+    if (subType === "aggregate" && Array.isArray(subData.items)) {
+      for (const it of subData.items) {
+        if (it && typeof it === "object") {
+          const name = String((it as Record<string, unknown>).name ?? "").trim();
+          if (name) fields.add(name);
+        }
+      }
+    }
+    for (const p of codeRows.keys()) fields.add(p);
+    for (const f of fields) {
+      out.push({
+        label: `results[0] · ${subLabel} · ${f}`,
+        token: `\${${nodeId}.results.0.${subId}.${f}}`,
+        type: codeRows.get(f),
+      });
+      // 结束节点额外提供「最后一轮」取值
+      if (subType === "end") {
+        out.push({
+          label: `最后一轮 · ${subLabel} · ${f}`,
+          token: `\${${nodeId}.last.${subId}.${f}}`,
+          type: codeRows.get(f),
+        });
+      }
+    }
+  }
+  return out;
+}
 
 /** 收集当前节点的所有上游节点，生成可插入的变量列表 */
 function collectUpstreamVars(
@@ -110,27 +277,81 @@ function collectUpstreamVars(
     for (const p of incoming.get(id) ?? []) stack.push(p);
   }
   return nodes
-    .filter((n) => seen.has(n.id))
+    // 开始节点的变量是全局注册变量，即使未连线也始终可选
+    .filter((n) => seen.has(n.id) || n.type === "start")
     .map((n) => {
       const type = String(n.type ?? "");
+      const label = NODE_META[type as WorkflowNodeType]?.label ?? (type || "节点");
+      // 开始节点：声明变量即已注册变量，直接列出（含类型）
+      if (type === "start") {
+        const vars = parseStartVars(n.data);
+        return {
+          id: n.id,
+          label: `${label} #${n.id}`,
+          fields: vars.map((v) => ({
+            label: v.name,
+            token: `\${${n.id}.${v.name}}`,
+            type: v.type || "string",
+          })),
+        };
+      }
       const fields = new Set(NODE_OUTPUT_FIELDS[type] ?? []);
+      // 变量聚合：声明的变量名即输出字段
+      if (type === "aggregate" && Array.isArray(n.data.items)) {
+        for (const it of n.data.items) {
+          if (it && typeof it === "object") {
+            const name = String((it as Record<string, unknown>).name ?? "").trim();
+            if (name) fields.add(name);
+          }
+        }
+      }
+      // 结束节点：声明的返回变量即输出字段
+      if (type === "end") {
+        for (const f of endOutputFields(n.data)) fields.add(f);
+      }
+      // 代码节点：用户声明的输出变量名可作为可引用字段（Object 内部字段递归展开）
+      const codeRows = type === "code" ? collectCodeOutputRows(n.data.output_vars) : new Map<string, string>();
+      for (const p of codeRows.keys()) fields.add(p);
       const output = nodeStates[n.id]?.output;
       if (output && typeof output === "object" && !Array.isArray(output)) {
         Object.keys(output as Record<string, unknown>).forEach((k) => {
           if (!k.startsWith("__")) fields.add(k);
         });
       }
-      const label = NODE_META[type as WorkflowNodeType]?.label ?? (type || "节点");
+      // 循环/批处理：把子画布内节点的输出展开为 results.0.子节点id.字段
+      const nested = type === "loop" || type === "batch"
+        ? containerResultFields(n.id, n.data)
+        : [];
       return {
         id: n.id,
         label: `${label} #${n.id}`,
-        fields: [...fields].map((f) => ({ label: f, token: `\${${n.id}.${f}}` })),
+        fields: [
+          ...[...fields].map((f) => ({ label: f, token: `\${${n.id}.${f}}`, type: codeRows.get(f) })),
+          ...nested,
+        ],
       };
     })
     .filter((g) => g.fields.length > 0);
 }
 
 const VarContext = createContext<VarGroup[]>([]);
+
+/** 开始节点输入变量定义 */
+export type StartVarDef = { name: string; type?: string; required?: boolean; value?: string };
+
+function parseStartVars(data?: Record<string, unknown>): StartVarDef[] {
+  const raw = data?.variables;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((v): v is Record<string, unknown> => !!v && typeof v === "object")
+    .map((v) => ({
+      name: String(v.name ?? "").trim(),
+      type: String(v.type ?? "string"),
+      required: Boolean(v.required),
+      value: typeof v.value === "string" ? v.value : "",
+    }))
+    .filter((v) => v.name);
+}
 
 /** 在光标处插入变量 token（无焦点时追加到末尾） */
 function insertAtCursor(
@@ -151,29 +372,6 @@ function insertAtCursor(
 }
 
 
-function displayJson(value: unknown): string {
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-function errorSummary(error: unknown): string {
-  if (!error) return "";
-  if (typeof error === "string") return error;
-  if (typeof error === "object") {
-    const o = error as Record<string, unknown>;
-    const code = typeof o.code === "string" ? o.code : "";
-    const message = typeof o.message === "string" ? o.message : "";
-    if (code || message) return [code, message].filter(Boolean).join(" · ");
-    try { return JSON.stringify(error); } catch { return String(error); }
-  }
-  return String(error);
-}
-
-
 /** ============ 工作流列表（/workflows） ============ */
 export function WorkflowListPage() {
   const navigate = useNavigate();
@@ -187,12 +385,15 @@ export function WorkflowListPage() {
   const remove = useWorkflowStore((s) => s.remove);
 
   const [creating, setCreating] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
   const [newName, setNewName] = useState("未命名工作流");
   const [busy, setBusy] = useState(false);
   const [delTarget, setDelTarget] = useState<WorkflowSummary | null>(null);
 
   useEffect(() => {
     void loadList();
+    // 停在「全部工作流」页 = 没有激活标签，顶栏/侧栏「工作流」入口据此回到列表页
+    useWorkflowTabs.getState().setActive("");
     return bindWorkflowEvents();
   }, [loadList]);
 
@@ -255,6 +456,9 @@ export function WorkflowListPage() {
       <div className="wf-topbar">
         <span className="wf-topbar__title"><GitBranch size={15} /> 工作流</span>
         <div className="wf-topbar__spacer" />
+        <button className="wf-btn" onClick={() => setDocsOpen(true)}>
+          <FileText size={14} /> 工作流文档
+        </button>
         <button className="wf-btn primary" onClick={() => { setNewName("未命名工作流"); setCreating(true); }}>
           <Plus size={14} /> 新建工作流
         </button>
@@ -298,6 +502,73 @@ export function WorkflowListPage() {
           ))
         )}
       </div>
+
+      {docsOpen ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setDocsOpen(false); }}>
+          <div className="wf-doc" role="dialog" aria-modal="true">
+            <header className="wf-doc__head">
+              <FileText size={16} />
+              <strong>工作流使用说明</strong>
+              <button className="prompt-dialog__close" title="关闭" onClick={() => setDocsOpen(false)}>
+                <X size={14} />
+              </button>
+            </header>
+            <div className="wf-doc__body">
+              <section>
+                <h4>1. 画布操作</h4>
+                <ul>
+                  <li><b>添加节点</b>：右键画布空白处，或点底部工具栏「添加节点」，在弹出的面板里选择节点类型，节点会落在画布中。</li>
+                  <li><b>添加子节点</b>：循环 / 批处理 / 异步任务节点在属性面板点「编辑子画布」，进入子画布后用同样的右键或「添加节点」方式创建节点。</li>
+                  <li><b>配置节点</b>：单击节点，在右侧属性面板填写参数；面板左边界可拖动调宽，标题栏可拖动移动。</li>
+                  <li><b>移动节点</b>：直接拖动节点卡片；<b>多选</b>：Shift + 左键单击叠加选择；Ctrl + 左键拖拽 = 框选。</li>
+                  <li><b>连线</b>：从节点右侧圆点拖到下一个节点左侧圆点；拖动已有连线的箭头端点可改接或拖到空白处松开删除。</li>
+                  <li><b>删除</b>：选中节点后按 Delete，或右键节点选择删除。开始 / 结束节点可新增多个，但至少各保留一个。</li>
+                  <li><b>底部工具栏</b>：缩放、缩略图、整理画布、添加节点、校验、保存、运行/停止。</li>
+                </ul>
+              </section>
+              <section>
+                <h4>2. 节点类型</h4>
+                <ul>
+                  <li><b>开始（可多个）</b>：流程入口，可声明输入变量（变量名 / 类型 / 必填），运行时弹窗按变量名填写。</li>
+                  <li><b>结束（可多个）</b>：流程出口，可设置返回变量映射或返回文本；多个结束节点各自产出结果。</li>
+                  <li><b>代码运行</b>：执行 Python / JavaScript(Node) 代码，输出 stdout、stderr、exit_code；代码中可用 <code>{"${节点id.字段}"}</code>。</li>
+                  <li><b>IF 选择器</b>：按条件走「是 / 否」两条分支，节点右侧有两个输出圆点，分别连到不同下游。</li>
+                  <li><b>循环 / 批处理 / 异步任务</b>：容器节点，属性面板点「编辑子画布」进入子画布，在里面继续添加节点并连线。循环体可用 <code>{"${loop.index}"}</code>、<code>{"${loop.item}"}</code>；批处理体用 <code>{"${batch.index}"}</code>、<code>{"${batch.item}"}</code>。</li>
+                  <li><b>变量聚合</b>：把多个变量合并成一个对象输出，下游用 <code>{"${聚合节点id.变量名}"}</code> 引用。</li>
+                  <li><b>工具 / 命令 / HTTP 请求 / 延时</b>：执行工具箱工具、本机命令、接口调用与等待。</li>
+                  <li><b>浏览器节点</b>（仅 Windows）：打开网页、等待元素、点击、输入、提取、执行 JS、截图。</li>
+                </ul>
+              </section>
+              <section>
+                <h4>3. 变量传递</h4>
+                <p>在文本类参数中输入 <code>{"${节点id.字段}"}</code> 即可引用上游节点输出，例如 <code>{"${n2.value}"}</code>。</p>
+                <ul>
+                  <li>点击输入框右侧的「变量」按钮，会动态列出与当前节点相连的全部上游节点输出；开始节点声明的变量始终可选。</li>
+                  <li>上游节点运行成功后，其输出字段会自动注册到下拉列表中。</li>
+                  <li>开始节点声明的变量用 <code>{"${开始节点id.变量名}"}</code> 引用。</li>
+                  <li>引用不存在或字段缺失时，运行会以 <code>VAR_NOT_FOUND</code> 失败并提示具体变量。</li>
+                </ul>
+              </section>
+              <section>
+                <h4>4. 运行与调试</h4>
+                <ul>
+                  <li>点「运行」后先做图校验（开始/结束节点数量、连线端点、是否有环、工具引用是否有效）。</li>
+                  <li>开始节点存在变量时会先弹窗填写运行参数（必填项校验）。</li>
+                  <li>节点执行完成后，节点下方出现状态条：运行成功 / 失败、耗时，展开可查看输入、输出与错误。</li>
+                  <li>运行中可点「停止」中断；命令节点会被强制结束。</li>
+                </ul>
+              </section>
+              <section>
+                <h4>5. 数据保存</h4>
+                <p>每个工作流独立保存为 <code>data/workflows/&lt;id&gt;.json</code>，不会写入工具箱的全局配置，可放心编辑。</p>
+              </section>
+            </div>
+            <footer className="wf-doc__foot">
+              <button className="wf-btn primary" onClick={() => setDocsOpen(false)}>知道了</button>
+            </footer>
+          </div>
+        </div>
+      ) : null}
 
       {creating ? (
         <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setCreating(false); }}>
@@ -401,28 +672,45 @@ export function WorkflowEditorPage() {
 
 function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const toast = useToast();
-  const [nodes, setNodes, onNodesChangeBase] = useNodesState<FlowNode>(toFlowNodes(workflow.nodes));
-  const [edges, setEdges, onEdgesChangeBase] = useEdgesState<FlowEdge>(toFlowEdges(workflow.edges));
+  const initialNodes = useMemo(() => toFlowNodes(workflow.nodes), [workflow.nodes]);
+  const [nodes, setNodes, onNodesChangeBase] = useNodesState<FlowNode>(initialNodes);
+  // 只保留两端节点都存在的连线：去重边界节点后，指向被移除节点的旧连线一并丢弃
+  const initialNodeIds = useMemo(() => new Set(initialNodes.map((n) => n.id)), [initialNodes]);
+  const initialEdges = useMemo(
+    () => toFlowEdges(workflow.edges).filter((e) => initialNodeIds.has(e.source) && initialNodeIds.has(e.target)),
+    [workflow.edges, initialNodeIds],
+  );
+  const [edges, setEdges, onEdgesChangeBase] = useEdgesState<FlowEdge>(initialEdges);
   const [viewport, setViewport] = useState<WorkflowViewport>(workflow.viewport);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nativeBrowser, setNativeBrowser] = useState<boolean | null>(null);
   const [showPreview, setShowPreview] = useState(false);
-  const [showMiniMap, setShowMiniMap] = useState(true);
-  const [runOpen, setRunOpen] = useState(false);
+  const [showMiniMap, setShowMiniMap] = useState(false);
+  const [snap, setSnap] = useState(false);
   const [runBusy, setRunBusy] = useState(false);
+  const [runParams, setRunParams] = useState<{
+    id: string;
+    fields: { name: string; required: boolean; value: string }[];
+  } | null>(null);
   const [picker, setPicker] = useState<{
     x: number;
     y: number;
     flowX: number;
     flowY: number;
     anchor: "cursor" | "panel";
+    /** 从输出圆点拖出、落在空白处时携带：选完节点后自动把这条线接到新节点输入 */
+    connect?: { source: string; sourceHandle: string | null };
   } | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
+  const [subflow, setSubflow] = useState<{ nodeId: string } | null>(null);
   const instRef = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<WorkflowViewport>(workflow.viewport);
+  /** 悬停自动选中最靠近鼠标的连线：记录当前自动选中的连线与拖拽态，避免误选 */
+  const hoverEdgeRef = useRef<string | null>(null);
+  const nodeDragRef = useRef(false);
+  const moveRafRef = useRef<number>(0);
 
-  const dirty = useWorkflowStore((s) => s.dirty);
   const saving = useWorkflowStore((s) => s.saving);
   const errors = useWorkflowStore((s) => s.errors);
   const markDirty = useWorkflowStore((s) => s.markDirty);
@@ -430,7 +718,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const validateCurrent = useWorkflowStore((s) => s.validateCurrent);
   const startRun = useWorkflowStore((s) => s.startRun);
   const stopRun = useWorkflowStore((s) => s.stopRun);
-  const runStatus = useWorkflowStore((s) => s.runStatus);
   const running = useWorkflowStore((s) => s.running);
   const runId = useWorkflowStore((s) => s.runId);
   const nodeStates = useWorkflowStore((s) => s.nodeStates);
@@ -463,6 +750,31 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       .catch(() => setNativeBrowser(null));
   }, []);
 
+  // 「保存跳转」：离开确认弹框需要按画布最新状态保存，注册保存器到 workflow store。
+  // 每轮渲染刷新取数逻辑（nodes/edges/viewport 是本地 state），挂载期只注册一次。
+  const saveCanvasRef = useRef<() => Promise<boolean>>(async () => false);
+  useEffect(() => {
+    saveCanvasRef.current = async () => {
+      const base = useWorkflowStore.getState().current;
+      if (!base) return false;
+      const wf = buildWorkflow(base);
+      const ok = await useWorkflowStore.getState().saveCurrent({
+        nodes: wf.nodes,
+        edges: wf.edges,
+        viewport: wf.viewport,
+      });
+      if (ok) toast.ok("工作流已保存");
+      return ok;
+    };
+  });
+  useEffect(() => {
+    setWorkflowCanvasSaver(() => saveCanvasRef.current());
+    return () => setWorkflowCanvasSaver(null);
+  }, []);
+
+  // 组件卸载时取消未执行的自动选线任务
+  useEffect(() => () => { if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current); }, []);
+
   const onNodesChange = useCallback<typeof onNodesChangeBase>((changes) => {
     onNodesChangeBase(changes);
     if (changes.toArray().some((c) => c.type !== "select" && c.type !== "dimensions")) markDirty();
@@ -482,6 +794,148 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     markDirty();
   }, [setEdges, markDirty]);
 
+  /**
+   * 从输出圆点拖出、没有接到任何输入圆点就松手 → 就地打开新增节点菜单；
+   * 选好节点后由 addFromPicker 把这条连线接到新节点的输入圆点（coze 同款交互）。
+   * 已连到节点（toNode 非空）时由 onConnect 正常建边，这里不干预。
+   */
+  const onConnectEnd = useCallback((
+    event: MouseEvent | TouchEvent,
+    connectionState: FinalConnectionState,
+  ) => {
+    if (!connectionState || !connectionState.fromHandle) return;
+    if (connectionState.toNode) return;
+    const from = connectionState.fromHandle;
+    if (from.type !== "source") return;
+    // 拖到节点体上松手 → 直接吸附到该节点的输入锚点
+    if (snapConnectToNode(event, connectionState, setEdges)) return;
+    const pt = "changedTouches" in event
+      ? {
+          x: event.changedTouches[0]?.clientX ?? 0,
+          y: event.changedTouches[0]?.clientY ?? 0,
+        }
+      : { x: event.clientX, y: event.clientY };
+    const inst = instRef.current;
+    const flow = inst ? inst.screenToFlowPosition(pt) : { x: 200, y: 200 };
+    setNodeMenu(null);
+    setPicker({
+      x: pt.x,
+      y: pt.y,
+      // 让新节点大致以松手点为中心（与子画布新增节点的手感一致）
+      flowX: flow.x - 90,
+      flowY: flow.y - 24,
+      anchor: "cursor",
+      connect: { source: from.nodeId, sourceHandle: from.id ?? null },
+    });
+  }, [setEdges]);
+
+  /** 拖动连线端点改接到其他节点/端口 */
+  const onReconnect = useCallback((oldEdge: FlowEdge, connection: Connection) => {
+    setEdges((es) => es.map((e) => (e.id === oldEdge.id ? {
+      ...e,
+      source: connection.source,
+      target: connection.target,
+      sourceHandle: connection.sourceHandle,
+      targetHandle: connection.targetHandle,
+    } : e)));
+    markDirty();
+  }, [setEdges, markDirty]);
+
+  /** 端点拖到空白处松手 → 删除该连线 */
+  const onReconnectEnd = useCallback((
+    _event: MouseEvent | TouchEvent,
+    edge: FlowEdge,
+    _handleType: unknown,
+    connectionState: FinalConnectionState,
+  ) => {
+    if (connectionState?.toNode) return;
+    setEdges((es) => es.filter((e) => e.id !== edge.id));
+    markDirty();
+  }, [setEdges, markDirty]);
+
+  /**
+   * 鼠标在画布上移动时，若多条连线靠近指针，自动选中距离最近的那条。
+   * 基于已渲染的 edge path 用 getPointAtLength 采样求最小屏幕距离，
+   * 结果不 markDirty（仅 UI 选中态）。
+   */
+  const selectNearestEdge = useCallback((clientX: number, clientY: number) => {
+    const root = canvasRef.current;
+    if (!root || nodeDragRef.current) return;
+    const groups = root.querySelectorAll<SVGGElement>(".react-flow__edge[data-id]");
+    if (groups.length === 0) return;
+    const THRESHOLD = 10; // 屏幕像素
+    let best: { id: string; d: number } | null = null;
+    for (const g of groups) {
+      const id = g.getAttribute("data-id");
+      if (!id) continue;
+      const path = g.querySelector<SVGPathElement>(".react-flow__edge-path");
+      if (!path) continue;
+      const ctm = path.getScreenCTM();
+      const svg = path.ownerSVGElement;
+      if (!ctm || !svg) continue;
+      const total = path.getTotalLength();
+      const step = Math.max(6, total / 28);
+      let min = Infinity;
+      for (let d = 0; d <= total + 0.5; d += step) {
+        const p = path.getPointAtLength(Math.min(d, total));
+        const pt = svg.createSVGPoint();
+        pt.x = p.x;
+        pt.y = p.y;
+        const sp = pt.matrixTransform(ctm);
+        const dist = Math.hypot(sp.x - clientX, sp.y - clientY);
+        if (dist < min) min = dist;
+        if (min < 2) break;
+      }
+      if (min <= THRESHOLD && (best === null || min < best.d)) best = { id, d: min };
+    }
+    if (best && best.id !== hoverEdgeRef.current) {
+      hoverEdgeRef.current = best.id;
+      setEdges((es) => es.map((e) => ({ ...e, selected: e.id === best.id })));
+    } else if (!best && hoverEdgeRef.current !== null) {
+      // 指针离开所有连线范围时，清除自动选中
+      hoverEdgeRef.current = null;
+      setEdges((es) => es.map((e) => (e.selected ? { ...e, selected: false } : e)));
+    }
+  }, [setEdges]);
+
+  /** 鼠标移动 → 节流计算最近连线并自动选中 */
+  const handleMouseMove = useCallback((e: { clientX: number; clientY: number }) => {
+    if (moveRafRef.current) return;
+    const cx = e.clientX;
+    const cy = e.clientY;
+    moveRafRef.current = requestAnimationFrame(() => {
+      moveRafRef.current = 0;
+      selectNearestEdge(cx, cy);
+    });
+  }, [selectNearestEdge]);
+
+  /** 双击连线 → 直接断开（删除）该连线 */
+  const onEdgeDoubleClick = useCallback((edge: FlowEdge) => {
+    hoverEdgeRef.current = null;
+    setEdges((es) => es.filter((e) => e.id !== edge.id));
+    markDirty();
+  }, [setEdges, markDirty]);
+
+  /** 删除前守卫：开始/结束节点可删，但整张图至少各保留一个 */
+  const onBeforeDelete = useCallback(async ({ nodes: delNodes, edges: delEdges }: {
+    nodes: FlowNode[];
+    edges: FlowEdge[];
+  }) => {
+    const delIds = new Set(delNodes.map((n) => n.id));
+    const remaining = nodes.filter((n) => !delIds.has(n.id));
+    const keepId = new Set<string>();
+    if (!remaining.some((n) => n.type === "start")) {
+      nodes.filter((n) => n.type === "start").forEach((n) => keepId.add(n.id));
+    }
+    if (!remaining.some((n) => n.type === "end")) {
+      nodes.filter((n) => n.type === "end").forEach((n) => keepId.add(n.id));
+    }
+    const removable = delNodes.filter((n) => !keepId.has(n.id));
+    if (keepId.size > 0) toast.info("至少保留一个开始节点和一个结束节点");
+    if (removable.length === 0 && delEdges.length === 0) return false;
+    return { nodes: removable, edges: delEdges };
+  }, [nodes, toast]);
+
   const updateNodeData = useCallback((nodeId: string, patch: Record<string, unknown>) => {
     setNodes((ns) => ns.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n)));
     markDirty();
@@ -489,7 +943,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
 
   const addNode = useCallback((type: WorkflowNodeType, position: { x: number; y: number }, data?: Record<string, unknown>) => {
     const meta = NODE_META[type];
-    if (!meta) return;
+    if (!meta) return null;
     const node: FlowNode = {
       id: newId(),
       type,
@@ -499,6 +953,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     setNodes((ns) => [...ns, node]);
     setSelectedId(node.id);
     markDirty();
+    return node;
   }, [setNodes, markDirty]);
 
   function buildWorkflow(base: Workflow): Workflow {
@@ -511,7 +966,13 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         y: n.position.y,
         data: stripRuntimeData(n.data),
       })),
-      edges: edges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
+      edges: edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: e.sourceHandle ?? undefined,
+        targetHandle: e.targetHandle ?? undefined,
+      })),
       viewport,
     };
   }
@@ -542,7 +1003,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       // 运行前校验（环、缺失节点、工具引用失效等）
       const errs = await validateCurrent(wf);
       if (errs.length > 0) {
-        setRunOpen(true);
         toast.err("校验未通过，无法运行");
         return;
       }
@@ -559,12 +1019,40 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           return;
         }
       }
-      setRunOpen(true);
+      // 开始节点声明了变量 → 先弹出运行参数（支持多个开始节点，按变量名去重）
+      const startVars: StartVarDef[] = [];
+      const seenVar = new Set<string>();
+      for (const n of nodes) {
+        if (n.type !== "start") continue;
+        for (const v of parseStartVars(n.data)) {
+          if (seenVar.has(v.name)) continue;
+          seenVar.add(v.name);
+          startVars.push(v);
+        }
+      }
+      if (startVars.length > 0) {
+        setRunParams({
+          id: base.id,
+          fields: startVars.map((v) => ({
+            name: v.name,
+            required: !!v.required,
+            value: str(v.value),
+          })),
+        });
+        return;
+      }
       const ok = await startRun(base.id);
-      if (!ok) toast.err("启动运行失败，请查看错误与运行日志");
+      if (!ok) toast.err("启动运行失败，请查看错误信息");
     } finally {
       setRunBusy(false);
     }
+  }
+
+  async function launchRun(inputs?: Record<string, string>) {
+    const base = useWorkflowStore.getState().current;
+    if (!base) return;
+    const ok = await startRun(base.id, inputs);
+    if (!ok) toast.err("启动运行失败，请查看错误信息");
   }
 
   async function handleStop() {
@@ -576,13 +1064,28 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     ? selectedNodes[0]
     : (nodes.find((n) => n.id === selectedId) ?? null);
 
+  /** 删除节点（开始/结束可删，但至少各保留一个） */
   function deleteNodes(ids: string[]) {
-    const target = new Set(ids);
-    if (target.size === 0) return;
-    setNodes((ns) => ns.filter((n) => !target.has(n.id)));
-    setEdges((es) => es.filter((e) => !target.has(e.source) && !target.has(e.target)));
+    const del = new Set(ids);
+    const remaining = nodes.filter((n) => !del.has(n.id));
+    let blocked = false;
+    if (!remaining.some((n) => n.type === "start")) {
+      nodes.filter((n) => n.type === "start").forEach((n) => del.delete(n.id));
+      blocked = true;
+    }
+    if (!remaining.some((n) => n.type === "end")) {
+      nodes.filter((n) => n.type === "end").forEach((n) => del.delete(n.id));
+      blocked = true;
+    }
+    if (del.size === 0) {
+      if (blocked) toast.info("至少保留一个开始节点和一个结束节点");
+      return;
+    }
+    setNodes((ns) => ns.filter((n) => !del.has(n.id)));
+    setEdges((es) => es.filter((e) => !del.has(e.source) && !del.has(e.target)));
     setSelectedId(null);
     markDirty();
+    if (blocked) toast.info("至少保留一个开始节点和一个结束节点");
   }
 
   function deleteNode(nodeId: string) {
@@ -685,7 +1188,20 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       toast.err("浏览器节点仅 Windows 可用");
       return;
     }
-    addNode(type, { x: picker.flowX, y: picker.flowY }, data);
+    const node = addNode(type, { x: picker.flowX, y: picker.flowY }, data);
+    // 由「拖出输出圆点后落在空白」打开的菜单：把待连的线接到新节点输入圆点
+    // 开始节点没有输入圆点，无法承接连线
+    const pending = picker.connect;
+    if (node && pending && type !== "start") {
+      setEdges((es) => addEdge<FlowEdge>({
+        id: newId(),
+        source: pending.source,
+        sourceHandle: pending.sourceHandle ?? undefined,
+        target: node.id,
+        markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+      }, es));
+      markDirty();
+    }
     setPicker(null);
   }
 
@@ -699,27 +1215,16 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     () => (activeNode ? collectUpstreamVars(activeNode.id, nodes, edges, nodeStates) : []),
     [activeNode, nodes, edges, nodeStates],
   );
+  const subflowNode = subflow ? (nodes.find((n) => n.id === subflow.nodeId) ?? null) : null;
+  // 容器节点在子画布外可引用的上游变量：一并注入子画布，保持内外变量一致
+  const subflowOuterVars = useMemo(
+    () => (subflowNode ? collectUpstreamVars(subflowNode.id, nodes, edges, nodeStates) : []),
+    [subflowNode, nodes, edges, nodeStates],
+  );
 
   return (
     <div className="wf-page">
       <WorkflowTabBar />
-      <div className="wf-topbar">
-        <div className="wf-topbar__brand">
-          <span className="wf-topbar__icon"><GitBranch size={16} /></span>
-          <span className="wf-topbar__titles">
-            <span className="wf-topbar__name" title={workflow.name}>{workflow.name || "未命名工作流"}</span>
-            <span className="wf-topbar__sub">{nodes.length} 个节点 · {edges.length} 条连线</span>
-          </span>
-        </div>
-        {dirty ? <span className="wf-badge-dirty">未保存</span> : null}
-        {runStatus ? (
-          <span className={`wf-run-badge wf-run-badge--${runStatus}`}>
-            {RUN_STATUS_LABEL[runStatus] ?? runStatus}
-          </span>
-        ) : null}
-        <div className="wf-topbar__spacer" />
-        <span className="wf-topbar__hint">支持 {"${节点.字段}"} 变量传递</span>
-      </div>
 
       {errors.length ? (
         <div className="wf-errors">
@@ -729,7 +1234,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
 
       <div className="wf-editor">
         <div className="wf-canvas" ref={canvasRef}>
-          <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Ctrl + 单击多选</div>
+          <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Shift + 单击多选 · Ctrl + 拖拽框选</div>
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -737,6 +1242,11 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
+            onConnectEnd={onConnectEnd}
+            onReconnect={onReconnect}
+            onReconnectEnd={onReconnectEnd}
+            onBeforeDelete={onBeforeDelete}
+            edgesReconnectable
             onInit={(inst) => { instRef.current = inst; }}
             onMoveEnd={(_e, vp) => {
               const prev = viewportRef.current;
@@ -756,11 +1266,20 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             }}
             onPaneContextMenu={openPaneMenu}
             onNodeContextMenu={openNodeMenu}
-            multiSelectionKeyCode={["Control", "Meta"]}
+            onMouseMove={handleMouseMove}
+            onEdgeDoubleClick={(_e, edge) => onEdgeDoubleClick(edge)}
+            onNodeDragStart={() => { nodeDragRef.current = true; }}
+            onNodeDragStop={() => { nodeDragRef.current = false; }}
+            selectionKeyCode="Control"
+            selectionMode={SelectionMode.Partial}
+            multiSelectionKeyCode="Shift"
             deleteKeyCode={["Delete", "Backspace"]}
             defaultViewport={workflow.viewport}
+            snapToGrid={snap}
+            snapGrid={[18, 18]}
             defaultEdgeOptions={{
               markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+              reconnectable: "source",
             }}
             minZoom={0.2}
             maxZoom={2}
@@ -795,6 +1314,13 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             <button className="wf-ticon" title="整理画布" onClick={handleTidy}>
               <Wand2 size={14} />
             </button>
+            <button
+              className={`wf-ticon${snap ? " is-active" : ""}`}
+              title={snap ? "关闭网格吸附" : "开启网格吸附"}
+              onClick={() => setSnap((v) => !v)}
+            >
+              <Grid size={14} />
+            </button>
             <span className="wf-toolbar__sep" />
             <button className="wf-tbtn" onClick={openAddPanel} title="添加节点">
               <Plus size={14} /> 添加节点
@@ -805,9 +1331,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             </button>
             <button className="wf-ticon" title="保存工作流" disabled={saving} onClick={() => void handleSave()}>
               {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
-            </button>
-            <button className={`wf-ticon${runOpen ? " is-active" : ""}`} title="运行日志" onClick={() => setRunOpen((v) => !v)}>
-              <Terminal size={15} />
             </button>
             {nativeBrowser === true ? (
               <button
@@ -851,16 +1374,11 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               onChange={(patch) => updateNodeData(activeNode.id, patch)}
               onDelete={() => { deleteNode(activeNode.id); setSelectedId(null); }}
               onClose={clearSelection}
+              onEditSubflow={() => setSubflow({ nodeId: activeNode.id })}
             />
           ) : null}
         </div>
       </div>
-
-      <RunDrawer
-        nodes={nodes}
-        open={runOpen}
-        onToggle={() => setRunOpen((v) => !v)}
-      />
 
       {picker ? (
         <NodePickerMenu
@@ -881,10 +1399,83 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           onDuplicate={nodeMenu.ids.length === 1
             ? () => { duplicateNode(nodeMenu.ids[0]); setNodeMenu(null); }
             : null}
+          deletable={nodeMenu.ids.length > 0}
           onDelete={() => { deleteNodes(nodeMenu.ids); setNodeMenu(null); }}
           onClear={clearSelection}
           onClose={() => setNodeMenu(null)}
         />
+      ) : null}
+
+      {subflowNode ? (
+        <SubflowModal
+          title={`${NODE_META[subflowNode.type as WorkflowNodeType]?.label ?? "容器"} · 子画布`}
+          body={toSubflowBody(subflowNode.data.body)}
+          nativeBrowser={nativeBrowser}
+          contextVar={contextVarGroup(String(subflowNode.type ?? ""))}
+          outerVars={subflowOuterVars}
+          onChange={(next) => updateNodeData(subflowNode.id, { body: next })}
+          onClose={() => setSubflow(null)}
+        />
+      ) : null}
+
+      {runParams ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setRunParams(null); }}>
+          <div className="prompt-dialog" role="dialog" aria-modal="true">
+            <div className="prompt-dialog__title">
+              运行参数
+              <button className="prompt-dialog__close" title="取消" onClick={() => setRunParams(null)}>
+                <X size={14} />
+              </button>
+            </div>
+            <div className="wf-runparams">
+              {runParams.fields.map((f, i) => (
+                <label className="wf-field" key={f.name}>
+                  <span className="wf-field__label">
+                    {f.name}
+                    {f.required ? <span className="wf-req">必填</span> : null}
+                  </span>
+                  <input
+                    className="wf-input"
+                    autoFocus={i === 0}
+                    value={f.value}
+                    spellCheck={false}
+                    placeholder={`请输入 ${f.name}`}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setRunParams((cur) => cur && {
+                        ...cur,
+                        fields: cur.fields.map((x, xi) => (xi === i ? { ...x, value } : x)),
+                      });
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="prompt-dialog__row">
+              <span className="prompt-dialog__hint">各开始节点声明的变量将作为本次运行输入（同名变量合并填写）</span>
+              <div className="prompt-dialog__btns">
+                <button className="prompt-dialog__btn" onClick={() => setRunParams(null)}>取消</button>
+                <button
+                  className="prompt-dialog__btn primary"
+                  onClick={() => {
+                    const fields = runParams.fields;
+                    const missing = fields.find((f) => f.required && !f.value.trim());
+                    if (missing) {
+                      toast.err(`「${missing.name}」为必填项`);
+                      return;
+                    }
+                    const inputs: Record<string, string> = {};
+                    for (const f of fields) inputs[f.name] = f.value;
+                    setRunParams(null);
+                    void launchRun(inputs);
+                  }}
+                >
+                  <Play size={13} /> 运行
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       ) : null}
     </div>
   );
@@ -985,115 +1576,18 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
   );
 }
 
-/** ============ 底部运行日志抽屉（Task 9） ============ */
-function RunDrawer({ nodes, open, onToggle }: {
-  nodes: FlowNode[];
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const nodeStates = useWorkflowStore((s) => s.nodeStates);
-  const runLogs = useWorkflowStore((s) => s.runLogs);
-  const runStatus = useWorkflowStore((s) => s.runStatus);
-  const runId = useWorkflowStore((s) => s.runId);
-
-  const typeById = new Map<string, string>();
-  for (const n of nodes) {
-    if (n.type) typeById.set(n.id, String(n.type));
-  }
-  for (const log of runLogs) {
-    if (log.nodeId && log.nodeType && !typeById.has(log.nodeId)) {
-      typeById.set(log.nodeId, log.nodeType);
-    }
-  }
-  const ids: string[] = nodes.map((n) => n.id);
-  for (const id of Object.keys(nodeStates)) {
-    if (!ids.includes(id)) ids.push(id);
-  }
-
-  return (
-    <div className={`wf-run-drawer${open ? " is-open" : ""}`}>
-      <button
-        className="wf-run-drawer__head"
-        onClick={onToggle}
-        title={open ? "收起运行日志" : "展开运行日志"}
-      >
-        <Terminal size={13} />
-        <span>运行日志</span>
-        {runId ? <span className="wf-run-drawer__run">#{runId.slice(0, 8)}</span> : null}
-        {runStatus ? (
-          <span className={`wf-run-badge wf-run-badge--${runStatus}`}>
-            {RUN_STATUS_LABEL[runStatus] ?? runStatus}
-          </span>
-        ) : null}
-        <span className="wf-run-drawer__count">{runLogs.length} 条</span>
-        <span className="wf-topbar__spacer" />
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
-      {open ? (
-        <div className="wf-run-drawer__body">
-          <section className="wf-run-nodes">
-            <div className="wf-run-drawer__title">节点输出 / 变量</div>
-            {ids.length === 0 ? (
-              <div className="wf-run-empty">还没有运行记录</div>
-            ) : ids.map((id) => {
-              const state = nodeStates[id];
-              const status = state?.status ?? "pending";
-              const type = typeById.get(id) ?? "";
-              const label = NODE_META[type as WorkflowNodeType]?.label ?? (type || "节点");
-              const err = errorSummary(state?.error);
-              return (
-                <div className="wf-run-node" key={id}>
-                  <div className="wf-run-node__head">
-                    <span className="wf-run-node__name">
-                      {label} <span className="wf-run-node__id">#{id}</span>
-                    </span>
-                    <span className={`wf-run-status wf-run-status--${status}`}>
-                      {RUN_STATUS_LABEL[status] ?? status}
-                    </span>
-                  </div>
-                  {err ? <div className="wf-run-node__error">{err}</div> : null}
-                  <details className="wf-json">
-                    <summary>输出 / 变量</summary>
-                    <pre>{state?.output == null ? "（无输出）" : displayJson(state.output)}</pre>
-                  </details>
-                </div>
-              );
-            })}
-          </section>
-          <section className="wf-run-logs">
-            <div className="wf-run-drawer__title">时间线</div>
-            {runLogs.length === 0 ? (
-              <div className="wf-run-empty">还没有日志</div>
-            ) : runLogs.map((log) => {
-              const type = log.nodeId ? (typeById.get(log.nodeId) ?? "") : "";
-              const label = log.nodeId
-                ? (NODE_META[type as WorkflowNodeType]?.label ?? (type || "节点"))
-                : "工作流";
-              return (
-                <div className={`wf-run-log${log.level === "error" ? " is-error" : ""}`} key={log.id}>
-                  <span className="wf-run-log__time">{formatTime(log.at)}</span>
-                  <span className="wf-run-log__node">{label}</span>
-                  {log.nodeStatus ? (
-                    <span className={`wf-run-status wf-run-status--${log.nodeStatus}`}>
-                      {RUN_STATUS_LABEL[log.nodeStatus] ?? log.nodeStatus}
-                    </span>
-                  ) : null}
-                  <span className="wf-run-log__msg">{log.message}</span>
-                </div>
-              );
-            })}
-          </section>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
 /** 浮层通用关闭：点击外部 / Esc */
-function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
+function useDismiss(
+  ref: React.RefObject<HTMLElement | null>,
+  onClose: () => void,
+  extraRef?: React.RefObject<HTMLElement | null>,
+) {
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      const target = e.target as Node;
+      if (ref.current?.contains(target)) return;
+      if (extraRef?.current?.contains(target)) return;
+      onClose();
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("mousedown", onDown);
@@ -1102,15 +1596,17 @@ function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: () => voi
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [ref, onClose]);
+  }, [ref, extraRef, onClose]);
 }
 
 /** ============ 添加节点浮层（画布右键 / 底部工具栏面板） ============ */
-function NodePickerMenu({ x, y, anchor, nativeBrowser, onPick, onClose }: {
+function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick, onClose }: {
   x: number;
   y: number;
   anchor: "cursor" | "panel";
   nativeBrowser: boolean | null;
+  /** 不出现在列表中的节点类型（如子画布排除开始/结束） */
+  excludeTypes?: WorkflowNodeType[];
   onPick: (type: WorkflowNodeType, data?: Record<string, unknown>) => void;
   onClose: () => void;
 }) {
@@ -1134,8 +1630,9 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, onPick, onClose }: {
 
   const q = query.trim().toLowerCase();
   const browserAvailable = nativeBrowser !== false;
-  const categories: NodeCategory[] = ["system", "tool", "browser"];
-  const matchNode = (t: WorkflowNodeType) => !q || NODE_META[t].label.toLowerCase().includes(q);
+  const categories: NodeCategory[] = ["system", "tool", "ai", "browser"];
+  const matchNode = (t: WorkflowNodeType) =>
+    !excludeTypes.includes(t) && (!q || NODE_META[t].label.toLowerCase().includes(q));
 
   const toolItems = menus.flatMap((m) =>
     m.navigation_bar_name.flatMap((nav) =>
@@ -1149,7 +1646,7 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, onPick, onClose }: {
     ),
   );
 
-  const nothing = categories.every((cat) => !NODE_ORDER.some((t) => NODE_META[t].category === cat && matchNode(t)))
+  const nothing = categories.every((cat) => !PALETTE_ORDER.some((t) => NODE_META[t].category === cat && matchNode(t)))
     && toolItems.length === 0;
 
   return (
@@ -1173,7 +1670,7 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, onPick, onClose }: {
       <div className="wf-addmenu__body">
         {nothing ? <div className="wf-addmenu__empty">没有匹配的节点或工具</div> : null}
         {categories.map((cat) => {
-          const list = NODE_ORDER.filter((t) => NODE_META[t].category === cat && matchNode(t));
+          const list = PALETTE_ORDER.filter((t) => NODE_META[t].category === cat && matchNode(t));
           if (list.length === 0) return null;
           return (
             <section className="wf-addmenu__group" key={cat}>
@@ -1222,11 +1719,12 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, onPick, onClose }: {
 }
 
 /** ============ 节点右键菜单 ============ */
-function NodeContextMenu({ x, y, count, onDuplicate, onDelete, onClear, onClose }: {
+function NodeContextMenu({ x, y, count, onDuplicate, deletable, onDelete, onClear, onClose }: {
   x: number;
   y: number;
   count: number;
   onDuplicate: (() => void) | null;
+  deletable: boolean;
   onDelete: () => void;
   onClear: () => void;
   onClose: () => void;
@@ -1245,9 +1743,11 @@ function NodeContextMenu({ x, y, count, onDuplicate, onDelete, onClear, onClose 
           <Copy size={13} /> 复制节点
         </button>
       ) : null}
-      <button className="wf-ctxmenu__item danger" onClick={onDelete}>
-        <Trash2 size={13} /> 删除{count > 1 ? ` ${count} 个节点` : "节点"}
-      </button>
+      {deletable ? (
+        <button className="wf-ctxmenu__item danger" onClick={onDelete}>
+          <Trash2 size={13} /> 删除{count > 1 ? ` ${count} 个节点` : "节点"}
+        </button>
+      ) : null}
       <div className="wf-ctxmenu__sep" />
       <button className="wf-ctxmenu__item" onClick={onClear}>
         <MousePointer2 size={13} /> 取消选择
@@ -1256,23 +1756,404 @@ function NodeContextMenu({ x, y, count, onDuplicate, onDelete, onClear, onClose 
   );
 }
 
-/** ============ 右侧节点属性抽屉（仅选中节点时展开） ============ */
-function PropertyPanel({ node, nativeBrowser, vars, onChange, onDelete, onClose }: {
+/** ============ 容器节点子画布（循环 / 批处理 / 异步任务） ============ */
+interface SubflowBody {
+  nodes: { id: string; type: string; x: number; y: number; data: Record<string, unknown> }[];
+  edges: { id: string; source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }[];
+}
+
+function toSubflowBody(raw: unknown): SubflowBody {
+  const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const nodes = Array.isArray(body.nodes)
+    ? body.nodes.filter((n): n is Record<string, unknown> => !!n && typeof n === "object").map((n) => ({
+      id: String(n.id ?? ""),
+      type: String(n.type ?? ""),
+      x: num(n.x),
+      y: num(n.y),
+      data: (n.data && typeof n.data === "object" ? n.data : {}) as Record<string, unknown>,
+    })).filter((n) => n.id && n.type)
+    : [];
+  const edges = Array.isArray(body.edges)
+    ? body.edges.filter((e): e is Record<string, unknown> => !!e && typeof e === "object").map((e) => ({
+      id: String(e.id ?? ""),
+      source: String(e.source ?? ""),
+      target: String(e.target ?? ""),
+      sourceHandle: typeof e.sourceHandle === "string" ? e.sourceHandle : undefined,
+      targetHandle: typeof e.targetHandle === "string" ? e.targetHandle : undefined,
+    })).filter((e) => e.id && e.source && e.target)
+    : [];
+  return { nodes, edges };
+}
+
+function contextVarGroup(type: string): VarGroup | null {
+  if (type === "loop") {
+    return {
+      id: "loop", label: "循环变量",
+      fields: [
+        { label: "index", token: "${loop.index}" },
+        { label: "item", token: "${loop.item}" },
+        { label: "length", token: "${loop.length}" },
+      ],
+    };
+  }
+  if (type === "batch") {
+    return {
+      id: "batch", label: "批处理变量",
+      fields: [
+        { label: "index", token: "${batch.index}" },
+        { label: "item", token: "${batch.item}" },
+        { label: "length", token: "${batch.length}" },
+      ],
+    };
+  }
+  return null;
+}
+
+function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onChange, onClose }: {
+  title: string;
+  body: SubflowBody;
+  nativeBrowser: boolean | null;
+  contextVar?: VarGroup | null;
+  /** 外层工作流中该容器节点的上游变量（子画布内同样可引用） */
+  outerVars?: VarGroup[];
+  onChange: (next: SubflowBody) => void;
+  onClose: () => void;
+}) {
+  const initial = useMemo(() => toSubflowBody(body), []);  // 仅在挂载时读取一次
+  const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(
+    initial.nodes.map((n) => ({
+      id: n.id,
+      type: n.type,
+      position: { x: n.x, y: n.y },
+      data: stripRuntimeData(n.data),
+    })),
+  );
+  const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdge>(
+    initial.edges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      sourceHandle: e.sourceHandle ?? undefined,
+      targetHandle: e.targetHandle ?? undefined,
+    })),
+  );
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [picker, setPicker] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
+  const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; id: string } | null>(null);
+  const [nested, setNested] = useState<string | null>(null);
+  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ sx: number; sy: number; bx: number; by: number } | null>(null);
+  const instRef = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
+  const activeNode = nodes.find((n) => n.id === selectedId) ?? null;
+
+  const varGroups = useMemo(() => {
+    const own = activeNode ? collectUpstreamVars(activeNode.id, nodes, edges, {}) : [];
+    // 仅开始节点可读取外层变量；其余节点（含结束）只用当前子画布内的变量
+    const sources = [
+      ...(contextVar ? [contextVar] : []),
+      ...(activeNode?.type === "start" ? (outerVars ?? []) : []),
+      ...own,
+    ];
+    const merged: VarGroup[] = [];
+    const seen = new Set<string>();
+    for (const g of sources) {
+      if (g.id === activeNode?.id || seen.has(g.id)) continue;
+      seen.add(g.id);
+      merged.push(g);
+    }
+    return merged;
+  }, [activeNode, nodes, edges, contextVar, outerVars]);
+
+  function commit() {
+    onChange({
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        type: String(n.type ?? ""),
+        x: n.position.x,
+        y: n.position.y,
+        data: stripRuntimeData(n.data),
+      })),
+      edges: edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: e.sourceHandle ?? undefined,
+        targetHandle: e.targetHandle ?? undefined,
+      })),
+    });
+    onClose();
+  }
+
+  function openPicker(clientX: number, clientY: number) {
+    const inst = instRef.current;
+    const pos = inst
+      ? inst.screenToFlowPosition({ x: clientX, y: clientY })
+      : { x: 200, y: 160 };
+    setPicker({ x: clientX, y: clientY, flowX: pos.x - 90, flowY: pos.y - 24 });
+  }
+
+  function addFromPicker(type: WorkflowNodeType, data?: Record<string, unknown>) {
+    if (!picker) return;
+    if (NODE_META[type].category === "browser" && nativeBrowser === false) return;
+    const node: FlowNode = {
+      id: newId(),
+      type,
+      position: { x: picker.flowX, y: picker.flowY },
+      data: { ...NODE_META[type].defaultData, ...(data ?? {}) },
+    };
+    setNodes((ns) => [...ns, node]);
+    setSelectedId(node.id);
+    setPicker(null);
+  }
+
+  const nestedNode = nested ? (nodes.find((n) => n.id === nested) ?? null) : null;
+
+  function removeNode(nodeId: string) {
+    setNodes((ns) => ns.filter((n) => n.id !== nodeId));
+    setEdges((es) => es.filter((e) => e.source !== nodeId && e.target !== nodeId));
+    setSelectedId(null);
+  }
+
+  function duplicateNode(nodeId: string) {
+    const src = nodes.find((n) => n.id === nodeId);
+    if (!src) return;
+    const node: FlowNode = {
+      id: newId(),
+      type: src.type,
+      position: { x: src.position.x + 32, y: src.position.y + 32 },
+      data: stripRuntimeData(src.data),
+    };
+    setNodes((ns) => [...ns, node]);
+    setSelectedId(node.id);
+  }
+
+  function startDrag(e: React.PointerEvent<HTMLElement>) {
+    if ((e.target as HTMLElement).closest("button, input, textarea, select")) return;
+    e.preventDefault();
+    dragRef.current = { sx: e.clientX, sy: e.clientY, bx: dragOffset.x, by: dragOffset.y };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function onDragMove(e: React.PointerEvent<HTMLElement>) {
+    const d = dragRef.current;
+    if (!d) return;
+    setDragOffset({ x: d.bx + e.clientX - d.sx, y: d.by + e.clientY - d.sy });
+  }
+
+  function endDrag(e: React.PointerEvent<HTMLElement>) {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch { /* 指针已释放 */ }
+  }
+
+  return (
+    <div className="wf-subflow-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) commit(); }}>
+      <div className="wf-subflow" style={{ position: "relative", left: dragOffset.x, top: dragOffset.y }}>
+        <header
+          className="wf-subflow__head"
+          onPointerDown={startDrag}
+          onPointerMove={onDragMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+        >
+          <GitBranch size={15} />
+          <strong>{title}</strong>
+          <span className="wf-subflow__count">{nodes.length} 个节点</span>
+          <button className="wf-btn primary" onClick={commit}>完成</button>
+          <button className="prompt-dialog__close" title="完成并关闭" onClick={commit}><X size={14} /></button>
+        </header>
+        <div className="wf-canvas wf-subflow__canvas">
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={(c) => setEdges((es) => addEdge<FlowEdge>({
+              ...c,
+              id: newId(),
+              markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+            }, es))}
+            onConnectEnd={(e, s) => snapConnectToNode(e, s, setEdges)}
+            onInit={(inst) => { instRef.current = inst; }}
+            onNodeClick={(_e, node) => { setSelectedId(node.id); setPicker(null); setNodeMenu(null); }}
+            onPaneClick={() => { setSelectedId(null); setPicker(null); setNodeMenu(null); }}
+            onPaneContextMenu={(e) => { e.preventDefault(); setPicker(null); setNodeMenu(null); openPicker(e.clientX, e.clientY); }}
+            onNodeContextMenu={(e, node) => {
+              e.preventDefault();
+              setSelectedId(node.id);
+              setPicker(null);
+              setNodeMenu({ x: e.clientX, y: e.clientY, id: node.id });
+            }}
+            onEdgeDoubleClick={(_e, edge) => {
+              setEdges((es) => es.filter((e) => e.id !== edge.id));
+            }}
+            selectionKeyCode="Control"
+            selectionMode={SelectionMode.Partial}
+            multiSelectionKeyCode="Shift"
+            deleteKeyCode={["Delete", "Backspace"]}
+            defaultEdgeOptions={{
+              markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+              reconnectable: "source",
+            }}
+            minZoom={0.2}
+            maxZoom={2}
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background variant={BackgroundVariant.Dots} gap={18} size={1.6} />
+          </ReactFlow>
+          <div className="wf-subflow__bar">
+            <button className="wf-tbtn" onClick={() => openPicker(window.innerWidth / 2, window.innerHeight / 2)}>
+              <Plus size={14} /> 添加节点
+            </button>
+            <span className="wf-subflow__tip">右键画布添加节点 · 拖动圆点连线 · Delete 删除选中节点</span>
+          </div>
+          {activeNode ? (
+            <PropertyPanel
+              node={activeNode}
+              nativeBrowser={nativeBrowser}
+              vars={varGroups}
+              inSubflow
+              onChange={(patch) => setNodes((ns) => ns.map((n) => (
+                n.id === activeNode.id ? { ...n, data: { ...n.data, ...patch } } : n
+              )))}
+              onDelete={() => removeNode(activeNode.id)}
+              onClose={() => setSelectedId(null)}
+              onEditSubflow={() => setNested(activeNode.id)}
+            />
+          ) : null}
+        </div>
+        {picker ? (
+          <NodePickerMenu
+            x={picker.x}
+            y={picker.y}
+            anchor="cursor"
+            nativeBrowser={nativeBrowser}
+            onPick={addFromPicker}
+            onClose={() => setPicker(null)}
+          />
+        ) : null}
+        {nodeMenu ? createPortal(
+          <NodeContextMenu
+            x={nodeMenu.x}
+            y={nodeMenu.y}
+            count={1}
+            onDuplicate={() => { duplicateNode(nodeMenu.id); setNodeMenu(null); }}
+            deletable
+            onDelete={() => { removeNode(nodeMenu.id); setNodeMenu(null); }}
+            onClear={() => { setSelectedId(null); setNodeMenu(null); }}
+            onClose={() => setNodeMenu(null)}
+          />,
+          document.body,
+        ) : null}
+        {nestedNode ? (
+          <SubflowModal
+            title={`${NODE_META[nestedNode.type as WorkflowNodeType]?.label ?? "容器"} · 子画布`}
+            body={toSubflowBody(nestedNode.data.body)}
+            nativeBrowser={nativeBrowser}
+            contextVar={contextVarGroup(String(nestedNode.type ?? ""))}
+            // 父级上下文变量（loop/batch 同名 key 会在内层运行时被覆盖）不透传
+            outerVars={varGroups.filter((g) => g.id !== "loop" && g.id !== "batch")}
+            onChange={(next) => setNodes((ns) => ns.map((n) => (
+              n.id === nestedNode.id ? { ...n, data: { ...n.data, body: next } } : n
+            )))}
+            onClose={() => setNested(null)}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** ============ 右侧节点属性抽屉（仅选中节点时展开，可拖拽左边界调宽） ============ */
+function PropertyPanel({ node, nativeBrowser, vars, inSubflow = false, onChange, onDelete, onClose, onEditSubflow }: {
   node: FlowNode;
   nativeBrowser: boolean | null;
   vars: VarGroup[];
+  /** 是否为容器子画布内的节点（开始节点需要展示取值表达式） */
+  inSubflow?: boolean;
   onChange: (patch: Record<string, unknown>) => void;
   onDelete: () => void;
   onClose: () => void;
+  onEditSubflow: () => void;
 }) {
   const type = (node.type ?? "") as WorkflowNodeType;
   const meta = NODE_META[type];
+  const Icon = meta?.icon ?? Wrench;
   const browserDisabled = meta?.category === "browser" && nativeBrowser === false;
+  const [width, setWidth] = useState(320);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+
+  /** 拖拽左侧边界调宽：向右拖变窄，向左拖变宽 */
+  function startResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    const onMove = (ev: PointerEvent) => {
+      setWidth(Math.min(620, Math.max(268, startW + (startX - ev.clientX))));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.classList.remove("wf-resizing");
+    };
+    document.body.classList.add("wf-resizing");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
+  /** 拖拽标题栏移动面板（限制在画布内） */
+  function startMove(e: React.PointerEvent<HTMLDivElement>) {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.preventDefault();
+    const aside = e.currentTarget.parentElement as HTMLElement | null;
+    const canvas = aside?.parentElement;
+    if (!aside || !canvas) return;
+    const a = aside.getBoundingClientRect();
+    const c = canvas.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const base = offset;
+    const minDx = c.left + 4 - a.left;
+    const maxDx = c.right - 4 - a.right;
+    const minDy = c.top + 4 - a.top;
+    const maxDy = c.bottom - 4 - a.bottom;
+    const onMove = (ev: PointerEvent) => {
+      setOffset({
+        x: Math.min(maxDx, Math.max(minDx, base.x + (ev.clientX - startX))),
+        y: Math.min(maxDy, Math.max(minDy, base.y + (ev.clientY - startY))),
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.classList.remove("wf-moving");
+    };
+    document.body.classList.add("wf-moving");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
 
   return (
-    <aside className="wf-props wf-props--drawer">
-      <div className="wf-props__head">
-        <span>{meta?.label ?? type}</span>
+    <aside
+      className="wf-props wf-props--drawer"
+      style={{ width, transform: `translate(${offset.x}px, ${offset.y}px)` }}
+    >
+      <div
+        className="wf-props__resizer"
+        title="拖动调整宽度"
+        onPointerDown={startResize}
+      />
+      <div className="wf-props__head" title="拖动移动面板" onPointerDown={startMove}>
+        <span className={`wf-props__icon wf-props__icon--${meta?.category ?? "tool"}`}>
+          <Icon size={15} />
+        </span>
+        <span className="wf-props__title">
+          <span className="wf-props__name">{meta?.label ?? type}</span>
+          <span className="wf-props__sub">{meta ? CATEGORY_LABEL[meta.category] : "节点"}</span>
+        </span>
         <span className="wf-props__id">#{node.id}</span>
         <button className="wf-props__close" title="收起节点信息" onClick={onClose}>
           <X size={14} />
@@ -1281,30 +2162,251 @@ function PropertyPanel({ node, nativeBrowser, vars, onChange, onDelete, onClose 
       {browserDisabled ? (
         <div className="wf-props__warn">浏览器节点仅 Windows 可用，当前环境不支持。</div>
       ) : null}
-      <VarContext.Provider value={vars}>
-        <fieldset className="wf-fieldset" disabled={browserDisabled}>
-          <NodeForm type={type} data={node.data} onChange={onChange} />
-        </fieldset>
-      </VarContext.Provider>
-      <div className="wf-props__hint">
-        文本参数支持 {"${节点id.字段}"} 变量引用；点击输入框右侧的 {"{ }"} 可插入上游节点输出。
+      <div className="wf-props__body">
+        <VarContext.Provider value={vars}>
+          <fieldset className="wf-fieldset" disabled={browserDisabled}>
+            <NodeForm type={type} data={node.data} inSubflow={inSubflow} onChange={onChange} onEditSubflow={onEditSubflow} />
+          </fieldset>
+        </VarContext.Provider>
+        <NodeIOSummary type={type} data={node.data} />
+        <div className="wf-props__hint">
+          文本参数支持 {"${节点id.字段}"} 变量引用；点击输入框右侧的「变量」可插入已注册变量。
+        </div>
       </div>
-      <button className="wf-btn danger wf-props__del" onClick={onDelete}>
-        <Trash2 size={13} /> 删除该节点
-      </button>
+      <div className="wf-props__footer">
+        {type === "start" || type === "end" ? (
+          <span className="wf-props__fixed">开始 / 结束节点可新增多个，但至少各保留一个。</span>
+        ) : null}
+        <button className="wf-btn danger wf-props__del" onClick={onDelete}>
+          <Trash2 size={13} /> 删除该节点
+        </button>
+      </div>
     </aside>
   );
 }
 
-function NodeForm({ type, data, onChange }: {
+function NodeForm({ type, data, inSubflow, onChange, onEditSubflow }: {
   type: WorkflowNodeType;
   data: Record<string, unknown>;
+  inSubflow?: boolean;
   onChange: (patch: Record<string, unknown>) => void;
+  onEditSubflow: () => void;
 }) {
   switch (type) {
     case "start":
+      return <StartForm data={data} inSubflow={inSubflow} onChange={onChange} />;
+
     case "end":
-      return <div className="wf-props__empty">{type === "start" ? "开始节点" : "结束节点"}无需配置参数</div>;
+      return <EndForm data={data} onChange={onChange} />;
+
+    case "code": {
+      const inputVars = (Array.isArray(data.input_vars) ? data.input_vars : []) as Record<string, unknown>[];
+      const outputVars = (Array.isArray(data.output_vars) ? data.output_vars : []) as Record<string, unknown>[];
+      const setInRow = (i: number, patch: Record<string, unknown>) =>
+        onChange({ input_vars: inputVars.map((v, xi) => (xi === i ? { ...v, ...patch } : v)) });
+      const addInVar = () =>
+        onChange({ input_vars: [...inputVars, { name: "", type: "string", value: "" }] });
+      const delInVar = (i: number) =>
+        onChange({ input_vars: inputVars.filter((_, xi) => xi !== i) });
+      const setOutRow = (i: number, patch: Record<string, unknown>) =>
+        onChange({ output_vars: outputVars.map((v, xi) => (xi === i ? { ...v, ...patch } : v)) });
+      const addOutVar = () =>
+        onChange({ output_vars: [...outputVars, { name: "", type: "string" }] });
+      const delOutVar = (i: number) =>
+        onChange({ output_vars: outputVars.filter((_, xi) => xi !== i) });
+
+      return (
+        <>
+          {/* 输入 */}
+          <div className="wf-codesec">
+            <div className="wf-codesec__head">
+              <span className="wf-codesec__title">输入</span>
+              <button type="button" className="wf-codesec__add" title="添加输入变量" onClick={addInVar}>
+                <Plus size={13} />
+              </button>
+            </div>
+            {inputVars.length > 0 ? (
+              <>
+                <div className="wf-codesec__colheaders">
+                  <span>变量名</span>
+                  <span>变量值</span>
+                </div>
+                <div className="wf-codesec__rows">
+                  {inputVars.map((v, i) => (
+                    <div className="wf-codesec__row" key={i}>
+                      <div className="wf-codesec__name-group">
+                        <input
+                          className="wf-input wf-input--sm"
+                          value={str(v.name)}
+                          placeholder="变量名"
+                          spellCheck={false}
+                          onChange={(e) => setInRow(i, { name: e.target.value })}
+                        />
+                        <TypeSelect compact value={str(v.type, "string")} onChange={(t) => setInRow(i, { type: t })} />
+                      </div>
+                      <div className="wf-codesec__val-group">
+                        <CodeInputValue
+                          value={str(v.value)}
+                          onChange={(val) => setInRow(i, { value: val })}
+                        />
+                        <button type="button" className="wf-codesec__del" title="删除" onClick={() => delInVar(i)}>
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="wf-props__empty">暂无输入变量</div>
+            )}
+          </div>
+
+          {/* 代码 */}
+          <div className="wf-codesec">
+            <div className="wf-codesec__head">
+              <span className="wf-codesec__title">代码</span>
+              <div className="wf-codesec__head-right">
+                <select
+                  className="wf-codesec__lang-select"
+                  value={str(data.language, "javascript")}
+                  onChange={(e) => onChange({ language: e.target.value })}
+                >
+                  <option value="javascript">JavaScript</option>
+                  <option value="python">Python</option>
+                </select>
+                <label className="wf-codesec__timeout">
+                  <span>超时</span>
+                  <input
+                    type="number"
+                    className="wf-codesec__timeout-input"
+                    min={1}
+                    value={num(data.timeout, 30)}
+                    onChange={(e) => onChange({ timeout: Number(e.target.value) })}
+                  />
+                  <span>s</span>
+                </label>
+              </div>
+            </div>
+            <textarea
+              className="wf-input wf-textarea wf-textarea--dark"
+              rows={8}
+              value={str(data.code)}
+              spellCheck={false}
+              onChange={(e) => onChange({ code: e.target.value })}
+            />
+          </div>
+
+          {/* 输出 */}
+          <div className="wf-codesec">
+            <div className="wf-codesec__head">
+              <span className="wf-codesec__title">输出</span>
+              <button type="button" className="wf-codesec__add" title="添加输出变量" onClick={addOutVar}>
+                <Plus size={13} />
+              </button>
+            </div>
+            {outputVars.length > 0 ? (
+              <>
+                <div className="wf-codesec__colheaders">
+                  <span>变量名</span>
+                  <span>变量类型</span>
+                </div>
+                <div className="wf-codesec__rows">
+                  {outputVars.map((v, i) => (
+                    <OutputVarRow
+                      key={i}
+                      item={v}
+                      depth={0}
+                      onChange={(patch) => setOutRow(i, patch)}
+                      onDelete={() => delOutVar(i)}
+                    />
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="wf-props__empty">暂无输出变量</div>
+            )}
+          </div>
+        </>
+      );
+    }
+
+    case "if":
+      return (
+        <>
+          <TextField label="左值" value={str(data.left)} onChange={(v) => onChange({ left: v })} placeholder="${节点id.字段} 或字面量" />
+          <SelectField
+            label="判断"
+            value={str(data.operator, "==")}
+            options={[
+              { value: "==", label: "等于" }, { value: "!=", label: "不等于" },
+              { value: ">", label: "大于" }, { value: ">=", label: "大于等于" },
+              { value: "<", label: "小于" }, { value: "<=", label: "小于等于" },
+              { value: "contains", label: "包含" }, { value: "not_contains", label: "不包含" },
+              { value: "empty", label: "为空" }, { value: "not_empty", label: "不为空" },
+            ]}
+            onChange={(v) => onChange({ operator: v })}
+          />
+          <TextField label="右值" value={str(data.right)} onChange={(v) => onChange({ right: v })} placeholder="比较值；字符串建议加引号" />
+          <div className="wf-props__hint">满足条件走「是」，否则走「否」。字符串值请写成 "文本"。</div>
+        </>
+      );
+
+    case "loop": {
+      const loopType = str(data.loop_type, "array");
+      return (
+        <>
+          <SelectField
+            label="循环类型"
+            value={loopType}
+            options={[
+              { value: "array", label: "使用数组循环" },
+              { value: "count", label: "指定循环次数" },
+              { value: "infinite", label: "无限循环" },
+            ]}
+            onChange={(v) => onChange({ loop_type: v })}
+          />
+          {loopType === "array" ? (
+            <TextField label="循环数组" value={str(data.items)} onChange={(v) => onChange({ items: v })} placeholder='${节点id.list}，或 ["a","b"]' />
+          ) : null}
+          {loopType === "count" ? (
+            <NumberField label="循环次数" value={num(data.count, 1)} onChange={(v) => onChange({ count: v })} />
+          ) : null}
+          <NumberField
+            label={loopType === "array" ? "最大循环次数" : "最大循环次数（安全上限）"}
+            value={num(data.max_iterations, 100)}
+            onChange={(v) => onChange({ max_iterations: v })}
+          />
+          <SubflowField
+            data={data}
+            onEdit={onEditSubflow}
+            hint={loopType === "infinite"
+              ? "无限循环会持续执行，直到手动停止或达到安全上限"
+              : "循环体内可用 ${loop.index} / ${loop.item} 引用当前项"}
+          />
+        </>
+      );
+    }
+
+    case "batch":
+      return (
+        <>
+          <TextField label="批处理数组" value={str(data.items)} onChange={(v) => onChange({ items: v })} placeholder='${节点id.list}，或 ["a","b"]' />
+          <NumberField label="并发数" value={num(data.concurrency, 3)} onChange={(v) => onChange({ concurrency: v })} />
+          <SubflowField data={data} onEdit={onEditSubflow} hint="批处理体内可用 ${batch.index} / ${batch.item} 引用当前项" />
+        </>
+      );
+
+    case "aggregate":
+      return <AggregateForm data={data} onChange={onChange} />;
+
+    case "async_task":
+      return (
+        <>
+          <NumberField label="超时（秒）" value={num(data.timeout, 60)} onChange={(v) => onChange({ timeout: v })} />
+          <SubflowField data={data} onEdit={onEditSubflow} hint="异步分支立即提交，主流程结束后统一等待其完成" />
+        </>
+      );
 
     case "tool":
       return <ToolForm data={data} onChange={onChange} />;
@@ -1333,6 +2435,12 @@ function NodeForm({ type, data, onChange }: {
           <NumberField label="超时（秒）" value={num(data.timeout, 15)} onChange={(v) => onChange({ timeout: v })} />
         </>
       );
+
+    case "llm":
+    case "image_ai":
+    case "video_ai":
+    case "audio_ai":
+      return <AiModelForm type={type} data={data} onChange={onChange} />;
 
     case "delay":
       return (
@@ -1415,6 +2523,490 @@ function NodeForm({ type, data, onChange }: {
   }
 }
 
+/** ============ 开始节点：输入变量 ============ */
+function StartForm({ data, inSubflow = false, onChange }: {
+  data: Record<string, unknown>;
+  inSubflow?: boolean;
+  onChange: (patch: Record<string, unknown>) => void;
+}) {
+  const list = (Array.isArray(data.variables) ? data.variables : []) as Record<string, unknown>[];
+  const setRow = (i: number, patch: Record<string, unknown>) => {
+    onChange({ variables: list.map((v, xi) => (xi === i ? { ...v, ...patch } : v)) });
+  };
+  const addRow = () => {
+    onChange({ variables: [...list, { name: "", type: "string", required: false, value: "" }] });
+  };
+  const delRow = (i: number) => {
+    onChange({ variables: list.filter((_, xi) => xi !== i) });
+  };
+
+  return (
+    <>
+      <div className="wf-formhead">
+        <span className="wf-formhead__title">输入变量</span>
+        <button className="wf-mini" onClick={addRow}><Plus size={12} /> 添加变量</button>
+      </div>
+      {list.length === 0 ? (
+        <div className="wf-props__empty">
+          {inSubflow
+            ? "暂无输入变量。添加后可在「取值」中引用主画布变量或循环项。"
+            : "暂无输入变量。添加后，运行时会先弹窗填写参数。"}
+        </div>
+      ) : (
+        <div className="wf-varlist">
+          <div className="wf-varlist__headers">
+            <span>变量名</span>
+            <span>变量类型</span>
+            <span>必填</span>
+          </div>
+          {list.map((v, i) => (
+            <div className={"wf-varrow" + (inSubflow ? " wf-varrow--map" : "")} key={i}>
+              <input
+                className="wf-input wf-input--sm"
+                value={str(v.name)}
+                placeholder="变量名"
+                spellCheck={false}
+                onChange={(e) => setRow(i, { name: e.target.value })}
+              />
+              <TypeSelect
+                compact
+                value={str(v.type, "string")}
+                onChange={(t) => setRow(i, { type: t })}
+              />
+              <label className="wf-varreq" title="运行时必填">
+                <input
+                  type="checkbox"
+                  checked={bool(v.required)}
+                  onChange={(e) => setRow(i, { required: e.target.checked })}
+                />
+                必填
+              </label>
+              <button className="wf-varrow__del" title="删除变量" onClick={() => delRow(i)}>
+                <Trash2 size={12} />
+              </button>
+              {inSubflow ? (
+                <div className="wf-varrow__value-row">
+                  <span className="wf-varrow__val-label">取值</span>
+                  <ValueInput
+                    value={str(v.value)}
+                    placeholder={"${外部节点id.字段} 或 ${loop.item}"}
+                    onChange={(val) => setRow(i, { value: val })}
+                  />
+                </div>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="wf-props__hint">
+        {inSubflow ? (
+          <>「取值」支持 {"${节点id.字段}"}、{"${loop.item}"}；下游用 {"${开始节点id.变量名}"} 引用。</>
+        ) : (
+          <>下游节点用 {"${开始节点id.变量名}"} 引用运行参数。</>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** ============ AI 模型节点：输入 / 输出 表格面板 ============ */
+const AI_OUTPUTS: Record<string, { name: string; type: string }[]> = {
+  llm: [
+    { name: "content", type: "String" },
+    { name: "model", type: "String" },
+    { name: "usage", type: "Object" },
+  ],
+  image_ai: [
+    { name: "url", type: "String" },
+    { name: "b64_json", type: "String" },
+    { name: "revised_prompt", type: "String" },
+  ],
+  video_ai: [
+    { name: "url", type: "String" },
+    { name: "task_id", type: "String" },
+    { name: "status", type: "String" },
+  ],
+  audio_ai: [
+    { name: "path", type: "String" },
+    { name: "format", type: "String" },
+    { name: "model", type: "String" },
+  ],
+};
+
+function AiRow({ name, type, required, children }: {
+  name: string;
+  type: string;
+  required?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="wf-ai-row">
+      <div className="wf-ai-row__name">
+        {name}
+        {required ? <span className="wf-ai-req">*</span> : null}
+      </div>
+      <div className="wf-ai-row__value">
+        <span className="wf-ai-type">{type}</span>
+        <div className="wf-ai-value">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function AiTextArea({ value, placeholder, rows = 3, onChange }: {
+  value: string;
+  placeholder?: string;
+  rows?: number;
+  onChange: (v: string) => void;
+}) {
+  const ref = useRef<HTMLTextAreaElement | null>(null);
+  return (
+    <div className="wf-ai-textarea">
+      <textarea
+        ref={ref}
+        className="wf-input wf-textarea"
+        rows={rows}
+        value={value}
+        placeholder={placeholder}
+        spellCheck={false}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} />
+    </div>
+  );
+}
+
+function AiModelForm({ type, data, onChange }: {
+  type: WorkflowNodeType;
+  data: Record<string, unknown>;
+  onChange: (patch: Record<string, unknown>) => void;
+}) {
+  const outputs = AI_OUTPUTS[type] ?? [];
+  const isLLM = type === "llm";
+  const isImage = type === "image_ai";
+  const isVideo = type === "video_ai";
+  const isAudio = type === "audio_ai";
+  return (
+    <div className="wf-ai">
+      <section className="wf-ai-section">
+        <div className="wf-ai-section__head">输入</div>
+        <div className="wf-ai-colhead"><span>变量名</span><span>变量值</span></div>
+        <div className="wf-ai-rows">
+          {isLLM ? (
+            <>
+              <AiRow name="prompt" type="str" required>
+                <AiTextArea value={str(data.prompt)} onChange={(v) => onChange({ prompt: v })} placeholder="输入要发送给模型的内容" rows={3} />
+              </AiRow>
+              <AiRow name="system_prompt" type="str">
+                <AiTextArea value={str(data.system_prompt)} onChange={(v) => onChange({ system_prompt: v })} placeholder="留空使用设置中的默认系统提示词" rows={2} />
+              </AiRow>
+              <AiRow name="temperature" type="num">
+                <input className="wf-input wf-input--sm" type="number" min={0} max={2} step={0.1} value={num(data.temperature, 0.7)} onChange={(e) => onChange({ temperature: Number(e.target.value) })} />
+              </AiRow>
+              <AiRow name="max_tokens" type="int">
+                <input className="wf-input wf-input--sm" type="number" min={1} step={128} value={num(data.max_tokens, 2048)} onChange={(e) => onChange({ max_tokens: Math.max(1, Math.trunc(Number(e.target.value) || 1)) })} />
+              </AiRow>
+            </>
+          ) : null}
+          {isImage ? (
+            <>
+              <AiRow name="prompt" type="str" required>
+                <AiTextArea value={str(data.prompt)} onChange={(v) => onChange({ prompt: v })} placeholder="描述要生成的图片" rows={3} />
+              </AiRow>
+              <AiRow name="size" type="enum">
+                <select className="wf-input wf-input--sm" value={str(data.size, "1024x1024")} onChange={(e) => onChange({ size: e.target.value })}>
+                  <option value="1024x1024">1024 × 1024</option>
+                  <option value="1024x1792">1024 × 1792</option>
+                  <option value="1792x1024">1792 × 1024</option>
+                </select>
+              </AiRow>
+              <AiRow name="n" type="int">
+                <input className="wf-input wf-input--sm" type="number" min={1} max={10} step={1} value={num(data.n, 1)} onChange={(e) => onChange({ n: Number(e.target.value) })} />
+              </AiRow>
+            </>
+          ) : null}
+          {isVideo ? (
+            <>
+              <AiRow name="prompt" type="str" required>
+                <AiTextArea value={str(data.prompt)} onChange={(v) => onChange({ prompt: v })} placeholder="描述要生成的视频" rows={3} />
+              </AiRow>
+              <AiRow name="size" type="enum">
+                <select className="wf-input wf-input--sm" value={str(data.size, "1280x720")} onChange={(e) => onChange({ size: e.target.value })}>
+                  <option value="1280x720">1280 × 720</option>
+                  <option value="720x1280">720 × 1280</option>
+                </select>
+              </AiRow>
+              <AiRow name="seconds" type="int">
+                <input className="wf-input wf-input--sm" type="number" min={1} max={60} step={1} value={num(data.seconds, 4)} onChange={(e) => onChange({ seconds: Number(e.target.value) })} />
+              </AiRow>
+            </>
+          ) : null}
+          {isAudio ? (
+            <>
+              <AiRow name="text" type="str" required>
+                <AiTextArea value={str(data.text)} onChange={(v) => onChange({ text: v })} placeholder="要合成语音的文本" rows={3} />
+              </AiRow>
+              <AiRow name="voice" type="enum">
+                <select className="wf-input wf-input--sm" value={str(data.voice, "alloy")} onChange={(e) => onChange({ voice: e.target.value })}>
+                  {["alloy", "echo", "fable", "onyx", "nova", "shimmer"].map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>
+              </AiRow>
+              <AiRow name="format" type="enum">
+                <select className="wf-input wf-input--sm" value={str(data.format, "mp3")} onChange={(e) => onChange({ format: e.target.value })}>
+                  {["mp3", "opus", "aac", "flac", "wav"].map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>
+              </AiRow>
+            </>
+          ) : null}
+          <AiRow name="model" type="str">
+            <ValueInput value={str(data.model)} onChange={(v) => onChange({ model: v })} placeholder="留空使用设置中的模型" />
+          </AiRow>
+          <AiRow name="base_url" type="str">
+            <ValueInput value={str(data.base_url)} onChange={(v) => onChange({ base_url: v })} placeholder="留空使用设置中的 Base URL" />
+          </AiRow>
+          <AiRow name="api_key" type="str">
+            <ValueInput value={str(data.api_key)} onChange={(v) => onChange({ api_key: v })} placeholder="留空使用设置中的 API Key" />
+          </AiRow>
+          <AiRow name="timeout" type="num">
+            <input className="wf-input wf-input--sm" type="number" min={1} step={10} value={num(data.timeout, isVideo ? 600 : isLLM ? 120 : 180)} onChange={(e) => onChange({ timeout: Number(e.target.value) })} />
+          </AiRow>
+        </div>
+      </section>
+      <section className="wf-ai-section">
+        <div className="wf-ai-section__head">输出</div>
+        <div className="wf-ai-outputs">
+          {outputs.map((o) => (
+            <div className="wf-ai-output" key={o.name}>
+              <span className="wf-ai-output__name">{o.name}</span>
+              <span className="wf-ai-output__type">{o.type}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/** 变量值输入（支持插入上游变量） */
+function ValueInput({ value, placeholder, onChange }: {
+  value: string;
+  placeholder?: string;
+  onChange: (v: string) => void;
+}) {
+  const ref = useRef<HTMLInputElement | null>(null);
+  return (
+    <div className="wf-varrow__val">
+      <input
+        ref={ref}
+        className="wf-input wf-input--sm"
+        value={value}
+        placeholder={placeholder}
+        spellCheck={false}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} />
+    </div>
+  );
+}
+
+/** ============ 结束节点：返回变量 / 返回文本 ============ */
+function EndForm({ data, onChange }: {
+  data: Record<string, unknown>;
+  onChange: (patch: Record<string, unknown>) => void;
+}) {
+  const mode = str(data.return_mode, "vars") === "text" ? "text" : "vars";
+  const list = (Array.isArray(data.return_items) ? data.return_items : []) as Record<string, unknown>[];
+  const setRow = (i: number, patch: Record<string, unknown>) => {
+    onChange({ return_items: list.map((v, xi) => (xi === i ? { ...v, ...patch } : v)) });
+  };
+  const addRow = () => {
+    onChange({ return_items: [...list, { name: "output", value: "" }] });
+  };
+  const delRow = (i: number) => {
+    onChange({ return_items: list.filter((_, xi) => xi !== i) });
+  };
+
+  return (
+    <>
+      <div className="wf-seg">
+        <button
+          className={mode === "vars" ? "is-active" : ""}
+          onClick={() => onChange({ return_mode: "vars" })}
+        >
+          返回变量
+        </button>
+        <button
+          className={mode === "text" ? "is-active" : ""}
+          onClick={() => onChange({ return_mode: "text" })}
+        >
+          返回文本
+        </button>
+      </div>
+      {mode === "vars" ? (
+        <>
+          <div className="wf-formhead">
+            <span className="wf-formhead__title">输出变量</span>
+            <button className="wf-mini" onClick={addRow}><Plus size={12} /> 添加</button>
+          </div>
+          {list.length === 0 ? (
+            <div className="wf-props__empty">暂无输出变量。变量值可引用上游节点输出。</div>
+          ) : (
+            <div className="wf-varlist">
+              {list.map((it, i) => (
+                <div className="wf-varrow wf-varrow--map" key={i}>
+                  <input
+                    className="wf-input wf-input--sm"
+                    value={str(it.name)}
+                    placeholder="变量名"
+                    spellCheck={false}
+                    onChange={(e) => setRow(i, { name: e.target.value })}
+                  />
+                  <ValueInput
+                    value={str(it.value)}
+                    placeholder={"${节点id.字段} 或文本"}
+                    onChange={(v) => setRow(i, { value: v })}
+                  />
+                  <button className="wf-varrow__del" title="删除" onClick={() => delRow(i)}>
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="wf-props__hint">运行结束后，这些变量即工作流的返回结果。</div>
+        </>
+      ) : (
+        <AreaField
+          label="返回文本"
+          value={str(data.return_text)}
+          onChange={(v) => onChange({ return_text: v })}
+          placeholder={"支持 ${节点id.字段} 变量，例如：共 ${n2.value} 条结果"}
+          rows={5}
+        />
+      )}
+    </>
+  );
+}
+
+/** 容器节点（循环 / 批处理 / 异步任务）的子画布入口 */
+function SubflowField({ data, onEdit, hint }: {
+  data: Record<string, unknown>;
+  onEdit: () => void;
+  hint: string;
+}) {
+  const body = data.body as { nodes?: unknown[] } | undefined;
+  const count = Array.isArray(body?.nodes) ? body.nodes.length : 0;
+  return (
+    <div className="wf-field">
+      <span className="wf-field__label">子画布</span>
+      <div className="wf-subflow-entry">
+        <span>{count} 个节点</span>
+        <button className="wf-btn" onClick={onEdit}>
+          <GitBranch size={13} /> 编辑子画布
+        </button>
+      </div>
+      <div className="wf-field__hint">{hint}</div>
+    </div>
+  );
+}
+
+/** 变量聚合：多个变量名 → 值，合并成一个对象输出 */
+function AggregateForm({ data, onChange }: {
+  data: Record<string, unknown>;
+  onChange: (patch: Record<string, unknown>) => void;
+}) {
+  const list = (Array.isArray(data.items) ? data.items : []) as Record<string, unknown>[];
+  const setRow = (i: number, patch: Record<string, unknown>) => {
+    onChange({ items: list.map((v, xi) => (xi === i ? { ...v, ...patch } : v)) });
+  };
+  const addRow = () => onChange({ items: [...list, { name: `Group${list.length + 1}`, value: "" }] });
+  const delRow = (i: number) => onChange({ items: list.filter((_, xi) => xi !== i) });
+  return (
+    <>
+      <div className="wf-formhead">
+        <span className="wf-formhead__title">聚合变量</span>
+        <button className="wf-mini" onClick={addRow}><Plus size={12} /> 添加</button>
+      </div>
+      {list.length === 0 ? (
+        <div className="wf-props__empty">暂无聚合变量。</div>
+      ) : (
+        <div className="wf-varlist">
+          {list.map((it, i) => (
+            <div className="wf-varrow wf-varrow--map" key={i}>
+              <input
+                className="wf-input wf-input--sm"
+                value={str(it.name)}
+                placeholder="变量名"
+                spellCheck={false}
+                onChange={(e) => setRow(i, { name: e.target.value })}
+              />
+              <ValueInput
+                value={str(it.value)}
+                placeholder={"${节点id.字段} 或文本"}
+                onChange={(v) => setRow(i, { value: v })}
+              />
+              <button className="wf-varrow__del" title="删除" onClick={() => delRow(i)}>
+                <Trash2 size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="wf-props__hint">聚合结果会合并成一个对象，供下游以 {"${聚合节点id.变量名}"} 引用。</div>
+    </>
+  );
+}
+
+/** ============ 节点详情：输入 / 输出变量一览（对齐 coze 输出结构） ============ */
+function NodeIOSummary({ type, data }: { type: string; data: Record<string, unknown> }) {
+  const inputs = nodeInputFields(type, data);
+  const outputs = nodeOutputFields(type, data);
+  // 代码节点：用户声明的输出变量打「自定义」标，区别于内置的 stdout/stderr/exit_code
+  const custom = new Set<string>();
+  if (type === "code" && Array.isArray(data.output_vars)) {
+    for (const row of data.output_vars) {
+      if (row && typeof row === "object") {
+        const name = String((row as Record<string, unknown>).name ?? "").trim();
+        if (name) custom.add(name);
+      }
+    }
+  }
+  return (
+    <div className="wf-iosummary">
+      <div className="wf-iosummary__head">输入 / 输出变量</div>
+      <div className="wf-iosummary__block">
+        <div className="wf-iosummary__label">输入</div>
+        {inputs.length ? (
+          <div className="wf-iosummary__list">
+            {inputs.map((f) => (
+              <div className="wf-iosummary__item" key={f}>
+                <span className="wf-iosummary__name">{f}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="wf-iosummary__empty">（无输入变量）</div>
+        )}
+      </div>
+      <div className="wf-iosummary__block">
+        <div className="wf-iosummary__label">输出</div>
+        {outputs.length ? (
+          <div className="wf-iosummary__list">
+            {outputs.map((f) => (
+              <div className="wf-iosummary__item" key={f}>
+                <span className="wf-iosummary__name">{f}</span>
+                {custom.has(f) ? <span className="wf-iosummary__tag">自定义</span> : null}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="wf-iosummary__empty">（无输出变量）</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ToolForm({ data, onChange }: {
   data: Record<string, unknown>;
   onChange: (patch: Record<string, unknown>) => void;
@@ -1477,58 +3069,184 @@ function Field({ label, hint, action, children }: {
   );
 }
 
+/** 变量选择菜单正文：先列上游节点，悬停/点击节点后展开其输出变量（两级结构） */
+function VarPickerBody({ groups, onPick }: {
+  groups: VarGroup[];
+  onPick: (token: string) => void;
+}) {
+  const [active, setActive] = useState("");
+  const activeGroup = groups.find((g) => g.id === active);
+  return (
+    <>
+      <div className="wf-gemenu__title">选择上游节点输出</div>
+      <div className="wf-gemenu__list">
+        {groups.length === 0 ? (
+          <div className="wf-gemenu__empty">当前节点没有可引用的上游输出</div>
+        ) : null}
+        {groups.map((g) => (
+          <div
+            key={g.id}
+            className={"wf-gemenu__row" + (active === g.id ? " is-active" : "")}
+            onMouseEnter={() => setActive(g.id)}
+            onClick={() => setActive(g.id)}
+          >
+            <span className="wf-gemenu__dot" />
+            <span className="wf-gemenu__label">{g.label}</span>
+            <ChevronRight size={12} className="wf-gemenu__chev" />
+          </div>
+        ))}
+      </div>
+      {activeGroup ? (
+        <div className="wf-gemenu__flyout">
+          <div className="wf-gemenu__flyhead">{activeGroup.label}</div>
+          {activeGroup.fields.length === 0 ? (
+            <div className="wf-gemenu__empty">该节点暂无输出变量</div>
+          ) : activeGroup.fields.map((f) => (
+            <button
+              key={f.token}
+              type="button"
+              className="wf-gemenu__field"
+              title={f.token}
+              onClick={() => onPick(f.token)}
+            >
+              <span className="wf-gemenu__fname">{f.label}</span>
+              <span className="wf-gemenu__ftype">{varTypeMeta(f.type || "string").label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
 /** 变量插入按钮：列出上游节点输出，点击插入 ${节点id.字段} */
 function VarMenu({ onPick }: { onPick: (token: string) => void }) {
   const groups = useContext(VarContext);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ left: 0, top: 0 });
-  useDismiss(wrapRef, () => setOpen(false));
+  useDismiss(wrapRef, () => setOpen(false), menuRef);
 
   useEffect(() => {
-    if (!open || !btnRef.current) return;
-    const r = btnRef.current.getBoundingClientRect();
-    setPos({
-      left: Math.max(8, Math.min(r.left, window.innerWidth - 292)),
-      top: Math.min(r.bottom + 4, window.innerHeight - 300),
-    });
+    if (!open) return;
+    const place = () => {
+      if (!btnRef.current) return;
+      const r = btnRef.current.getBoundingClientRect();
+      const width = 284;
+      setPos({
+        left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
+        top: Math.min(r.bottom + 4, window.innerHeight - 312),
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
   }, [open]);
 
-  if (groups.length === 0) return null;
+  const menu = (
+    <div ref={menuRef} className="wf-varmenu" style={{ left: pos.left, top: pos.top }} role="menu">
+      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} />
+    </div>
+  );
+
   return (
     <div className="wf-varwrap" ref={wrapRef}>
       <button
         ref={btnRef}
         type="button"
         className={"wf-var-btn" + (open ? " is-active" : "")}
-        title="插入上游变量"
+        title="从已注册变量中选择"
         onClick={() => setOpen((v) => !v)}
       >
-        {"{ }"}
+        <Braces size={12} />
+        <span>变量</span>
+        <ChevronDown size={11} className={`wf-var-btn__chev${open ? " is-open" : ""}`} />
       </button>
-      {open ? (
-        <div className="wf-varmenu" style={{ left: pos.left, top: pos.top }} role="menu">
-          <div className="wf-varmenu__title">插入变量</div>
-          {groups.map((g) => (
-            <div className="wf-varmenu__group" key={g.id}>
-              <div className="wf-varmenu__node">{g.label}</div>
-              {g.fields.map((f) => (
-                <button
-                  key={f.token}
-                  type="button"
-                  className="wf-varmenu__item"
-                  title={f.token}
-                  onClick={() => { onPick(f.token); setOpen(false); }}
-                >
-                  <span className="wf-varmenu__field">{f.label}</span>
-                  <code>{f.token}</code>
-                </button>
-              ))}
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {open ? createPortal(menu, document.body) : null}
+    </div>
+  );
+}
+
+/**
+ * 输入值的变量引用入口（对齐 coze）：输入框右侧齿轮，
+ * 菜单列上游节点，鼠标悬停/点击节点后展开其输出变量，点击即插入 ${节点id.字段}。
+ */
+function VarGearMenu({ onPick }: { onPick: (token: string) => void }) {
+  const groups = useContext(VarContext);
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState({ left: 0, top: 0 });
+  useDismiss(wrapRef, () => setOpen(false), menuRef);
+
+  useEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const btn = btnRef.current;
+      if (!btn) return;
+      const r = btn.getBoundingClientRect();
+      const W = 212;
+      setPos({
+        // 左侧预留展开层宽度（节点 → 参数），避免飞出视口
+        left: Math.max(228, Math.min(r.right - W, window.innerWidth - W - 8)),
+        top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 260)),
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
+
+  const menu = (
+    <div ref={menuRef} className="wf-gemenu" style={{ left: pos.left, top: pos.top }} role="menu">
+      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} />
+    </div>
+  );
+
+  return (
+    <div className="wf-varwrap" ref={wrapRef}>
+      <button
+        ref={btnRef}
+        type="button"
+        className={"wf-gear-btn" + (open ? " is-active" : "")}
+        title="引用上游节点输出变量"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Settings size={12} />
+      </button>
+      {open ? createPortal(menu, document.body) : null}
+    </div>
+  );
+}
+
+/** 代码节点「输入」值输入框：右侧带齿轮变量引用入口 */
+function CodeInputValue({ value, onChange }: {
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  const ref = useRef<HTMLInputElement | null>(null);
+  return (
+    <div className="wf-varrow__val">
+      <input
+        ref={ref}
+        className="wf-input wf-input--sm"
+        value={value}
+        placeholder="输入或引用参数值"
+        spellCheck={false}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <VarGearMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} />
     </div>
   );
 }
@@ -1541,12 +3259,11 @@ function TextField({ label, value, onChange, placeholder, hint }: {
   hint?: string;
 }) {
   const ref = useRef<HTMLInputElement | null>(null);
-  const vars = useContext(VarContext);
   return (
     <Field
       label={label}
       hint={hint}
-      action={vars.length ? <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} /> : undefined}
+      action={<VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} />}
     >
       <input ref={ref} className="wf-input" value={value} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
     </Field>
@@ -1561,11 +3278,10 @@ function AreaField({ label, value, onChange, placeholder, rows = 3 }: {
   rows?: number;
 }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
-  const vars = useContext(VarContext);
   return (
     <Field
       label={label}
-      action={vars.length ? <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} /> : undefined}
+      action={<VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} />}
     >
       <textarea ref={ref} className="wf-input wf-textarea" rows={rows} value={value} placeholder={placeholder} spellCheck={false} onChange={(e) => onChange(e.target.value)} />
     </Field>
@@ -1617,5 +3333,148 @@ function CheckField({ label, checked, onChange }: {
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>{label}</span>
     </label>
+  );
+}
+
+/* ===== Coze 风格类型选择器 & 类型徽标 ===== */
+
+const VAR_TYPES: { value: string; label: string; icon: string; color: string }[] = [
+  { value: "string",  label: "String",  icon: "str.",  color: "#4080ff" },
+  { value: "integer", label: "Integer", icon: "int.",  color: "#36b37e" },
+  { value: "number",  label: "Number",  icon: "num.",  color: "#ff7d00" },
+  { value: "boolean", label: "Boolean", icon: "bool.", color: "#f04438" },
+  { value: "time",    label: "Time",    icon: "time.", color: "#7c5cff" },
+  { value: "object",  label: "Object",  icon: "{ }",   color: "#f5a623" },
+  { value: "array",   label: "Array",   icon: "[..]",  color: "#7c5cff" },
+  { value: "file",    label: "File",    icon: "file.", color: "#6b778c" },
+];
+
+function varTypeMeta(value: string) {
+  return VAR_TYPES.find(t => t.value === value) ?? { value, label: value, icon: "?", color: "#6b778c" };
+}
+
+/** Coze 风格：白底浮层、checkmark、圆角、阴影 */
+function TypeSelect({ value, onChange, compact = false }: {
+  value: string;
+  onChange: (v: string) => void;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handler = (e: globalThis.MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
+  const current = varTypeMeta(value);
+
+  return (
+    <div className={`wf-type-select${compact ? " wf-type-select--compact" : ""}`} ref={ref}>
+      <button
+        type="button"
+        className="wf-type-select__trigger"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="wf-type-select__icon" style={{ color: current.color }}>{current.icon}</span>
+        <span className="wf-type-select__label">{current.label}</span>
+        <ChevronDown size={11} className={`wf-type-select__chev${open ? " is-open" : ""}`} />
+      </button>
+      {open ? (
+        <div className="wf-type-select__panel">
+          {VAR_TYPES.map((t) => (
+            <button
+              key={t.value}
+              type="button"
+              className={`wf-type-select__item${t.value === value ? " is-selected" : ""}`}
+              onClick={() => { onChange(t.value); setOpen(false); }}
+            >
+              <span className="wf-type-select__check">
+                {t.value === value ? <Check size={13} /> : null}
+              </span>
+              <span className="wf-type-select__item-icon" style={{ color: t.color }}>{t.icon}</span>
+              <span>{t.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 输出变量行（支持嵌套）：object / array 类型可展开，在其下方逐层展示内部字段
+ * （对齐 coze：key2 Object 下方缩进展开 key21 String）。
+ */
+function OutputVarRow({ item, depth, onChange, onDelete }: {
+  item: Record<string, unknown>;
+  depth: number;
+  onChange: (patch: Record<string, unknown>) => void;
+  onDelete: () => void;
+}) {
+  const type = str(item.type, "string");
+  const children = (Array.isArray(item.children) ? item.children : []) as Record<string, unknown>[];
+  // 仅 Object 需要展开内部字段；Array 只描述元素集合，不再展开 item
+  const expandable = type === "object";
+  const [open, setOpen] = useState(true);
+  const addChild = () => {
+    setOpen(true);
+    onChange({ children: [...children, { name: "", type: "string" }] });
+  };
+  return (
+    <>
+      <div className="wf-codesec__orow">
+        <button
+          type="button"
+          className={"wf-codesec__chev" + (expandable ? "" : " is-placeholder")}
+          title={expandable ? (open ? "收起内部字段" : "展开内部字段") : undefined}
+          onClick={() => { if (expandable) setOpen((v) => !v); }}
+        >
+          {expandable ? <ChevronRight size={11} className={open ? "is-open" : ""} /> : null}
+        </button>
+        <input
+          className="wf-input wf-input--sm wf-codesec__oname"
+          value={str(item.name)}
+          placeholder="变量名"
+          spellCheck={false}
+          onChange={(e) => onChange({ name: e.target.value })}
+        />
+        <TypeSelect compact value={type} onChange={(t) => onChange({ type: t })} />
+        <button
+          type="button"
+          className={"wf-codesec__addchild" + (expandable ? "" : " is-placeholder")}
+          title={expandable ? "添加内部字段" : undefined}
+          onClick={() => { if (expandable) addChild(); }}
+        >
+          {expandable ? <Plus size={11} /> : null}
+        </button>
+        <button type="button" className="wf-codesec__del" title="删除" onClick={onDelete}>
+          <Trash2 size={11} />
+        </button>
+      </div>
+      {expandable ? (open ? (
+        <div className="wf-codesec__children">
+          {children.length === 0 ? (
+            <div className="wf-props__empty">暂无内部字段</div>
+          ) : children.map((c, i) => (
+            <OutputVarRow
+              key={i}
+              item={c}
+              depth={depth + 1}
+              onChange={(patch) => onChange({
+                children: children.map((x, xi) => (xi === i ? { ...x, ...patch } : x)),
+              })}
+              onDelete={() => onChange({ children: children.filter((_, xi) => xi !== i) })}
+            />
+          ))}
+          <button type="button" className="wf-codesec__child-add" onClick={addChild}>
+            <Plus size={11} /> 添加字段
+          </button>
+        </div>
+      ) : null) : null}
+    </>
   );
 }

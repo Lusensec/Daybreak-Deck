@@ -11,6 +11,7 @@ import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
 import { detachToFloat, closeFloat } from "../features/floating/floatClient";
 import { useBrowserStore, type BrowserTab } from "../features/browser/store";
+import { confirmLeaveWorkflow } from "../features/workflow/store";
 
 /** 右键菜单目标：动态菜单栏 或 导航栏按钮 */
 export interface CtxTarget {
@@ -225,8 +226,12 @@ export function DynamicMenuNav({ barRef }: { barRef?: React.RefObject<HTMLElemen
       return;
     }
     const nav = st.navForMenu(m.name);
-    st.openToolCanvas(m.name, nav);
-    navigate(`/tools/${encodeURIComponent(m.name)}/${encodeURIComponent(nav)}`);
+    void (async () => {
+      // 从工作流编辑页离开前先确认未保存修改
+      if (!(await confirmLeaveWorkflow())) return;
+      st.openToolCanvas(m.name, nav);
+      navigate(`/tools/${encodeURIComponent(m.name)}/${encodeURIComponent(nav)}`);
+    })();
   }
 
   /** 栏内拖放重排：moveFrom→moveTo（与导航栏 onDrop 同款插缝算法：

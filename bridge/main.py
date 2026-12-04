@@ -313,7 +313,8 @@ def _register_builtin_commands() -> None:
     # ---- 工作流执行：handler 只启动后台线程并立即返回 run_id ----
     async def _workflow_run(p, _ws) -> dict:
         run_id = await asyncio.to_thread(
-            _workflow_call, run_workflow, str(p.get("id", "")), _bus.emit)
+            _workflow_call, run_workflow, str(p.get("id", "")), _bus.emit,
+            p.get("inputs") if isinstance(p.get("inputs"), dict) else None)
         return {"run_id": run_id}
 
     async def _workflow_cancel(p, _ws) -> dict:

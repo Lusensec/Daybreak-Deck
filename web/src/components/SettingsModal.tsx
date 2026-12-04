@@ -1168,9 +1168,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     <input
                       type="number"
                       min={1}
-                      max={131072}
                       value={llm.max_tokens}
-                      onChange={(e) => patchLlm({ max_tokens: Number(e.target.value) })}
+                      onChange={(e) => patchLlm({ max_tokens: Math.max(1, Math.trunc(Number(e.target.value) || 1)) })}
                     />
                   </label>
                   <label className="llm-field llm-field--wide">
