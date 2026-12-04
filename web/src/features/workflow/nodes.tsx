@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import {
   AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, Flag,
@@ -9,6 +10,7 @@ import type { LucideIcon } from "lucide-react";
 import { useMenuStore } from "../menu/store";
 import { useWorkflowStore } from "./store";
 import type { WorkflowNodeType } from "./store";
+import { apiUrl, bridgeToken } from "../../services/ws";
 
 /** React Flow 节点数据：__status 由运行引擎（Task 9）写入 */
 export interface NodeData extends Record<string, unknown> {
@@ -30,7 +32,7 @@ export interface NodeMeta {
 export const CATEGORY_LABEL: Record<NodeCategory, string> = {
   system: "系统节点",
   tool: "工具节点",
-  ai: "AI 模型",
+  ai: "模型节点",
   browser: "浏览器节点",
 };
 
@@ -114,7 +116,7 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
   llm: {
     type: "llm", label: "AI 对话", category: "ai", icon: Bot,
     defaultData: {
-      prompt: "", system_prompt: "", model: "",
+      prompt: "", system_prompt: "", attachments: [], model: "",
       temperature: 0.7, max_tokens: 2048,
       base_url: "", api_key: "", timeout: 120,
     },
@@ -309,8 +311,125 @@ function ScalarValue({ value }: { value: unknown }) {
   return <span className="wf-jt__str">{String(value)}</span>;
 }
 
+type MediaKind = "image" | "video" | "audio";
+/** single 类型用于标量；list-* 用于数组，子元素按对应媒体渲染 */
+type MediaHint = MediaKind | "list-image" | "list-video" | "list-audio";
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp)(?:[?#].*)?$/i;
+const VIDEO_EXT_RE = /\.(?:mp4|webm|m4v)(?:[?#].*)?$/i;
+const AUDIO_EXT_RE = /\.(?:mp3|wav|ogg|m4a|aac|flac)(?:[?#].*)?$/i;
+
+/** 本地媒体经桥接接口读取（页面无法直接加载 file://） */
+function localMediaUrl(path: string): string {
+  return apiUrl(`/api/local-file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(bridgeToken())}`);
+}
+
+function mediaKindByExt(path: string): MediaKind | null {
+  if (IMAGE_EXT_RE.test(path)) return "image";
+  if (VIDEO_EXT_RE.test(path)) return "video";
+  if (AUDIO_EXT_RE.test(path)) return "audio";
+  return null;
+}
+
+/** 解析媒体地址；declared 表示字段已声明类型（允许无扩展名的 URL / 路径） */
+function mediaSrcOf(value: unknown, declared?: MediaKind): { src: string; kind: MediaKind } | null {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (!raw) return null;
+  const dataKind: MediaKind | null =
+    raw.startsWith("data:image/") ? "image" :
+    raw.startsWith("data:video/") ? "video" :
+    raw.startsWith("data:audio/") ? "audio" : null;
+  if (dataKind) return { src: raw, kind: declared ?? dataKind };
+  if (/^https?:\/\//i.test(raw)) {
+    const kind = declared ?? mediaKindByExt(raw);
+    return kind ? { src: raw, kind } : null;
+  }
+  const path = raw.startsWith("file://") ? decodeURIComponent(raw.slice(7)) : raw;
+  const local = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\") || path.startsWith("/");
+  if (!local) return null;
+  const kind = declared ?? mediaKindByExt(path);
+  return kind ? { src: localMediaUrl(path), kind } : null;
+}
+
+/** 媒体输出：图片/视频缩略预览 + 放大，音频内嵌播放器；加载失败回退为文本 */
+function MediaValue({ value, declared }: { value: unknown; declared?: MediaKind }) {
+  const media = mediaSrcOf(value, declared);
+  const [zoom, setZoom] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!media || failed) return <ScalarValue value={value} />;
+  const { src, kind } = media;
+  const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+  const zoomable = kind !== "audio";
+  return (
+    <>
+      <span className={`wf-jt__mediawrap wf-jt__mediawrap--${kind}`}>
+        {kind === "image" ? (
+          <img
+            className="wf-jt__img nodrag nopan"
+            src={src}
+            alt="图片输出"
+            loading="lazy"
+            onMouseDown={stop}
+            onClick={(e) => { stop(e); setZoom(true); }}
+            onError={() => setFailed(true)}
+          />
+        ) : kind === "video" ? (
+          <video
+            className="wf-jt__video nodrag nopan"
+            src={src}
+            controls
+            preload="metadata"
+            onMouseDown={stop}
+            onClick={stop}
+            onError={() => setFailed(true)}
+          />
+        ) : (
+          <audio
+            className="wf-jt__audio nodrag nopan"
+            src={src}
+            controls
+            preload="metadata"
+            onMouseDown={stop}
+            onClick={stop}
+            onError={() => setFailed(true)}
+          />
+        )}
+        {zoomable ? (
+          <button
+            type="button"
+            className="wf-jt__zoom nodrag nopan"
+            title="放大预览"
+            onMouseDown={stop}
+            onClick={(e) => { stop(e); setZoom(true); }}
+          >
+            放大
+          </button>
+        ) : null}
+      </span>
+      {zoom && zoomable ? createPortal(
+        <div className="wf-img-viewer" onClick={() => setZoom(false)}>
+          {kind === "video" ? (
+            <video src={src} controls autoPlay={false} onClick={stop} onMouseDown={stop} />
+          ) : (
+            <img src={src} alt="图片预览" onClick={stop} onMouseDown={stop} />
+          )}
+          <button type="button" className="wf-img-viewer__close" onClick={() => setZoom(false)}>关闭</button>
+        </div>,
+        document.body,
+      ) : null}
+    </>
+  );
+}
+
 /** 可折叠 JSON 树（对齐 coze 节点输出的 key: value / 数组计数 形式） */
-function JsonNode({ name, value, depth = 0 }: { name?: string; value: unknown; depth?: number }) {
+function JsonNode({ name, value, depth = 0, media }: {
+  name?: string;
+  value: unknown;
+  depth?: number;
+  /** 字段声明的媒体类型：single 为标量；list-* 表示数组元素都是该媒体 */
+  media?: MediaHint;
+}) {
   const container = isPlainObject(value) || Array.isArray(value);
   const [open, setOpen] = useState(depth < 1);
   const entries: [string, unknown][] = Array.isArray(value)
@@ -319,11 +438,13 @@ function JsonNode({ name, value, depth = 0 }: { name?: string; value: unknown; d
   const label = name !== undefined ? <span className="wf-jt__key">{name}</span> : null;
 
   if (!container) {
+    const declared: MediaKind | undefined =
+      media === "image" || media === "video" || media === "audio" ? media : undefined;
     return (
       <div className="wf-jt__row">
         {label}
         {name !== undefined ? <span className="wf-jt__sep">:</span> : null}
-        <ScalarValue value={value} />
+        <MediaValue value={value} declared={declared} />
       </div>
     );
   }
@@ -354,7 +475,13 @@ function JsonNode({ name, value, depth = 0 }: { name?: string; value: unknown; d
       {open ? (
         <div className="wf-jt__children">
           {entries.map(([k, v]) => (
-            <JsonNode key={k} name={k} value={v} depth={depth + 1} />
+            <JsonNode
+              key={k}
+              name={k}
+              value={v}
+              depth={depth + 1}
+              media={media === "list-image" ? "image" : media === "list-video" ? "video" : media === "list-audio" ? "audio" : undefined}
+            />
           ))}
         </div>
       ) : null}
@@ -396,6 +523,39 @@ function isEmptyContainer(v: unknown): boolean {
   if (Array.isArray(v)) return v.length === 0;
   if (isPlainObject(v)) return Object.keys(v).length === 0;
   return true;
+}
+
+/** 输出字段声明的媒体类型：即使 URL 无扩展名也按对应媒体预览 */
+function outputMediaFields(type: string, data: Record<string, unknown>): Map<string, MediaHint> {
+  const out = new Map<string, MediaHint>();
+  const add = (name: unknown, t: unknown) => {
+    const key = String(name ?? "").trim();
+    const ty = String(t ?? "");
+    if (!key) return;
+    if (ty === "file:image") out.set(key, "image");
+    else if (ty === "array<file:image>") out.set(key, "list-image");
+    else if (ty === "file:video") out.set(key, "video");
+    else if (ty === "array<file:video>") out.set(key, "list-video");
+    else if (ty === "file:audio") out.set(key, "audio");
+    else if (ty === "array<file:audio>") out.set(key, "list-audio");
+  };
+  const rows = (v: unknown) =>
+    (Array.isArray(v) ? v : [])
+      .map((x) => x as Record<string, unknown>)
+      .filter((x) => !!x && typeof x === "object");
+  if (type === "image_ai") out.set("url", "image");
+  if (type === "video_ai") out.set("url", "video");
+  if (type === "audio_ai") out.set("path", "audio");
+  if (type === "end") rows(data.return_items).forEach((r) => add(r.name, r.type));
+  if (type === "aggregate") rows(data.items).forEach((r) => add(r.name, r.type));
+  if (type === "code") {
+    const walk = (list: unknown) => rows(list).forEach((r) => { add(r.name, r.type); walk(r.children); });
+    walk(data.output_vars);
+  }
+  if (isPlainObject(data.output_types)) {
+    Object.entries(data.output_types).forEach(([k, v]) => add(k, v));
+  }
+  return out;
 }
 
 /** 小节标题（带复制） */
@@ -484,6 +644,7 @@ function NodeRunPanel({ nodeId, type, input }: {
   const inputView = buildInputView(type, isPlainObject(state.input) ? state.input : input);
   const hasInput = Object.keys(inputView).length > 0;
   const hasOutput = state.output != null && !isEmptyContainer(state.output);
+  const mediaFields = outputMediaFields(type, input);
 
   return (
     <div ref={rootRef} className={`wf-noderun wf-noderun--${status}`}>
@@ -522,7 +683,9 @@ function NodeRunPanel({ nodeId, type, input }: {
                 {Array.isArray(state.output)
                   ? <JsonNode value={state.output} />
                   : isPlainObject(state.output)
-                    ? Object.entries(state.output).map(([k, v]) => <JsonNode key={k} name={k} value={v} />)
+                    ? Object.entries(state.output).map(([k, v]) => (
+                      <JsonNode key={k} name={k} value={v} media={mediaFields.get(k)} />
+                    ))
                     : <JsonNode value={state.output} />}
               </div>
             ) : (

@@ -15,7 +15,9 @@
 """
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import os
 import sys
 import tempfile
@@ -216,6 +218,146 @@ def test_connection(override: dict | None = None) -> dict:
     return {"ok": True, "latency_ms": latency_ms, "model": model, "reply": reply}
 
 
+_IMAGE_EXTS = {"png", "jpg", "jpeg", "gif", "webp", "bmp"}
+_TEXT_EXTS = {
+    "txt", "md", "markdown", "csv", "json", "xml", "yaml", "yml", "log", "html", "htm",
+    "ini", "toml", "py", "js", "ts", "tsx", "jsx", "java", "go", "rs", "c", "cpp", "h",
+    "hpp", "cs", "php", "rb", "sh", "bat", "ps1", "sql",
+}
+_AUDIO_EXTS = {"wav", "mp3"}
+_VIDEO_EXTS = {"mp4", "mov", "avi", "mkv", "webm", "flv", "wmv"}
+_FILE_TYPE_KIND = {
+    "file:image": "image",
+    "file:audio": "audio",
+    "file:video": "video",
+    "file:pdf": "file",
+    "file:document": "file",
+    "file:excel": "file",
+    "file:ppt": "file",
+    "file:txt": "text",
+    "file:csv": "text",
+    "file:json": "text",
+}
+
+
+def _attachment_ext(value: str) -> str:
+    """取附件扩展名：支持 data URL、URL（忽略 query/hash）与本地路径。"""
+    raw = str(value or "").strip()
+    if raw.startswith("data:"):
+        mime = raw[5:].split(",", 1)[0].split(";")[0].strip()
+        return (mimetypes.guess_extension(mime) or "").lstrip(".").lower()
+    cleaned = raw.split("?", 1)[0].split("#", 1)[0]
+    return Path(cleaned).suffix.lstrip(".").lower()
+
+
+def _attachment_kind(att: dict) -> str:
+    """附件类型：图片 / 文本 / 音频 / 视频 / 其他文件。"""
+    raw_type = str(att.get("type") or "").strip().lower()
+    if raw_type in _FILE_TYPE_KIND:
+        return _FILE_TYPE_KIND[raw_type]
+    ext = _attachment_ext(str(att.get("value") or ""))
+    if ext in _IMAGE_EXTS:
+        return "image"
+    if ext in _AUDIO_EXTS:
+        return "audio"
+    if ext in _VIDEO_EXTS:
+        return "video"
+    if ext in _TEXT_EXTS:
+        return "text"
+    return "file"
+
+
+def _attachment_mime(value: str, name: str = "") -> str:
+    if value.startswith("data:"):
+        mime = value[5:].split(",", 1)[0].split(";")[0].strip()
+        if mime:
+            return mime
+    target = value.split("?", 1)[0].split("#", 1)[0] if value.startswith(("http://", "https://")) else value
+    mime, _ = mimetypes.guess_type(name or target)
+    return mime or "application/octet-stream"
+
+
+def _attachment_name(att: dict, value: str) -> str:
+    name = str(att.get("name") or "").strip()
+    if not value.startswith("data:"):
+        base = Path(value.split("?", 1)[0].split("#", 1)[0]).name
+        if base:
+            name = name or base
+            if "." in base:
+                return base
+    if not name:
+        name = "attachment"
+    if "." not in name:
+        ext = mimetypes.guess_extension(_attachment_mime(value, name)) or ""
+        name += ext
+    return name
+
+
+def _load_attachment_bytes(value: str, timeout: float) -> bytes:
+    if value.startswith("data:"):
+        try:
+            return base64.b64decode(value.split(",", 1)[1])
+        except (IndexError, ValueError):
+            raise LLMError("LLM_ATTACHMENT_INVALID", "附件 data URL 解析失败") from None
+    if value.startswith(("http://", "https://")):
+        try:
+            with urllib.request.urlopen(value, timeout=timeout) as resp:
+                return resp.read()
+        except (urllib.error.URLError, OSError) as e:
+            raise LLMError("LLM_ATTACHMENT_FETCH_FAILED", f"附件下载失败：{e}") from None
+    path = Path(value)
+    if not path.is_file():
+        raise LLMError("LLM_ATTACHMENT_NOT_FOUND", f"附件不存在：{value}")
+    try:
+        return path.read_bytes()
+    except OSError as e:
+        raise LLMError("LLM_ATTACHMENT_READ_FAILED", f"附件读取失败：{e}") from None
+
+
+def _load_attachment_text(value: str, timeout: float) -> str:
+    if value.startswith("data:"):
+        return _load_attachment_bytes(value, timeout).decode("utf-8", errors="replace")
+    if value.startswith(("http://", "https://")):
+        return _load_attachment_bytes(value, timeout).decode("utf-8", errors="replace")
+    try:
+        return Path(value).read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise LLMError("LLM_ATTACHMENT_READ_FAILED", f"附件读取失败：{e}") from None
+
+
+def _attachment_parts(att: dict, timeout: float) -> list[dict]:
+    """把单个附件转换为 OpenAI 兼容的 content 片段。"""
+    value = str(att.get("value") or "").strip()
+    if not value:
+        return []
+    kind = _attachment_kind(att)
+    name = _attachment_name(att, value)
+    if kind == "image":
+        if value.startswith(("http://", "https://", "data:")):
+            return [{"type": "image_url", "image_url": {"url": value}}]
+        data = _load_attachment_bytes(value, timeout)
+        mime = _attachment_mime(value, name)
+        b64 = base64.b64encode(data).decode("ascii")
+        return [{"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]
+    if kind == "text":
+        text = _load_attachment_text(value, timeout)
+        return [{"type": "text", "text": f"【附件：{name}】\n{text}"}]
+    if kind == "audio":
+        ext = _attachment_ext(value)
+        if ext not in _AUDIO_EXTS:
+            raise LLMError("LLM_ATTACHMENT_UNSUPPORTED", f"音频附件仅支持 wav/mp3：{name}")
+        data = _load_attachment_bytes(value, timeout)
+        b64 = base64.b64encode(data).decode("ascii")
+        return [{"type": "input_audio", "input_audio": {"data": b64, "format": ext}}]
+    if kind == "video":
+        raise LLMError("LLM_ATTACHMENT_UNSUPPORTED",
+                       f"当前接口不支持视频附件：{name}（请使用视频理解专用模型）")
+    data = _load_attachment_bytes(value, timeout)
+    mime = _attachment_mime(value, name)
+    b64 = base64.b64encode(data).decode("ascii")
+    return [{"type": "file", "file": {"filename": name, "file_data": f"data:{mime};base64,{b64}"}}]
+
+
 def chat(
     prompt: str,
     system_prompt: str = "",
@@ -225,10 +367,17 @@ def chat(
     temperature: float | None = None,
     max_tokens: int | None = None,
     timeout: float = 60.0,
+    attachments: list[dict] | None = None,
 ) -> dict:
-    """单轮对话：只使用传入的节点配置，返回 {content, model, usage}。"""
+    """单轮对话：只使用传入的节点配置，返回 {content, model, usage}。
+
+    attachments 支持图片（URL / 本地路径 / data URL）、文本类文件、PDF/Office、
+    wav/mp3 音频；多个附件按声明顺序加入同一条 user 消息。
+    """
     text_prompt = str(prompt or "").strip()
-    if not text_prompt:
+    atts = [a for a in (attachments or [])
+            if isinstance(a, dict) and str(a.get("value") or "").strip()]
+    if not text_prompt and not atts:
         raise LLMError("LLM_EMPTY_PROMPT", "提示词不能为空")
     root, key, model_name = _resolve_remote(base_url, api_key, model)
     temp = 0.7 if temperature is None else _coerce("temperature", temperature)
@@ -237,7 +386,15 @@ def chat(
     messages = []
     if sys_text:
         messages.append({"role": "system", "content": sys_text})
-    messages.append({"role": "user", "content": text_prompt})
+    if not atts:
+        messages.append({"role": "user", "content": text_prompt})
+    else:
+        parts: list[dict] = []
+        if text_prompt:
+            parts.append({"type": "text", "text": text_prompt})
+        for att in atts:
+            parts.extend(_attachment_parts(att, timeout))
+        messages.append({"role": "user", "content": parts})
     parsed = _request_json("POST", f"{root}/chat/completions", key, timeout, {
         "model": model_name,
         "messages": messages,

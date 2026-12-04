@@ -56,6 +56,7 @@ from .workflow_service import (list_workflows, get_workflow, create_workflow,
                                save_workflow, rename_workflow, delete_workflow,
                                validate_workflow, run_workflow, cancel_run,
                                get_run_status, list_runs, WorkflowError)
+from . import schedule_service
 from .tray import start_tray
 
 # ---- 端口探测（8765..8770）----
@@ -303,6 +304,11 @@ def _register_builtin_commands() -> None:
 
     async def _workflow_delete(p, _ws) -> dict:
         await asyncio.to_thread(_workflow_call, delete_workflow, str(p.get("id", "")))
+        # 工作流删除后其定时配置一并清理（失败不影响删除结果）
+        try:
+            await asyncio.to_thread(schedule_service.delete_schedule, str(p.get("id", "")))
+        except Exception:
+            pass
         await _bus.broadcast("workflow.changed", {"id": str(p.get("id", ""))})
         return {"ok": True}
 
@@ -343,6 +349,51 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.run", _workflow_run)
     _bus.register("workflow.cancel", _workflow_cancel)
     _bus.register("workflow.status", _workflow_status)
+
+    # ---- 工作流定时执行（data/schedules.json；仅应用运行期间生效）----
+    def _schedule_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except (schedule_service.ScheduleError, WorkflowError) as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _schedule_get(p, _ws) -> dict:
+        return {"schedule": await asyncio.to_thread(
+            _schedule_call, schedule_service.get_schedule, str(p.get("id", "")))}
+
+    async def _schedule_list(_p, _ws) -> dict:
+        return {"schedules": await asyncio.to_thread(
+            _schedule_call, schedule_service.list_schedules)}
+
+    async def _schedule_save(p, _ws) -> dict:
+        schedule = await asyncio.to_thread(
+            _schedule_call, schedule_service.save_schedule,
+            str(p.get("id", "")), bool(p.get("enabled", False)),
+            str(p.get("cron", "")), p.get("inputs"))
+        return {"ok": True, "schedule": schedule}
+
+    async def _schedule_delete(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _schedule_call, schedule_service.delete_schedule, str(p.get("id", "")))
+
+    async def _schedule_preview(p, _ws) -> dict:
+        runs = await asyncio.to_thread(
+            _schedule_call, schedule_service.preview,
+            str(p.get("cron", "")), int(p.get("count", 5) or 5))
+        return {"runs": runs}
+
+    async def _schedule_run_now(p, _ws) -> dict:
+        run_id = await asyncio.to_thread(
+            _schedule_call, schedule_service.run_now, str(p.get("id", "")),
+            _bus.emit, p.get("inputs") if isinstance(p.get("inputs"), dict) else None)
+        return {"run_id": run_id}
+
+    _bus.register("workflow.schedule.get", _schedule_get)
+    _bus.register("workflow.schedule.list", _schedule_list)
+    _bus.register("workflow.schedule.save", _schedule_save)
+    _bus.register("workflow.schedule.delete", _schedule_delete)
+    _bus.register("workflow.schedule.preview", _schedule_preview)
+    _bus.register("workflow.schedule.run_now", _schedule_run_now)
 
     # ---- AI 模型配置（config/llm.json，独立于 config.json / settings.json）----
     async def _llm_get(_p, _ws):
@@ -828,6 +879,7 @@ def start_bridge(port: int):
     _ACTIVE_PORT = port
     _register_builtin_commands()
     _bus.start_loop()          # 常驻 asyncio loop（handler 全是 async）
+    schedule_service.start_scheduler(_bus.emit)  # 工作流定时执行（应用内 daemon 线程）
     _token_mod.get_token()     # 确保 token 已生成（同源 /api/token 供前端读取）
     dist = _bridge_dist()
     srv = make_server(dist, port, _bus, _token_mod.get_token, _token_mod.validate)

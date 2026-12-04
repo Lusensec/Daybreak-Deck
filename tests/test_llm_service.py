@@ -67,3 +67,80 @@ def test_test_connection_requires_key(iso_root):
     with pytest.raises(llm_service.LLMError) as e:
         llm_service.test_connection()
     assert e.value.code == "LLM_NO_API_KEY"
+
+
+def _capture_chat(monkeypatch) -> dict:
+    captured: dict = {}
+
+    def fake_request_json(method, url, api_key, timeout, body=None):
+        captured["url"] = url
+        captured["body"] = body or {}
+        return {"choices": [{"message": {"content": "ok"}}], "model": "fake", "usage": {}}
+
+    monkeypatch.setattr(llm_service, "_request_json", fake_request_json)
+    return captured
+
+
+def test_chat_with_image_and_text_file(tmp_path, monkeypatch):
+    """图片转 data URL，文本文件内联为文本块，多个附件按顺序拼入同一条消息。"""
+    captured = _capture_chat(monkeypatch)
+    image = tmp_path / "a.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 16)
+    note = tmp_path / "note.txt"
+    note.write_text("附件内容", encoding="utf-8")
+
+    out = llm_service.chat(
+        "看图并总结",
+        model="vision", base_url="https://fake.example/v1", api_key="sk-test",
+        attachments=[
+            {"name": "图片", "type": "file:image", "value": str(image)},
+            {"name": "note.txt", "type": "file:txt", "value": str(note)},
+        ],
+    )
+
+    assert out["content"] == "ok"
+    content = captured["body"]["messages"][-1]["content"]
+    assert isinstance(content, list)
+    assert content[0] == {"type": "text", "text": "看图并总结"}
+    assert content[1]["type"] == "image_url"
+    assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert content[2]["type"] == "text"
+    assert "附件内容" in content[2]["text"]
+
+
+def test_chat_attachment_only_allowed(tmp_path, monkeypatch):
+    """只有附件、没有提示词时仍然可以发起请求。"""
+    captured = _capture_chat(monkeypatch)
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+
+    llm_service.chat(
+        "",
+        model="vision", base_url="https://fake.example/v1", api_key="sk-test",
+        attachments=[{"name": "a.pdf", "type": "file:pdf", "value": str(pdf)}],
+    )
+
+    content = captured["body"]["messages"][-1]["content"]
+    assert content[0]["type"] == "file"
+    assert content[0]["file"]["filename"] == "a.pdf"
+    assert content[0]["file"]["file_data"].startswith("data:application/pdf;base64,")
+
+
+def test_chat_empty_prompt_and_no_attachment_rejected(monkeypatch):
+    _capture_chat(monkeypatch)
+    with pytest.raises(llm_service.LLMError) as e:
+        llm_service.chat("", model="m", base_url="https://fake.example/v1", api_key="sk-test")
+    assert e.value.code == "LLM_EMPTY_PROMPT"
+
+
+def test_chat_video_attachment_unsupported(tmp_path, monkeypatch):
+    _capture_chat(monkeypatch)
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"0")
+    with pytest.raises(llm_service.LLMError) as e:
+        llm_service.chat(
+            "",
+            model="m", base_url="https://fake.example/v1", api_key="sk-test",
+            attachments=[{"name": "v.mp4", "type": "file:video", "value": str(video)}],
+        )
+    assert e.value.code == "LLM_ATTACHMENT_UNSUPPORTED"

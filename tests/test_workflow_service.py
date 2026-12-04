@@ -959,6 +959,29 @@ def test_llm_node_requires_own_config(iso_root):
     assert run["nodes"]["a"]["error"]["code"] == "LLM_NO_BASE_URL"
 
 
+def test_llm_node_passes_interpolated_attachments(iso_root, monkeypatch):
+    """附件值支持 ${节点.字段} 插值，并且允许仅附件、无提示词。"""
+    captured: dict = {}
+
+    def fake_chat(prompt, **kwargs):
+        captured["prompt"] = prompt
+        captured["attachments"] = kwargs.get("attachments")
+        return {"content": "ok", "model": "m", "usage": {}}
+
+    monkeypatch.setattr(ws.llm_service, "chat", fake_chat)
+    nodes = [
+        _node("s", "start", variables=[{"name": "path", "type": "file:image", "value": "D:/tmp/a.png"}]),
+        _node("a", "llm", prompt="", model="m", base_url="https://fake.example/v1", api_key="sk-test",
+              attachments=[{"name": "img", "type": "file:image", "value": "${s.path}"}]),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "a", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert captured["prompt"] == ""
+    assert captured["attachments"] == [{"name": "img", "type": "file:image", "value": "D:/tmp/a.png"}]
+
+
 def test_image_video_audio_nodes_dispatch(iso_root, monkeypatch):
     """图片 / 视频 / 音频模型节点能按类型分派并回传各自输出字段。"""
     monkeypatch.setattr(
@@ -986,3 +1009,12 @@ def test_image_video_audio_nodes_dispatch(iso_root, monkeypatch):
     assert run["nodes"]["i"]["output"]["url"] == "https://img"
     assert run["nodes"]["v"]["output"]["task_id"] == "t1"
     assert run["nodes"]["a"]["output"]["path"] == "/tmp/a.mp3"
+
+
+def test_code_value_coerce_supports_file_and_array_subtypes():
+    """代码节点入参支持 Array<...>、File 子类型、Time 等新类型。"""
+    assert ws._coerce_code_value("[1, 2, 3]", "array<integer>") == [1, 2, 3]
+    assert ws._coerce_code_value('["a.png"]', "array<file:image>") == ["a.png"]
+    assert ws._coerce_code_value("cover.png", "file:image") == "cover.png"
+    assert ws._coerce_code_value("2026-12-04", "time") == "2026-12-04"
+    assert ws._coerce_code_value('{"a": 1}', "object") == {"a": 1}

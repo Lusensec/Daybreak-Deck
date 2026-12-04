@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
 import {
@@ -8,7 +8,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Braces, Check, ChevronDown, ChevronRight, Copy, FileText, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Monitor, MousePointer2, Pencil, Play, Plus, Save, Search, Settings, ShieldCheck, Square, Trash2, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Save, Search, Settings, ShieldCheck, Square, Trash2, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -146,8 +146,71 @@ const NODE_OUTPUT_FIELDS: Record<string, string[]> = {
   browser_screenshot: ["path", "filename"],
 };
 
+/** 固定输出字段的变量类型（与执行器返回结构对齐） */
+const NODE_OUTPUT_TYPES: Record<string, Record<string, string>> = {
+  code: { stdout: "string", stderr: "string", exit_code: "integer" },
+  if: { result: "boolean", branch: "string" },
+  loop: { count: "integer", results: "array<object>", last: "object" },
+  batch: { count: "integer", results: "array<object>", last: "object" },
+  async_task: { task_id: "string", status: "string" },
+  tool: { ok: "boolean", message: "string", run_type: "string", folder: "string", selected: "string" },
+  command: { stdout: "string", stderr: "string", exit_code: "integer" },
+  http: { status: "integer", body: "object", headers: "object" },
+  llm: { content: "string", model: "string", usage: "object" },
+  image_ai: { url: "file:image", b64_json: "string", revised_prompt: "string" },
+  video_ai: { url: "file:video", task_id: "string", status: "string" },
+  audio_ai: { path: "file:audio", format: "string", model: "string" },
+  browser_open: { url: "string", title: "string" },
+  browser_wait: { found: "boolean", selector: "string" },
+  browser_click: { ok: "boolean" },
+  browser_input: { ok: "boolean" },
+  browser_extract: { value: "string" },
+  browser_js: { result: "object" },
+  browser_screenshot: { path: "file:image", filename: "string" },
+};
+
+/** AI 节点固定输入的默认类型 */
+const AI_INPUT_DEFAULTS: Record<string, Record<string, string>> = {
+  llm: { prompt: "string", system_prompt: "string", temperature: "number", max_tokens: "integer", model: "string", base_url: "string", api_key: "string", timeout: "number" },
+  image_ai: { prompt: "string", size: "enum", n: "integer", model: "string", base_url: "string", api_key: "string", timeout: "number" },
+  video_ai: { prompt: "string", size: "enum", seconds: "integer", model: "string", base_url: "string", api_key: "string", timeout: "number" },
+  audio_ai: { text: "string", voice: "enum", format: "enum", model: "string", base_url: "string", api_key: "string", timeout: "number" },
+};
+
+function inputFieldType(type: string, field: string, data: Record<string, unknown>): string | undefined {
+  if (type === "start") return normalizeVarType(parseStartVars(data).find((v) => v.name === field)?.type ?? "string");
+  if (type === "code") {
+    for (const row of Array.isArray(data.input_vars) ? data.input_vars : []) {
+      if (row && typeof row === "object") {
+        const o = row as Record<string, unknown>;
+        if (String(o.name ?? "").trim() === field) return normalizeVarType(String(o.type ?? "string"));
+      }
+    }
+    return "string";
+  }
+  const defaults = AI_INPUT_DEFAULTS[type];
+  if (!defaults) return undefined;
+  const overrides = data.input_types;
+  const raw = overrides && typeof overrides === "object"
+    ? (overrides as Record<string, unknown>)[field]
+    : undefined;
+  return normalizeVarType(str(raw, defaults[field] ?? "string"));
+}
+
+/** 节点输出字段的类型；用户声明的输出优先使用声明类型 */
+function outputFieldType(type: string, field: string, data: Record<string, unknown>): string {
+  if (type === "end") return endOutputTypeMap(data).get(field) ?? "string";
+  if (type === "aggregate") return aggregateTypeMap(data).get(field) ?? "string";
+  if (type === "code") return collectCodeOutputRows(data.output_vars).get(field) ?? "string";
+  const overrides = data.output_types;
+  if (overrides && typeof overrides === "object" && field in overrides) {
+    return normalizeVarType(String((overrides as Record<string, unknown>)[field]));
+  }
+  return NODE_OUTPUT_TYPES[type]?.[field] ?? "string";
+}
+
 /** 数据键中不属于「节点参数/输出」的保留键（子画布 / 声明型输出 / 运行态标记） */
-const RESERVED_DATA_KEYS = new Set(["body", "output_vars", "variables", "return_items"]);
+const RESERVED_DATA_KEYS = new Set(["body", "output_vars", "variables", "return_items", "attachments"]);
 
 /** 节点「输入变量」：start 为声明的运行参数，其余为参与运行的参数字段名 */
 function nodeInputFields(type: string, data: Record<string, unknown>): string[] {
@@ -166,9 +229,34 @@ function collectCodeOutputRows(rows: unknown, prefix = "", out = new Map<string,
     const name = String(o.name ?? "").trim();
     if (!name) continue;
     const path = prefix ? `${prefix}.${name}` : name;
-    const type = String(o.type ?? "string");
+    const type = normalizeVarType(String(o.type ?? "string"));
     out.set(path, type);
     if (type === "object") collectCodeOutputRows(o.children, path, out);
+  }
+  return out;
+}
+
+/** 结束节点输出的「名称 → 类型」映射 */
+function endOutputTypeMap(data: Record<string, unknown>): Map<string, string> {
+  if (String(data.return_mode ?? "vars") === "text") return new Map([["text", "string"]]);
+  const out = new Map<string, string>();
+  for (const it of Array.isArray(data.return_items) ? data.return_items : []) {
+    if (!it || typeof it !== "object") continue;
+    const o = it as Record<string, unknown>;
+    const name = String(o.name ?? "").trim();
+    if (name) out.set(name, normalizeVarType(String(o.type ?? "string")));
+  }
+  return out;
+}
+
+/** 聚合节点输出的「名称 → 类型」映射 */
+function aggregateTypeMap(data: Record<string, unknown>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const it of Array.isArray(data.items) ? data.items : []) {
+    if (!it || typeof it !== "object") continue;
+    const o = it as Record<string, unknown>;
+    const name = String(o.name ?? "").trim();
+    if (name) out.set(name, normalizeVarType(String(o.type ?? "string")));
   }
   return out;
 }
@@ -220,34 +308,41 @@ function containerResultFields(nodeId: string, data: Record<string, unknown>): V
     if (!subId || !subType) continue;
     const subData = (n.data && typeof n.data === "object" ? n.data : {}) as Record<string, unknown>;
     const subLabel = NODE_META[subType as WorkflowNodeType]?.label ?? subType;
-    const codeRows = subType === "code"
-      ? collectCodeOutputRows(subData.output_vars)
-      : new Map<string, string>();
+    const typeMap = new Map<string, string>();
     const fields = new Set<string>(NODE_OUTPUT_FIELDS[subType] ?? []);
-    if (subType === "end") {
-      for (const f of endOutputFields(subData)) fields.add(f);
-    }
-    if (subType === "aggregate" && Array.isArray(subData.items)) {
-      for (const it of subData.items) {
-        if (it && typeof it === "object") {
-          const name = String((it as Record<string, unknown>).name ?? "").trim();
-          if (name) fields.add(name);
-        }
+    if (subType === "code") {
+      for (const [p, t] of collectCodeOutputRows(subData.output_vars)) {
+        fields.add(p);
+        typeMap.set(p, t);
       }
     }
-    for (const p of codeRows.keys()) fields.add(p);
+    if (subType === "end") {
+      for (const [f, t] of endOutputTypeMap(subData)) {
+        fields.add(f);
+        typeMap.set(f, t);
+      }
+    }
+    if (subType === "aggregate") {
+      for (const [f, t] of aggregateTypeMap(subData)) {
+        fields.add(f);
+        typeMap.set(f, t);
+      }
+    }
+    for (const f of fields) {
+      if (!typeMap.has(f)) typeMap.set(f, outputFieldType(subType, f, subData));
+    }
     for (const f of fields) {
       out.push({
         label: `results[0] · ${subLabel} · ${f}`,
         token: `\${${nodeId}.results.0.${subId}.${f}}`,
-        type: codeRows.get(f),
+        type: typeMap.get(f),
       });
       // 结束节点额外提供「最后一轮」取值
       if (subType === "end") {
         out.push({
           label: `最后一轮 · ${subLabel} · ${f}`,
           token: `\${${nodeId}.last.${subId}.${f}}`,
-          type: codeRows.get(f),
+          type: typeMap.get(f),
         });
       }
     }
@@ -291,32 +386,41 @@ function collectUpstreamVars(
           fields: vars.map((v) => ({
             label: v.name,
             token: `\${${n.id}.${v.name}}`,
-            type: v.type || "string",
+            type: normalizeVarType(v.type || "string"),
           })),
         };
       }
       const fields = new Set(NODE_OUTPUT_FIELDS[type] ?? []);
+      const typeMap = new Map<string, string>();
       // 变量聚合：声明的变量名即输出字段
-      if (type === "aggregate" && Array.isArray(n.data.items)) {
-        for (const it of n.data.items) {
-          if (it && typeof it === "object") {
-            const name = String((it as Record<string, unknown>).name ?? "").trim();
-            if (name) fields.add(name);
-          }
+      if (type === "aggregate") {
+        for (const [f, t] of aggregateTypeMap(n.data)) {
+          fields.add(f);
+          typeMap.set(f, t);
         }
       }
       // 结束节点：声明的返回变量即输出字段
       if (type === "end") {
-        for (const f of endOutputFields(n.data)) fields.add(f);
+        for (const [f, t] of endOutputTypeMap(n.data)) {
+          fields.add(f);
+          typeMap.set(f, t);
+        }
       }
       // 代码节点：用户声明的输出变量名可作为可引用字段（Object 内部字段递归展开）
-      const codeRows = type === "code" ? collectCodeOutputRows(n.data.output_vars) : new Map<string, string>();
-      for (const p of codeRows.keys()) fields.add(p);
+      if (type === "code") {
+        for (const [p, t] of collectCodeOutputRows(n.data.output_vars)) {
+          fields.add(p);
+          typeMap.set(p, t);
+        }
+      }
       const output = nodeStates[n.id]?.output;
       if (output && typeof output === "object" && !Array.isArray(output)) {
         Object.keys(output as Record<string, unknown>).forEach((k) => {
           if (!k.startsWith("__")) fields.add(k);
         });
+      }
+      for (const f of fields) {
+        if (!typeMap.has(f)) typeMap.set(f, outputFieldType(type, f, n.data));
       }
       // 循环/批处理：把子画布内节点的输出展开为 results.0.子节点id.字段
       const nested = type === "loop" || type === "batch"
@@ -326,7 +430,7 @@ function collectUpstreamVars(
         id: n.id,
         label: `${label} #${n.id}`,
         fields: [
-          ...[...fields].map((f) => ({ label: f, token: `\${${n.id}.${f}}`, type: codeRows.get(f) })),
+          ...[...fields].map((f) => ({ label: f, token: `\${${n.id}.${f}}`, type: typeMap.get(f) })),
           ...nested,
         ],
       };
@@ -543,7 +647,7 @@ export function WorkflowListPage() {
                 <h4>3. 变量传递</h4>
                 <p>在文本类参数中输入 <code>{"${节点id.字段}"}</code> 即可引用上游节点输出，例如 <code>{"${n2.value}"}</code>。</p>
                 <ul>
-                  <li>点击输入框右侧的「变量」按钮，会动态列出与当前节点相连的全部上游节点输出；开始节点声明的变量始终可选。</li>
+                  <li>点击输入框右侧的「{"{}"}」按钮，会动态列出与当前节点相连的全部上游节点输出；开始节点声明的变量始终可选。</li>
                   <li>上游节点运行成功后，其输出字段会自动注册到下拉列表中。</li>
                   <li>开始节点声明的变量用 <code>{"${开始节点id.变量名}"}</code> 引用。</li>
                   <li>引用不存在或字段缺失时，运行会以 <code>VAR_NOT_FOUND</code> 失败并提示具体变量。</li>
@@ -559,7 +663,19 @@ export function WorkflowListPage() {
                 </ul>
               </section>
               <section>
-                <h4>5. 数据保存</h4>
+                <h4>5. 图片 / 视频 / 音频渲染</h4>
+                <ul>
+                  <li><b>图片</b>：节点运行结果框直接显示缩略图，点击图片或右上角「放大」可全屏预览；支持远程 URL、data URL 与本地图片路径（png / jpg / jpeg / gif / webp / bmp）。</li>
+                  <li><b>视频</b>：结果框内嵌播放器，可播放与拖动进度；点「放大」在弹层中播放（默认不自动播放）。支持 mp4 / webm / ogg / m4v。</li>
+                  <li><b>音频</b>：结果框内嵌音频播放器；支持 mp3 / wav / ogg / m4a / aac / flac。</li>
+                  <li><b>类型声明</b>：把结束节点、变量聚合、代码或 AI 节点的输出声明为 Image / Video / Audio（或对应数组类型）时，即使地址没有扩展名也会按对应媒体渲染；未声明时按扩展名自动识别。</li>
+                  <li><b>本地文件</b>：本地路径由本机桥接接口读取并支持分段加载，路径必须在运行工作流的机器上真实存在。</li>
+                  <li><b>失败回退</b>：MOV / MKV / AVI 等不在支持范围，或远程地址防盗链、签名过期、不是媒体直链时，会自动回退为文本路径，可复制后手动打开。</li>
+                  <li><b>数组输出</b>：Array&lt;Image&gt; / Array&lt;Video&gt; / Array&lt;Audio&gt; 会逐个渲染。</li>
+                </ul>
+              </section>
+              <section>
+                <h4>6. 数据保存</h4>
                 <p>每个工作流独立保存为 <code>data/workflows/&lt;id&gt;.json</code>，不会写入工具箱的全局配置，可放心编辑。</p>
               </section>
             </div>
@@ -687,7 +803,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const [showPreview, setShowPreview] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(false);
   const [snap, setSnap] = useState(false);
+  const [toolbarOffset, setToolbarOffset] = useState({ x: 0, y: 0 });
+  const toolbarDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; maxX: number; maxY: number } | null>(null);
   const [runBusy, setRunBusy] = useState(false);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [runParams, setRunParams] = useState<{
     id: string;
     fields: { name: string; required: boolean; value: string }[];
@@ -721,6 +840,21 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const running = useWorkflowStore((s) => s.running);
   const runId = useWorkflowStore((s) => s.runId);
   const nodeStates = useWorkflowStore((s) => s.nodeStates);
+
+  /** 全部开始节点声明的运行参数（同名去重；运行弹窗与定时配置共用） */
+  const startVarFields = useMemo(() => {
+    const out: StartVarDef[] = [];
+    const seen = new Set<string>();
+    for (const n of nodes) {
+      if (n.type !== "start") continue;
+      for (const v of parseStartVars(n.data)) {
+        if (!v.name || seen.has(v.name)) continue;
+        seen.add(v.name);
+        out.push(v);
+      }
+    }
+    return out;
+  }, [nodes]);
 
   // 运行事件 → 画布节点 data.__status（仅展示用，保存时剔除）
   useEffect(() => {
@@ -1020,20 +1154,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         }
       }
       // 开始节点声明了变量 → 先弹出运行参数（支持多个开始节点，按变量名去重）
-      const startVars: StartVarDef[] = [];
-      const seenVar = new Set<string>();
-      for (const n of nodes) {
-        if (n.type !== "start") continue;
-        for (const v of parseStartVars(n.data)) {
-          if (seenVar.has(v.name)) continue;
-          seenVar.add(v.name);
-          startVars.push(v);
-        }
-      }
-      if (startVars.length > 0) {
+      if (startVarFields.length > 0) {
         setRunParams({
           id: base.id,
-          fields: startVars.map((v) => ({
+          fields: startVarFields.map((v) => ({
             name: v.name,
             required: !!v.required,
             value: str(v.value),
@@ -1132,6 +1256,41 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       anchor: "panel",
     });
   }
+
+  /** 底部工具栏拖拽：按住左侧三横线移动，双击复位 */
+  const onToolbarDragStart = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    // 以画布为边界限制拖动范围，保证整条工具栏始终留在画布内
+    const bar = e.currentTarget.parentElement as HTMLElement | null;
+    const canvas = e.currentTarget.closest(".wf-canvas") as HTMLElement | null;
+    const barW = bar?.offsetWidth ?? 0;
+    const barH = bar?.offsetHeight ?? 0;
+    const canvasW = canvas?.clientWidth ?? window.innerWidth;
+    const canvasH = canvas?.clientHeight ?? window.innerHeight;
+    toolbarDragRef.current = {
+      sx: e.clientX, sy: e.clientY,
+      ox: toolbarOffset.x, oy: toolbarOffset.y,
+      maxX: Math.max(0, canvasW / 2 - barW / 2 - 8),
+      maxY: Math.max(0, canvasH - barH - 22),
+    };
+  };
+  const onToolbarDragMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    const d = toolbarDragRef.current;
+    if (!d) return;
+    const rawX = d.ox + e.clientX - d.sx;
+    const rawY = d.oy + e.clientY - d.sy;
+    setToolbarOffset({
+      x: Math.max(-d.maxX, Math.min(d.maxX, rawX)),
+      y: Math.min(0, Math.max(-d.maxY, rawY)),
+    });
+  };
+  const onToolbarDragEnd = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    toolbarDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  };
 
   /** 整理画布：按拓扑层级重排节点，再适配视图 */
   function handleTidy() {
@@ -1290,7 +1449,22 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           </ReactFlow>
 
           {/* 底部悬浮工具栏：缩放 / 缩略图 / 整理 / 添加节点 / 校验 / 保存 / 运行 */}
-          <div className="wf-toolbar">
+          <div
+            className="wf-toolbar"
+            style={{ transform: `translate(calc(-50% + ${toolbarOffset.x}px), ${toolbarOffset.y}px)` }}
+          >
+            <button
+              className="wf-toolbar__drag"
+              title="拖动工具栏（双击复位）"
+              onPointerDown={onToolbarDragStart}
+              onPointerMove={onToolbarDragMove}
+              onPointerUp={onToolbarDragEnd}
+              onPointerCancel={onToolbarDragEnd}
+              onDoubleClick={() => setToolbarOffset({ x: 0, y: 0 })}
+            >
+              <Menu size={14} />
+            </button>
+            <span className="wf-toolbar__sep" />
             <div className="wf-toolbar__group">
               <span className="wf-zoom">{Math.round(viewport.zoom * 100)}%</span>
               <button className="wf-ticon" title="缩小" onClick={() => instRef.current?.zoomOut({ duration: 120 })}>
@@ -1331,6 +1505,9 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             </button>
             <button className="wf-ticon" title="保存工作流" disabled={saving} onClick={() => void handleSave()}>
               {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
+            </button>
+            <button className="wf-ticon" title="定时执行" onClick={() => setScheduleOpen(true)}>
+              <Clock size={15} />
             </button>
             {nativeBrowser === true ? (
               <button
@@ -1477,6 +1654,14 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           </div>
         </div>
       ) : null}
+
+      {scheduleOpen ? (
+        <ScheduleDialog
+          workflowId={workflow.id}
+          startVars={startVarFields}
+          onClose={() => setScheduleOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -1599,6 +1784,32 @@ function useDismiss(
   }, [ref, extraRef, onClose]);
 }
 
+/** 浮层跟随锚点：每帧重算位置，子画布弹窗被拖动时菜单不会停留在原地 */
+function useAnchorFollow(
+  open: boolean,
+  anchorRef: React.RefObject<HTMLElement | null>,
+  place: (r: DOMRect) => { left: number; top: number },
+) {
+  const [pos, setPos] = useState({ left: 0, top: 0 });
+  const placeRef = useRef(place);
+  placeRef.current = place;
+  useEffect(() => {
+    if (!open) return;
+    let raf = 0;
+    const tick = () => {
+      const el = anchorRef.current;
+      if (el) {
+        const next = placeRef.current(el.getBoundingClientRect());
+        setPos((p) => (p.left === next.left && p.top === next.top ? p : next));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(raf);
+  }, [open, anchorRef]);
+  return pos;
+}
+
 /** ============ 添加节点浮层（画布右键 / 底部工具栏面板） ============ */
 function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick, onClose }: {
   x: number;
@@ -1611,8 +1822,6 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const menus = useMenuStore((s) => s.menus);
-  const tools = useMenuStore((s) => s.tools);
   const [query, setQuery] = useState("");
   const [pos, setPos] = useState({ left: x, top: y });
   useDismiss(ref, onClose);
@@ -1634,20 +1843,7 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
   const matchNode = (t: WorkflowNodeType) =>
     !excludeTypes.includes(t) && (!q || NODE_META[t].label.toLowerCase().includes(q));
 
-  const toolItems = menus.flatMap((m) =>
-    m.navigation_bar_name.flatMap((nav) =>
-      (tools[m.name] ?? [])
-        .filter((t) => t.nav === nav)
-        .filter((t) => !q
-          || t.name.toLowerCase().includes(q)
-          || m.name.toLowerCase().includes(q)
-          || nav.toLowerCase().includes(q))
-        .map((t) => ({ key: `${m.name}::${nav}::${t.name}`, menu: m.name, nav, name: t.name })),
-    ),
-  );
-
-  const nothing = categories.every((cat) => !PALETTE_ORDER.some((t) => NODE_META[t].category === cat && matchNode(t)))
-    && toolItems.length === 0;
+  const nothing = categories.every((cat) => !PALETTE_ORDER.some((t) => NODE_META[t].category === cat && matchNode(t)));
 
   return (
     <div
@@ -1661,14 +1857,14 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
         <input
           autoFocus
           value={query}
-          placeholder="搜索节点、工具…"
+          placeholder="搜索节点…"
           spellCheck={false}
           onChange={(e) => setQuery(e.target.value)}
         />
         <button className="wf-addmenu__close" title="关闭" onClick={onClose}><X size={13} /></button>
       </div>
       <div className="wf-addmenu__body">
-        {nothing ? <div className="wf-addmenu__empty">没有匹配的节点或工具</div> : null}
+        {nothing ? <div className="wf-addmenu__empty">没有匹配的节点</div> : null}
         {categories.map((cat) => {
           const list = PALETTE_ORDER.filter((t) => NODE_META[t].category === cat && matchNode(t));
           if (list.length === 0) return null;
@@ -1696,23 +1892,6 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
             </section>
           );
         })}
-        {toolItems.length > 0 ? (
-          <section className="wf-addmenu__group">
-            <div className="wf-addmenu__title">现有工具</div>
-            {toolItems.map((t) => (
-              <button
-                key={t.key}
-                className="wf-addmenu__item wf-addmenu__item--tool"
-                title={`${t.menu} / ${t.nav} / ${t.name}`}
-                onClick={() => onPick("tool", { menu: t.menu, name: t.name, nav: t.nav })}
-              >
-                <Wrench size={12} />
-                <span className="wf-addmenu__text">{t.name}</span>
-                <span className="wf-addmenu__path">{t.menu} / {t.nav}</span>
-              </button>
-            ))}
-          </section>
-        ) : null}
       </div>
     </div>
   );
@@ -2170,7 +2349,7 @@ function PropertyPanel({ node, nativeBrowser, vars, inSubflow = false, onChange,
         </VarContext.Provider>
         <NodeIOSummary type={type} data={node.data} />
         <div className="wf-props__hint">
-          文本参数支持 {"${节点id.字段}"} 变量引用；点击输入框右侧的「变量」可插入已注册变量。
+          文本参数支持 {"${节点id.字段}"} 变量引用；点击输入框右侧的「{"{}"}」可插入已注册变量。
         </div>
       </div>
       <div className="wf-props__footer">
@@ -2553,14 +2732,15 @@ function StartForm({ data, inSubflow = false, onChange }: {
             : "暂无输入变量。添加后，运行时会先弹窗填写参数。"}
         </div>
       ) : (
-        <div className="wf-varlist">
+        <div className={"wf-varlist " + (inSubflow ? "wf-varlist--substart" : "wf-varlist--start")}>
           <div className="wf-varlist__headers">
             <span>变量名</span>
             <span>变量类型</span>
+            {inSubflow ? <span>取值</span> : null}
             <span>必填</span>
           </div>
           {list.map((v, i) => (
-            <div className={"wf-varrow" + (inSubflow ? " wf-varrow--map" : "")} key={i}>
+            <div className="wf-varrow" key={i}>
               <input
                 className="wf-input wf-input--sm"
                 value={str(v.name)}
@@ -2573,6 +2753,13 @@ function StartForm({ data, inSubflow = false, onChange }: {
                 value={str(v.type, "string")}
                 onChange={(t) => setRow(i, { type: t })}
               />
+              {inSubflow ? (
+                <ValueInput
+                  value={str(v.value)}
+                  placeholder={"${外部节点id.字段} 或 ${loop.item}"}
+                  onChange={(val) => setRow(i, { value: val })}
+                />
+              ) : null}
               <label className="wf-varreq" title="运行时必填">
                 <input
                   type="checkbox"
@@ -2584,16 +2771,6 @@ function StartForm({ data, inSubflow = false, onChange }: {
               <button className="wf-varrow__del" title="删除变量" onClick={() => delRow(i)}>
                 <Trash2 size={12} />
               </button>
-              {inSubflow ? (
-                <div className="wf-varrow__value-row">
-                  <span className="wf-varrow__val-label">取值</span>
-                  <ValueInput
-                    value={str(v.value)}
-                    placeholder={"${外部节点id.字段} 或 ${loop.item}"}
-                    onChange={(val) => setRow(i, { value: val })}
-                  />
-                </div>
-              ) : null}
             </div>
           ))}
         </div>
@@ -2612,43 +2789,49 @@ function StartForm({ data, inSubflow = false, onChange }: {
 /** ============ AI 模型节点：输入 / 输出 表格面板 ============ */
 const AI_OUTPUTS: Record<string, { name: string; type: string }[]> = {
   llm: [
-    { name: "content", type: "String" },
-    { name: "model", type: "String" },
-    { name: "usage", type: "Object" },
+    { name: "content", type: "string" },
+    { name: "model", type: "string" },
+    { name: "usage", type: "object" },
   ],
   image_ai: [
-    { name: "url", type: "String" },
-    { name: "b64_json", type: "String" },
-    { name: "revised_prompt", type: "String" },
+    { name: "url", type: "file:image" },
+    { name: "b64_json", type: "string" },
+    { name: "revised_prompt", type: "string" },
   ],
   video_ai: [
-    { name: "url", type: "String" },
-    { name: "task_id", type: "String" },
-    { name: "status", type: "String" },
+    { name: "url", type: "file:video" },
+    { name: "task_id", type: "string" },
+    { name: "status", type: "string" },
   ],
   audio_ai: [
-    { name: "path", type: "String" },
-    { name: "format", type: "String" },
-    { name: "model", type: "String" },
+    { name: "path", type: "file:audio" },
+    { name: "format", type: "string" },
+    { name: "model", type: "string" },
   ],
 };
 
-function AiRow({ name, type, required, children }: {
+function AiRow({ name, type, required, onTypeChange, children }: {
   name: string;
   type: string;
   required?: boolean;
+  onTypeChange?: (v: string) => void;
   children: React.ReactNode;
 }) {
+  const meta = varTypeMeta(type);
   return (
     <div className="wf-ai-row">
       <div className="wf-ai-row__name">
         {name}
         {required ? <span className="wf-ai-req">*</span> : null}
       </div>
-      <div className="wf-ai-row__value">
-        <span className="wf-ai-type">{type}</span>
-        <div className="wf-ai-value">{children}</div>
+      <div className="wf-ai-row__type">
+        {onTypeChange ? (
+          <TypeSelect compact value={type} onChange={onTypeChange} />
+        ) : (
+          <span className="wf-ai-type" title={meta.label}>{meta.label}</span>
+        )}
       </div>
+      <div className="wf-ai-row__value">{children}</div>
     </div>
   );
 }
@@ -2686,88 +2869,164 @@ function AiModelForm({ type, data, onChange }: {
   const isImage = type === "image_ai";
   const isVideo = type === "video_ai";
   const isAudio = type === "audio_ai";
+  const inputTypes = (data.input_types && typeof data.input_types === "object"
+    ? data.input_types : {}) as Record<string, unknown>;
+  const outputTypes = (data.output_types && typeof data.output_types === "object"
+    ? data.output_types : {}) as Record<string, unknown>;
+  const inTypeProps = (name: string, fallback: string) => ({
+    type: normalizeVarType(str(inputTypes[name], fallback)),
+    onTypeChange: (t: string) => onChange({ input_types: { ...inputTypes, [name]: t } }),
+  });
+  const outType = (name: string, fallback: string) =>
+    normalizeVarType(str(outputTypes[name], fallback));
+  const setOutType = (name: string, t: string) =>
+    onChange({ output_types: { ...outputTypes, [name]: t } });
+  const attachments = (Array.isArray(data.attachments) ? data.attachments : []) as Record<string, unknown>[];
+  const setAttachments = (list: Record<string, unknown>[]) => onChange({ attachments: list });
+  const addAttachment = () => setAttachments([
+    ...attachments,
+    { name: `file${attachments.length + 1}`, type: "file", value: "" },
+  ]);
+  const patchAttachment = (i: number, patch: Record<string, unknown>) =>
+    setAttachments(attachments.map((a, xi) => (xi === i ? { ...a, ...patch } : a)));
+  const removeAttachment = (i: number) =>
+    setAttachments(attachments.filter((_, xi) => xi !== i));
+  /** 模型连接参数：AI 对话节点置顶展示，其余 AI 节点保持原有顺序 */
+  const connRows = (
+    <>
+      <AiRow name="model" {...inTypeProps("model", "string")} required>
+        <ValueInput value={str(data.model)} onChange={(v) => onChange({ model: v })} placeholder="必填，例如 deepseek-chat" />
+      </AiRow>
+      <AiRow name="base_url" {...inTypeProps("base_url", "string")} required>
+        <ValueInput value={str(data.base_url)} onChange={(v) => onChange({ base_url: v })} placeholder="必填，例如 https://api.deepseek.com/v1" />
+      </AiRow>
+      <AiRow name="api_key" {...inTypeProps("api_key", "string")} required>
+        <ValueInput value={str(data.api_key)} onChange={(v) => onChange({ api_key: v })} placeholder="必填，仅本节点使用" />
+      </AiRow>
+    </>
+  );
   return (
     <div className="wf-ai">
       <section className="wf-ai-section">
         <div className="wf-ai-section__head">输入</div>
-        <div className="wf-ai-colhead"><span>变量名</span><span>变量值</span></div>
+        <div className="wf-ai-colhead"><span>变量名</span><span>变量类型</span><span>变量值</span></div>
         <div className="wf-ai-rows">
           {isLLM ? (
             <>
-              <AiRow name="prompt" type="str" required>
+              {connRows}
+              <AiRow name="prompt" {...inTypeProps("prompt", "string")} required>
                 <AiTextArea value={str(data.prompt)} onChange={(v) => onChange({ prompt: v })} placeholder="输入要发送给模型的内容" rows={3} />
               </AiRow>
-              <AiRow name="system_prompt" type="str">
+              <AiRow name="system_prompt" {...inTypeProps("system_prompt", "string")}>
                 <AiTextArea value={str(data.system_prompt)} onChange={(v) => onChange({ system_prompt: v })} placeholder="可选，仅对本节点生效" rows={2} />
               </AiRow>
-              <AiRow name="temperature" type="num">
+              <AiRow name="temperature" {...inTypeProps("temperature", "number")}>
                 <input className="wf-input wf-input--sm" type="number" min={0} max={2} step={0.1} value={num(data.temperature, 0.7)} onChange={(e) => onChange({ temperature: Number(e.target.value) })} />
               </AiRow>
-              <AiRow name="max_tokens" type="int">
+              <AiRow name="max_tokens" {...inTypeProps("max_tokens", "integer")}>
                 <input className="wf-input wf-input--sm" type="number" min={1} step={128} value={num(data.max_tokens, 2048)} onChange={(e) => onChange({ max_tokens: Math.max(1, Math.trunc(Number(e.target.value) || 1)) })} />
               </AiRow>
+              <div className="wf-ai-attach">
+                <div className="wf-ai-attach__head">
+                  <span>附件（图片 / 文件，可多个）</span>
+                  <button type="button" className="wf-ai-attach__add" onClick={addAttachment}>
+                    <Plus size={12} /> 添加
+                  </button>
+                </div>
+                {attachments.length === 0 ? (
+                  <div className="wf-ai-attach__empty">可直接填写本地路径 / URL，或通过右侧按钮插入上游文件变量</div>
+                ) : null}
+                {attachments.map((a, i) => (
+                  <div className="wf-ai-row wf-ai-row--attach" key={i}>
+                    <div className="wf-ai-row__name">
+                      <input
+                        className="wf-input wf-input--sm"
+                        value={str(a.name)}
+                        placeholder="变量名"
+                        spellCheck={false}
+                        onChange={(e) => patchAttachment(i, { name: e.target.value })}
+                      />
+                    </div>
+                    <div className="wf-ai-row__type">
+                      <TypeSelect
+                        compact
+                        scope="file"
+                        value={str(a.type, "file")}
+                        onChange={(t) => patchAttachment(i, { type: t })}
+                      />
+                    </div>
+                    <div className="wf-ai-row__value wf-ai-row__value--attach">
+                      <ValueInput
+                        value={str(a.value)}
+                        onChange={(v) => patchAttachment(i, { value: v })}
+                        placeholder="路径 / URL / ${节点.字段}"
+                      />
+                      <button
+                        type="button"
+                        className="wf-ai-attach__del"
+                        title="删除附件"
+                        onClick={() => removeAttachment(i)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </>
           ) : null}
           {isImage ? (
             <>
-              <AiRow name="prompt" type="str" required>
+              <AiRow name="prompt" {...inTypeProps("prompt", "string")} required>
                 <AiTextArea value={str(data.prompt)} onChange={(v) => onChange({ prompt: v })} placeholder="描述要生成的图片" rows={3} />
               </AiRow>
-              <AiRow name="size" type="enum">
+              <AiRow name="size" {...inTypeProps("size", "enum")}>
                 <select className="wf-input wf-input--sm" value={str(data.size, "1024x1024")} onChange={(e) => onChange({ size: e.target.value })}>
                   <option value="1024x1024">1024 × 1024</option>
                   <option value="1024x1792">1024 × 1792</option>
                   <option value="1792x1024">1792 × 1024</option>
                 </select>
               </AiRow>
-              <AiRow name="n" type="int">
+              <AiRow name="n" {...inTypeProps("n", "integer")}>
                 <input className="wf-input wf-input--sm" type="number" min={1} max={10} step={1} value={num(data.n, 1)} onChange={(e) => onChange({ n: Number(e.target.value) })} />
               </AiRow>
             </>
           ) : null}
           {isVideo ? (
             <>
-              <AiRow name="prompt" type="str" required>
+              <AiRow name="prompt" {...inTypeProps("prompt", "string")} required>
                 <AiTextArea value={str(data.prompt)} onChange={(v) => onChange({ prompt: v })} placeholder="描述要生成的视频" rows={3} />
               </AiRow>
-              <AiRow name="size" type="enum">
+              <AiRow name="size" {...inTypeProps("size", "enum")}>
                 <select className="wf-input wf-input--sm" value={str(data.size, "1280x720")} onChange={(e) => onChange({ size: e.target.value })}>
                   <option value="1280x720">1280 × 720</option>
                   <option value="720x1280">720 × 1280</option>
                 </select>
               </AiRow>
-              <AiRow name="seconds" type="int">
+              <AiRow name="seconds" {...inTypeProps("seconds", "integer")}>
                 <input className="wf-input wf-input--sm" type="number" min={1} max={60} step={1} value={num(data.seconds, 4)} onChange={(e) => onChange({ seconds: Number(e.target.value) })} />
               </AiRow>
             </>
           ) : null}
           {isAudio ? (
             <>
-              <AiRow name="text" type="str" required>
+              <AiRow name="text" {...inTypeProps("text", "string")} required>
                 <AiTextArea value={str(data.text)} onChange={(v) => onChange({ text: v })} placeholder="要合成语音的文本" rows={3} />
               </AiRow>
-              <AiRow name="voice" type="enum">
+              <AiRow name="voice" {...inTypeProps("voice", "enum")}>
                 <select className="wf-input wf-input--sm" value={str(data.voice, "alloy")} onChange={(e) => onChange({ voice: e.target.value })}>
                   {["alloy", "echo", "fable", "onyx", "nova", "shimmer"].map((v) => <option key={v} value={v}>{v}</option>)}
                 </select>
               </AiRow>
-              <AiRow name="format" type="enum">
+              <AiRow name="format" {...inTypeProps("format", "enum")}>
                 <select className="wf-input wf-input--sm" value={str(data.format, "mp3")} onChange={(e) => onChange({ format: e.target.value })}>
                   {["mp3", "opus", "aac", "flac", "wav"].map((v) => <option key={v} value={v}>{v}</option>)}
                 </select>
               </AiRow>
             </>
           ) : null}
-          <AiRow name="model" type="str" required>
-            <ValueInput value={str(data.model)} onChange={(v) => onChange({ model: v })} placeholder="必填，例如 deepseek-chat" />
-          </AiRow>
-          <AiRow name="base_url" type="str" required>
-            <ValueInput value={str(data.base_url)} onChange={(v) => onChange({ base_url: v })} placeholder="必填，例如 https://api.deepseek.com/v1" />
-          </AiRow>
-          <AiRow name="api_key" type="str" required>
-            <ValueInput value={str(data.api_key)} onChange={(v) => onChange({ api_key: v })} placeholder="必填，仅本节点使用" />
-          </AiRow>
-          <AiRow name="timeout" type="num">
+          {isLLM ? null : connRows}
+          <AiRow name="timeout" {...inTypeProps("timeout", "number")}>
             <input className="wf-input wf-input--sm" type="number" min={1} step={10} value={num(data.timeout, isVideo ? 600 : isLLM ? 120 : 180)} onChange={(e) => onChange({ timeout: Number(e.target.value) })} />
           </AiRow>
         </div>
@@ -2778,7 +3037,11 @@ function AiModelForm({ type, data, onChange }: {
           {outputs.map((o) => (
             <div className="wf-ai-output" key={o.name}>
               <span className="wf-ai-output__name">{o.name}</span>
-              <span className="wf-ai-output__type">{o.type}</span>
+              <TypeSelect
+                compact
+                value={outType(o.name, o.type)}
+                onChange={(t) => setOutType(o.name, t)}
+              />
             </div>
           ))}
         </div>
@@ -2820,7 +3083,7 @@ function EndForm({ data, onChange }: {
     onChange({ return_items: list.map((v, xi) => (xi === i ? { ...v, ...patch } : v)) });
   };
   const addRow = () => {
-    onChange({ return_items: [...list, { name: "output", value: "" }] });
+    onChange({ return_items: [...list, { name: "output", type: "string", value: "" }] });
   };
   const delRow = (i: number) => {
     onChange({ return_items: list.filter((_, xi) => xi !== i) });
@@ -2851,7 +3114,12 @@ function EndForm({ data, onChange }: {
           {list.length === 0 ? (
             <div className="wf-props__empty">暂无输出变量。变量值可引用上游节点输出。</div>
           ) : (
-            <div className="wf-varlist">
+            <div className="wf-varlist wf-varlist--pairs">
+              <div className="wf-varlist__headers">
+                <span>变量名</span>
+                <span>变量类型</span>
+                <span>变量值</span>
+              </div>
               {list.map((it, i) => (
                 <div className="wf-varrow wf-varrow--map" key={i}>
                   <input
@@ -2860,6 +3128,11 @@ function EndForm({ data, onChange }: {
                     placeholder="变量名"
                     spellCheck={false}
                     onChange={(e) => setRow(i, { name: e.target.value })}
+                  />
+                  <TypeSelect
+                    compact
+                    value={str(it.type, "string")}
+                    onChange={(t) => setRow(i, { type: t })}
                   />
                   <ValueInput
                     value={str(it.value)}
@@ -2919,7 +3192,7 @@ function AggregateForm({ data, onChange }: {
   const setRow = (i: number, patch: Record<string, unknown>) => {
     onChange({ items: list.map((v, xi) => (xi === i ? { ...v, ...patch } : v)) });
   };
-  const addRow = () => onChange({ items: [...list, { name: `Group${list.length + 1}`, value: "" }] });
+  const addRow = () => onChange({ items: [...list, { name: `Group${list.length + 1}`, type: "string", value: "" }] });
   const delRow = (i: number) => onChange({ items: list.filter((_, xi) => xi !== i) });
   return (
     <>
@@ -2930,7 +3203,12 @@ function AggregateForm({ data, onChange }: {
       {list.length === 0 ? (
         <div className="wf-props__empty">暂无聚合变量。</div>
       ) : (
-        <div className="wf-varlist">
+        <div className="wf-varlist wf-varlist--pairs">
+          <div className="wf-varlist__headers">
+            <span>变量名</span>
+            <span>变量类型</span>
+            <span>变量值</span>
+          </div>
           {list.map((it, i) => (
             <div className="wf-varrow wf-varrow--map" key={i}>
               <input
@@ -2939,6 +3217,11 @@ function AggregateForm({ data, onChange }: {
                 placeholder="变量名"
                 spellCheck={false}
                 onChange={(e) => setRow(i, { name: e.target.value })}
+              />
+              <TypeSelect
+                compact
+                value={str(it.type, "string")}
+                onChange={(t) => setRow(i, { type: t })}
               />
               <ValueInput
                 value={str(it.value)}
@@ -2978,11 +3261,15 @@ function NodeIOSummary({ type, data }: { type: string; data: Record<string, unkn
         <div className="wf-iosummary__label">输入</div>
         {inputs.length ? (
           <div className="wf-iosummary__list">
-            {inputs.map((f) => (
-              <div className="wf-iosummary__item" key={f}>
-                <span className="wf-iosummary__name">{f}</span>
-              </div>
-            ))}
+            {inputs.map((f) => {
+              const t = inputFieldType(type, f, data);
+              return (
+                <div className="wf-iosummary__item" key={f}>
+                  <span className="wf-iosummary__name">{f}</span>
+                  {t ? <span className="wf-iosummary__type">{varTypeMeta(t).label}</span> : null}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="wf-iosummary__empty">（无输入变量）</div>
@@ -2995,6 +3282,7 @@ function NodeIOSummary({ type, data }: { type: string; data: Record<string, unkn
             {outputs.map((f) => (
               <div className="wf-iosummary__item" key={f}>
                 <span className="wf-iosummary__name">{f}</span>
+                <span className="wf-iosummary__type">{varTypeMeta(outputFieldType(type, f, data)).label}</span>
                 {custom.has(f) ? <span className="wf-iosummary__tag">自定义</span> : null}
               </div>
             ))}
@@ -3126,28 +3414,14 @@ function VarMenu({ onPick }: { onPick: (token: string) => void }) {
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState({ left: 0, top: 0 });
   useDismiss(wrapRef, () => setOpen(false), menuRef);
-
-  useEffect(() => {
-    if (!open) return;
-    const place = () => {
-      if (!btnRef.current) return;
-      const r = btnRef.current.getBoundingClientRect();
-      const width = 284;
-      setPos({
-        left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-        top: Math.min(r.bottom + 4, window.innerHeight - 312),
-      });
+  const pos = useAnchorFollow(open, btnRef, (r) => {
+    const width = 284;
+    return {
+      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
+      top: Math.min(r.bottom + 4, window.innerHeight - 312),
     };
-    place();
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open]);
+  });
 
   const menu = (
     <div ref={menuRef} className="wf-varmenu" style={{ left: pos.left, top: pos.top }} role="menu">
@@ -3165,7 +3439,6 @@ function VarMenu({ onPick }: { onPick: (token: string) => void }) {
         onClick={() => setOpen((v) => !v)}
       >
         <Braces size={12} />
-        <span>变量</span>
         <ChevronDown size={11} className={`wf-var-btn__chev${open ? " is-open" : ""}`} />
       </button>
       {open ? createPortal(menu, document.body) : null}
@@ -3183,30 +3456,15 @@ function VarGearMenu({ onPick }: { onPick: (token: string) => void }) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState({ left: 0, top: 0 });
   useDismiss(wrapRef, () => setOpen(false), menuRef);
-
-  useEffect(() => {
-    if (!open) return;
-    const place = () => {
-      const btn = btnRef.current;
-      if (!btn) return;
-      const r = btn.getBoundingClientRect();
-      const W = 212;
-      setPos({
-        // 左侧预留展开层宽度（节点 → 参数），避免飞出视口
-        left: Math.max(228, Math.min(r.right - W, window.innerWidth - W - 8)),
-        top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 260)),
-      });
+  const pos = useAnchorFollow(open, btnRef, (r) => {
+    const W = 212;
+    return {
+      // 左侧预留展开层宽度（节点 → 参数），避免飞出视口
+      left: Math.max(228, Math.min(r.right - W, window.innerWidth - W - 8)),
+      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 260)),
     };
-    place();
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [open]);
+  });
 
   const menu = (
     <div ref={menuRef} className="wf-gemenu" style={{ left: pos.left, top: pos.top }} role="menu">
@@ -3338,68 +3596,286 @@ function CheckField({ label, checked, onChange }: {
 
 /* ===== Coze 风格类型选择器 & 类型徽标 ===== */
 
-const VAR_TYPES: { value: string; label: string; icon: string; color: string }[] = [
-  { value: "string",  label: "String",  icon: "str.",  color: "#4080ff" },
-  { value: "integer", label: "Integer", icon: "int.",  color: "#36b37e" },
-  { value: "number",  label: "Number",  icon: "num.",  color: "#ff7d00" },
-  { value: "boolean", label: "Boolean", icon: "bool.", color: "#f04438" },
-  { value: "time",    label: "Time",    icon: "time.", color: "#7c5cff" },
-  { value: "object",  label: "Object",  icon: "{ }",   color: "#f5a623" },
-  { value: "array",   label: "Array",   icon: "[..]",  color: "#7c5cff" },
-  { value: "file",    label: "File",    icon: "file.", color: "#6b778c" },
-];
+const VAR_TYPES: { value: string; label: string; icon: string; color: string; group: string; sub?: boolean }[] = [
+  { value: "string",  label: "String",  icon: "str.",  color: "#4080ff", group: "基础类型" },
+  { value: "integer", label: "Integer", icon: "int.",  color: "#36b37e", group: "基础类型" },
+  { value: "number",  label: "Number",  icon: "num.",  color: "#ff7d00", group: "基础类型" },
+  { value: "boolean", label: "Boolean", icon: "bool.", color: "#f04438", group: "基础类型" },
+  { value: "time",    label: "Time",    icon: "time.", color: "#7c5cff", group: "基础类型" },
+  { value: "object",  label: "Object",  icon: "{ }",   color: "#f5a623", group: "基础类型" },
 
-function varTypeMeta(value: string) {
-  return VAR_TYPES.find(t => t.value === value) ?? { value, label: value, icon: "?", color: "#6b778c" };
+  { value: "file",           label: "File",     icon: "file.", color: "#6b778c", group: "文件类型" },
+  { value: "file:image",     label: "Image",    icon: "img.",  color: "#4080ff", group: "文件类型", sub: true },
+  { value: "file:video",     label: "Video",    icon: "vid.",  color: "#7c5cff", group: "文件类型", sub: true },
+  { value: "file:audio",     label: "Audio",    icon: "aud.",  color: "#36b37e", group: "文件类型", sub: true },
+  { value: "file:document",  label: "Document", icon: "doc.",  color: "#ff7d00", group: "文件类型", sub: true },
+  { value: "file:pdf",       label: "PDF",      icon: "pdf.",  color: "#f04438", group: "文件类型", sub: true },
+  { value: "file:txt",       label: "TXT",      icon: "txt.",  color: "#6b778c", group: "文件类型", sub: true },
+  { value: "file:excel",     label: "Excel",    icon: "xls.",  color: "#36b37e", group: "文件类型", sub: true },
+  { value: "file:ppt",       label: "PPT",      icon: "ppt.",  color: "#ff7d00", group: "文件类型", sub: true },
+  { value: "file:csv",       label: "CSV",      icon: "csv.",  color: "#6b778c", group: "文件类型", sub: true },
+  { value: "file:json",      label: "JSON",     icon: "json.", color: "#f5a623", group: "文件类型", sub: true },
+
+  { value: "array",                 label: "Array",           icon: "[..]", color: "#7c5cff", group: "数组类型" },
+  { value: "array<string>",         label: "Array<String>",   icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<integer>",        label: "Array<Integer>",  icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<number>",         label: "Array<Number>",   icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<boolean>",        label: "Array<Boolean>",  icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<time>",           label: "Array<Time>",     icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<object>",         label: "Array<Object>",   icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<file>",           label: "Array<File>",     icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<file:image>",     label: "Array<Image>",    icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<file:video>",     label: "Array<Video>",    icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<file:audio>",     label: "Array<Audio>",    icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<file:document>",  label: "Array<Document>", icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+  { value: "array<file:pdf>",       label: "Array<PDF>",      icon: "[..]", color: "#7c5cff", group: "数组类型", sub: true },
+];
+const VAR_TYPE_GROUPS = ["基础类型", "文件类型", "数组类型"];
+const VAR_TYPE_ALIAS: Record<string, string> = {
+  str: "string", text: "string",
+  int: "integer",
+  num: "number", float: "number",
+  bool: "boolean",
+};
+
+function normalizeVarType(value: string | undefined): string {
+  const raw = String(value || "string").trim();
+  if (VAR_TYPE_ALIAS[raw]) return VAR_TYPE_ALIAS[raw];
+  if (raw.startsWith("array<") && raw.endsWith(">")) {
+    return `array<${normalizeVarType(raw.slice(6, -1))}>`;
+  }
+  if (raw.startsWith("file:")) return `file:${raw.slice(5).toLowerCase()}`;
+  return raw || "string";
 }
 
-/** Coze 风格：白底浮层、checkmark、圆角、阴影 */
-function TypeSelect({ value, onChange, compact = false }: {
+interface VarTypeMeta {
+  value: string;
+  label: string;
+  icon: string;
+  color: string;
+  group?: string;
+  sub?: boolean;
+}
+
+function varTypeMeta(value: string): VarTypeMeta {
+  const normalized = normalizeVarType(value);
+  const direct = VAR_TYPES.find(t => t.value === normalized);
+  if (direct) return direct;
+  if (normalized === "enum") return { value: "enum", label: "Enum", icon: "enum.", color: "#6b778c" };
+  if (normalized.startsWith("array<") && normalized.endsWith(">")) {
+    const inner: VarTypeMeta = varTypeMeta(normalized.slice(6, -1));
+    return { value: normalized, label: `Array<${inner.label}>`, icon: "[..]", color: "#7c5cff" };
+  }
+  if (normalized.startsWith("file:")) {
+    const sub = normalized.slice(5);
+    return { value: normalized, label: sub.charAt(0).toUpperCase() + sub.slice(1), icon: "file.", color: "#6b778c" };
+  }
+  return { value: normalized, label: normalized, icon: "?", color: "#6b778c" };
+}
+
+const PRIMARY_TYPES = VAR_TYPES.filter(t => t.group === "基础类型");
+const FILE_TYPES = VAR_TYPES.filter(t => t.value === "file" || t.value.startsWith("file:"));
+const ARRAY_TYPES = VAR_TYPES.filter(t => t.value === "array" || t.value.startsWith("array<"));
+
+/** Coze 风格：一级列表 + 悬停展开二级列表（File / Array），支持搜索 */
+function TypeSelect({ value, onChange, compact = false, scope = "all" }: {
   value: string;
   onChange: (v: string) => void;
   compact?: boolean;
+  /** file：仅列出文件类型（附件选择用） */
+  scope?: "all" | "file";
 }) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [pos, setPos] = useState({ left: 0, top: 0 });
+  const [submenu, setSubmenu] = useState<"array" | "file" | null>(null);
+  const [subPos, setSubPos] = useState({ left: 0, top: 0 });
   const ref = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const subPanelRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const handler = (e: globalThis.MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (ref.current?.contains(target)) return;
+      if (panelRef.current?.contains(target)) return;
+      if (subPanelRef.current?.contains(target)) return;
+      setOpen(false);
+      setSubmenu(null);
     };
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
 
+  useEffect(() => {
+    if (!open) { setQuery(""); setSubmenu(null); }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const place = () => {
+      if (!btnRef.current) return;
+      const r = btnRef.current.getBoundingClientRect();
+      const width = 200;
+      const height = 340;
+      setPos({
+        left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
+        top: r.bottom + 4 + height > window.innerHeight
+          ? Math.max(8, r.top - height - 4)
+          : r.bottom + 4,
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
+
   const current = varTypeMeta(value);
+  const selected = normalizeVarType(value);
+  const q = query.trim().toLowerCase();
+  const filtered = (scope === "file" ? FILE_TYPES : VAR_TYPES).filter((t) =>
+    !q || t.label.toLowerCase().includes(q) || t.value.toLowerCase().includes(q) || t.group.includes(q),
+  );
+
+  const select = (v: string) => {
+    onChange(v);
+    setOpen(false);
+    setSubmenu(null);
+  };
+
+  const openSub = (kind: "array" | "file", el: HTMLElement) => {
+    const itemRect = el.getBoundingClientRect();
+    const panelRect = panelRef.current?.getBoundingClientRect() ?? itemRect;
+    const subWidth = 230;
+    const rows = kind === "array" ? ARRAY_TYPES.length : FILE_TYPES.length;
+    const subHeight = rows * 27 + 44;
+    const gap = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // 优先在主面板右侧展开；右侧空间不足则翻转到左侧，并与主面板保持间距
+    let left = panelRect.right + gap;
+    if (left + subWidth > vw - 8) left = panelRect.left - subWidth - gap;
+    left = Math.max(8, Math.min(left, vw - subWidth - 8));
+    const top = Math.max(8, Math.min(itemRect.top - 6, vh - subHeight - 8));
+    setSubmenu(kind);
+    setSubPos({ left, top });
+  };
+
+  const item = (t: (typeof VAR_TYPES)[number], keepSub = false) => (
+    <button
+      key={t.value}
+      type="button"
+      className={`wf-type-select__item${t.sub ? " wf-type-select__item--sub" : ""}${t.value === selected ? " is-selected" : ""}`}
+      onMouseEnter={keepSub ? undefined : () => setSubmenu(null)}
+      onClick={() => select(t.value)}
+    >
+      <span className="wf-type-select__check">
+        {t.value === selected ? <Check size={13} /> : null}
+      </span>
+      <span className="wf-type-select__item-icon" style={{ color: t.color }}>{t.icon}</span>
+      <span>{t.label}</span>
+    </button>
+  );
+
+  const parent = (kind: "array" | "file", label: string, icon: string, color: string) => {
+    const active = kind === "array" ? selected.startsWith("array") : selected.startsWith("file");
+    return (
+      <button
+        type="button"
+        className={`wf-type-select__item wf-type-select__item--parent${active ? " is-selected" : ""}`}
+        onMouseEnter={(e) => openSub(kind, e.currentTarget)}
+        onClick={(e) => openSub(kind, e.currentTarget)}
+      >
+        <span className="wf-type-select__check">
+          {active ? <Check size={13} /> : null}
+        </span>
+        <span className="wf-type-select__item-icon" style={{ color }}>{icon}</span>
+        <span>{label}</span>
+        <ChevronRight size={13} className="wf-type-select__arrow" />
+      </button>
+    );
+  };
+
+  const coreList = scope === "file" ? (
+    <>
+      <div className="wf-type-select__grouphead">文件类型</div>
+      {FILE_TYPES.map((t) => item(t))}
+    </>
+  ) : (
+    <>
+      <div className="wf-type-select__grouphead">基础类型</div>
+      {PRIMARY_TYPES.map((t) => item(t))}
+      <div className="wf-type-select__grouphead">复杂类型</div>
+      {parent("array", "Array", "[..]", "#7c5cff")}
+      {parent("file", "File", "file.", "#6b778c")}
+    </>
+  );
+
+  const searchList = VAR_TYPE_GROUPS.map((group) => {
+    const items = filtered.filter((t) => t.group === group);
+    if (!items.length) return null;
+    return (
+      <div className="wf-type-select__group" key={group}>
+        <div className="wf-type-select__grouphead">{group}</div>
+        {items.map((t) => item(t))}
+      </div>
+    );
+  });
 
   return (
     <div className={`wf-type-select${compact ? " wf-type-select--compact" : ""}`} ref={ref}>
       <button
+        ref={btnRef}
         type="button"
         className="wf-type-select__trigger"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => { setOpen((v) => !v); setSubmenu(null); }}
       >
         <span className="wf-type-select__icon" style={{ color: current.color }}>{current.icon}</span>
-        <span className="wf-type-select__label">{current.label}</span>
+        <span className="wf-type-select__label" title={current.label}>{current.label}</span>
         <ChevronDown size={11} className={`wf-type-select__chev${open ? " is-open" : ""}`} />
       </button>
-      {open ? (
-        <div className="wf-type-select__panel">
-          {VAR_TYPES.map((t) => (
-            <button
-              key={t.value}
-              type="button"
-              className={`wf-type-select__item${t.value === value ? " is-selected" : ""}`}
-              onClick={() => { onChange(t.value); setOpen(false); }}
+      {open ? createPortal(
+        <>
+          <div
+            ref={panelRef}
+            className="wf-type-select__panel"
+            style={{ position: "fixed", left: pos.left, top: pos.top, width: 200 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              className="wf-type-select__search"
+              value={query}
+              placeholder="输入或选择数据类型"
+              autoFocus
+              onChange={(e) => { setQuery(e.target.value); setSubmenu(null); }}
+            />
+            <div className="wf-type-select__list">
+              {q ? searchList : coreList}
+              {q && !filtered.length ? <div className="wf-type-select__empty">未找到匹配类型</div> : null}
+            </div>
+          </div>
+          {submenu && !q ? (
+            <div
+              ref={subPanelRef}
+              className="wf-type-select__subpanel"
+              style={{ position: "fixed", left: subPos.left, top: subPos.top, width: 230 }}
+              onClick={(e) => e.stopPropagation()}
             >
-              <span className="wf-type-select__check">
-                {t.value === value ? <Check size={13} /> : null}
-              </span>
-              <span className="wf-type-select__item-icon" style={{ color: t.color }}>{t.icon}</span>
-              <span>{t.label}</span>
-            </button>
-          ))}
-        </div>
+              <div className="wf-type-select__grouphead">
+                {submenu === "array" ? "数组元素类型" : "文件类型"}
+              </div>
+              <div className="wf-type-select__list">
+                {(submenu === "array" ? ARRAY_TYPES : FILE_TYPES).map((t) => item(t, true))}
+              </div>
+            </div>
+          ) : null}
+        </>,
+        document.body,
       ) : null}
     </div>
   );
@@ -3415,7 +3891,7 @@ function OutputVarRow({ item, depth, onChange, onDelete }: {
   onChange: (patch: Record<string, unknown>) => void;
   onDelete: () => void;
 }) {
-  const type = str(item.type, "string");
+  const type = normalizeVarType(str(item.type, "string"));
   const children = (Array.isArray(item.children) ? item.children : []) as Record<string, unknown>[];
   // 仅 Object 需要展开内部字段；Array 只描述元素集合，不再展开 item
   const expandable = type === "object";
@@ -3476,5 +3952,286 @@ function OutputVarRow({ item, depth, onChange, onDelete }: {
         </div>
       ) : null) : null}
     </>
+  );
+}
+
+/** ============ 定时执行配置（应用运行期间生效） ============ */
+interface ScheduleEntry {
+  workflow_id?: string;
+  enabled?: boolean;
+  cron?: string;
+  inputs?: Record<string, string>;
+  last_fired_at?: string;
+  last_error?: string;
+  last_run_id?: string;
+  updated_at?: string;
+}
+
+const CRON_PRESETS: { label: string; cron: string }[] = [
+  { label: "每小时", cron: "0 * * * *" },
+  { label: "每天 9:00", cron: "0 9 * * *" },
+  { label: "每周一 9:00", cron: "0 9 * * 1" },
+  { label: "每 30 分钟", cron: "*/30 * * * *" },
+];
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function ScheduleDialog({ workflowId, startVars, onClose }: {
+  workflowId: string;
+  startVars: StartVarDef[];
+  onClose: () => void;
+}) {
+  const toast = useToast();
+  const [loading, setLoading] = useState(true);
+  const [enabled, setEnabled] = useState(false);
+  const [cron, setCron] = useState("0 9 * * *");
+  const [inputs, setInputs] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<string[]>([]);
+  const [previewError, setPreviewError] = useState("");
+  const [lastFiredAt, setLastFiredAt] = useState("");
+  const [lastError, setLastError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [runBusy, setRunBusy] = useState(false);
+
+  // 读取已保存配置；没有配置时用开始节点变量的默认值预填
+  useEffect(() => {
+    let alive = true;
+    void sendCommand("workflow.schedule.get", { id: workflowId })
+      .then((r) => {
+        if (!alive) return;
+        const s = (r.schedule ?? null) as ScheduleEntry | null;
+        if (s) {
+          setEnabled(!!s.enabled);
+          if (s.cron) setCron(s.cron);
+          setInputs(s.inputs ?? {});
+          setLastFiredAt(s.last_fired_at ?? "");
+          setLastError(s.last_error ?? "");
+          return;
+        }
+        const defaults: Record<string, string> = {};
+        for (const v of startVars) if (v.value) defaults[v.name] = str(v.value);
+        setInputs(defaults);
+      })
+      .catch((e) => { if (alive) toast.err(`读取定时配置失败：${errText(e)}`); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflowId]);
+
+  // Cron 改动后延迟 300ms 预览未来 5 次
+  useEffect(() => {
+    let alive = true;
+    const expr = cron.trim();
+    if (!expr) {
+      setPreview([]);
+      setPreviewError("");
+      return;
+    }
+    const timer = setTimeout(() => {
+      void sendCommand("workflow.schedule.preview", { cron: expr, count: 5 })
+        .then((r) => {
+          if (!alive) return;
+          setPreview((Array.isArray(r.runs) ? r.runs : []).map(String));
+          setPreviewError("");
+        })
+        .catch((e) => {
+          if (!alive) return;
+          setPreview([]);
+          setPreviewError(errText(e));
+        });
+    }, 300);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [cron]);
+
+  function missingRequired(): StartVarDef | undefined {
+    return startVars.find((v) => v.required && !(inputs[v.name] ?? "").trim());
+  }
+
+  async function handleSave() {
+    const expr = cron.trim();
+    if (!expr) {
+      toast.err("请填写 Cron 表达式");
+      return;
+    }
+    const missing = missingRequired();
+    if (missing) {
+      toast.err(`「${missing.name}」为必填项`);
+      return;
+    }
+    setSaving(true);
+    try {
+      const r = await sendCommand("workflow.schedule.save", {
+        id: workflowId, enabled, cron: expr, inputs,
+      });
+      const s = (r.schedule ?? {}) as ScheduleEntry;
+      setLastFiredAt(s.last_fired_at ?? lastFiredAt);
+      setLastError(s.last_error ?? "");
+      toast.ok(enabled ? "定时已保存，将在应用运行期间按计划执行" : "定时配置已保存（当前未启用）");
+    } catch (e) {
+      toast.err(`保存定时失败：${errText(e)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleDelete() {
+    const ok = await confirmOpen({
+      title: "删除定时配置？",
+      message: "删除后该工作流不再按计划执行。",
+      danger: true,
+      confirmText: "删除",
+    });
+    if (!ok) return;
+    try {
+      await sendCommand("workflow.schedule.delete", { id: workflowId });
+      toast.ok("定时配置已删除");
+      onClose();
+    } catch (e) {
+      toast.err(`删除定时失败：${errText(e)}`);
+    }
+  }
+
+  async function handleRunNow() {
+    const missing = missingRequired();
+    if (missing) {
+      toast.err(`「${missing.name}」为必填项`);
+      return;
+    }
+    setRunBusy(true);
+    try {
+      const r = await sendCommand("workflow.schedule.run_now", { id: workflowId, inputs });
+      toast.ok(`已启动运行（${str(r.run_id).slice(0, 8)}）`);
+      onClose();
+    } catch (e) {
+      toast.err(`启动运行失败：${errText(e)}`);
+    } finally {
+      setRunBusy(false);
+    }
+  }
+
+  return (
+    <div
+      className="prompt-mask"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="prompt-dialog wf-schedule-dialog" role="dialog" aria-modal="true">
+        <div className="prompt-dialog__title">
+          定时执行
+          <button className="prompt-dialog__close" title="关闭" onClick={onClose}>
+            <X size={14} />
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="wf-schedule__loading"><Loader2 size={14} className="spin" /> 读取中…</div>
+        ) : (
+          <>
+            <label className="wf-schedule__switch">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => setEnabled(e.target.checked)}
+              />
+              <span>启用定时执行</span>
+            </label>
+
+            <label className="wf-field">
+              <span className="wf-field__label">Cron 表达式（分 时 日 月 周）</span>
+              <input
+                className="wf-input"
+                value={cron}
+                spellCheck={false}
+                placeholder="0 9 * * *"
+                onChange={(e) => setCron(e.target.value)}
+              />
+            </label>
+
+            <div className="wf-schedule__presets">
+              {CRON_PRESETS.map((p) => (
+                <button
+                  key={p.cron}
+                  type="button"
+                  className={`wf-schedule__chip${cron.trim() === p.cron ? " is-active" : ""}`}
+                  title={p.cron}
+                  onClick={() => setCron(p.cron)}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="wf-schedule__preview">
+              <div className="wf-schedule__preview-head">未来 5 次</div>
+              {previewError ? (
+                <div className="wf-schedule__error">Cron 表达式无效：{previewError}</div>
+              ) : preview.length === 0 ? (
+                <div className="wf-schedule__muted">暂无（请检查表达式）</div>
+              ) : (
+                <ol>
+                  {preview.map((t) => <li key={t}>{formatTime(t)}</li>)}
+                </ol>
+              )}
+            </div>
+
+            {startVars.length > 0 ? (
+              <div className="wf-runparams">
+                <div className="wf-field__hint">开始节点运行参数（定时触发时使用）</div>
+                {startVars.map((v) => (
+                  <label className="wf-field" key={v.name}>
+                    <span className="wf-field__label">
+                      {v.name}
+                      {v.required ? <span className="wf-req">必填</span> : null}
+                    </span>
+                    <input
+                      className="wf-input"
+                      value={inputs[v.name] ?? ""}
+                      spellCheck={false}
+                      placeholder={`请输入 ${v.name}`}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setInputs((cur) => ({ ...cur, [v.name]: value }));
+                      }}
+                    />
+                  </label>
+                ))}
+              </div>
+            ) : null}
+
+            <div className="wf-schedule__meta">
+              <span>上次触发：{lastFiredAt ? formatTime(lastFiredAt) : "从未"}</span>
+              {lastError ? <span className="wf-schedule__error">上次结果：{lastError}</span> : null}
+            </div>
+            <p className="wf-schedule__hint">
+              使用本机本地时间；同一分钟只触发一次。应用退出后不会执行；到点时若上次运行尚未结束，本次跳过。
+              立即运行使用已保存的工作流版本。
+            </p>
+
+            <div className="prompt-dialog__row">
+              <button className="prompt-dialog__btn danger" onClick={() => void handleDelete()}>
+                删除定时
+              </button>
+              <div className="prompt-dialog__btns">
+                <button
+                  className="prompt-dialog__btn"
+                  disabled={runBusy || saving}
+                  onClick={() => void handleRunNow()}
+                >
+                  {runBusy ? "启动中…" : "立即运行"}
+                </button>
+                <button
+                  className="prompt-dialog__btn primary"
+                  disabled={saving || !!previewError}
+                  onClick={() => void handleSave()}
+                >
+                  {saving ? "保存中…" : "保存"}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
   );
 }

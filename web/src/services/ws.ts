@@ -81,6 +81,11 @@ export function apiUrl(path: string): string {
   return `${BRIDGE_ORIGIN}${path}`;
 }
 
+/** 当前桥接 token（供 <img> 等无法携带请求头的资源 URL 使用） */
+export function bridgeToken(): string {
+  return _token;
+}
+
 /** 是否已连上（SSE 处于 OPEN 且拿到过 token） */
 function isOnline(): boolean {
   return !!_es && _es.readyState === EventSource.OPEN;

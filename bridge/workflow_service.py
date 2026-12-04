@@ -686,8 +686,10 @@ def _run_tool_node(data: dict, timeout: float, cancel_event: threading.Event) ->
 def _run_llm_node(data: dict, timeout: float) -> dict:
     """使用节点自身的模型配置做一次单轮对话，返回 content / model / usage。"""
     prompt = str(data.get("prompt") or "").strip()
-    if not prompt:
-        raise WorkflowError("NODE_LLM_PROMPT_EMPTY", "AI 对话节点未配置提示词")
+    attachments = [a for a in (data.get("attachments") or [])
+                   if isinstance(a, dict) and str(a.get("value") or "").strip()]
+    if not prompt and not attachments:
+        raise WorkflowError("NODE_LLM_PROMPT_EMPTY", "AI 对话节点未配置提示词或附件")
     raw_temp = data.get("temperature")
     raw_tokens = data.get("max_tokens")
     try:
@@ -700,6 +702,7 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
             temperature=_float_or(raw_temp, 0.7) if raw_temp not in (None, "") else None,
             max_tokens=int(_float_or(raw_tokens, 2048)) if raw_tokens not in (None, "") else None,
             timeout=timeout,
+            attachments=attachments,
         )
     except llm_service.LLMError as e:
         raise WorkflowError(e.code or "NODE_LLM_FAILED", e.message or str(e)) from None
@@ -1186,15 +1189,26 @@ def _coerce_code_value(value, vtype: str):
             return 0
     if t in ("boolean", "bool"):
         return s.strip().lower() in ("1", "true", "yes", "y", "on")
-    if t in ("object", "array", "file"):
-        default = [] if t == "array" else {}
+    if t.startswith("file"):
+        return s
+    if t.startswith("array"):
         if not s.strip():
-            return default
+            return []
         try:
             parsed = json.loads(s)
         except ValueError:
-            return default
-        return parsed
+            return []
+        return parsed if isinstance(parsed, list) else []
+    if t == "object":
+        if not s.strip():
+            return {}
+        try:
+            parsed = json.loads(s)
+        except ValueError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    if t in ("time", "date", "datetime"):
+        return s
     return s
 
 
@@ -1667,6 +1681,14 @@ def get_run_status(run_id):
             "nodes": {nid: _node_snapshot(rec) for nid, rec in run["nodes"].items()},
             "variables": copy.deepcopy(run["variables"]),
         }
+
+
+def has_active_run(workflow_id) -> bool:
+    """该工作流是否有运行中的任务（定时调度到点时用于跳过重复触发）。"""
+    wid = str(workflow_id or "")
+    with _runs_lock:
+        return any(r["workflow_id"] == wid and r["status"] == "running"
+                   for r in _runs.values())
 
 
 def list_runs(workflow_id=None) -> list:

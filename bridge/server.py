@@ -32,7 +32,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 MAX_BODY_BYTES = 8 * 1024 * 1024  # 请求体上限（工具网格/菜单树等大对象留足余量）
 CALL_TIMEOUT_S = 600.0            # 单条命令兜底超时（前端另有自己的预算，这里只防线程永久挂住）
@@ -351,6 +351,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/tool-icon/"):
             self._serve_tool_icon(unquote(path[len("/api/tool-icon/"):]))
             return
+        if path.startswith("/api/local-file"):
+            self._serve_local_file()
+            return
         if path.startswith("/api/"):
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return
@@ -390,6 +393,87 @@ class _Handler(BaseHTTPRequestHandler):
         self._cors()
         self.end_headers()
         self.wfile.write(body)
+
+    # 运行结果媒体预览：只读白名单扩展名；<img>/<video> 无法带请求头，走 ?token= 鉴权
+    _LOCAL_MEDIA_EXTS = frozenset({
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+        ".mp4", ".webm", ".ogg", ".m4v",
+        ".mp3", ".wav", ".m4a", ".aac", ".flac",
+    })
+
+    def _serve_local_file(self) -> None:
+        if not self._authed():
+            self._send_json({"ok": False, "code": E_TOKEN_INVALID}, status=403)
+            return
+        raw = (parse_qs(urlparse(self.path).query).get("path") or [""])[0]
+        if not raw:
+            self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
+            return
+        try:
+            target = Path(raw).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
+            return
+        if target.suffix.lower() not in self._LOCAL_MEDIA_EXTS or not target.is_file():
+            self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
+            return
+        try:
+            size = target.stat().st_size
+        except OSError:
+            self._send_json({"ok": False, "message": "read error"}, status=500)
+            return
+
+        # 视频/音频拖动进度依赖 Range：解析单段 bytes=start-end，按需返回 206
+        start, end, partial = 0, size - 1, False
+        range_header = self.headers.get("Range") or ""
+        if range_header.startswith("bytes=") and size > 0:
+            spec = range_header[6:].split(",", 1)[0].strip()
+            first, _, last = spec.partition("-")
+            try:
+                if first:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                elif last:
+                    start = max(0, size - int(last))
+                    end = size - 1
+                else:
+                    start = 0
+            except ValueError:
+                start, end = 0, size - 1
+            if start >= size or start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self._cors()
+                self.end_headers()
+                return
+            end = min(end, size - 1)
+            partial = True
+
+        length = max(0, end - start + 1) if size else 0
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", self._guess_type(target))
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Cache-Control", "no-cache")
+        self._cors()
+        self.end_headers()
+        if not length:
+            return
+        try:
+            with target.open("rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(64 * 1024, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except OSError:
+            return  # 头已发出，客户端断开时只能结束本次响应
 
     def _serve_static(self, path: str) -> None:
         dist = self.dist

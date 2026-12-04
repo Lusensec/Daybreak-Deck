@@ -16,6 +16,7 @@ import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -168,6 +169,38 @@ def test_static_blocks_path_traversal(server: str):
     with pytest.raises(urllib.error.HTTPError) as ei:
         urllib.request.urlopen(f"{server}/../bridge/main.py", timeout=5)
     assert ei.value.code in (400, 404)
+
+
+def test_local_file_serves_media_with_range(server: str, tmp_path: Path):
+    """/api/local-file：token 鉴权、媒体白名单、Range 206 分块返回。"""
+    media = tmp_path / "clip.mp4"
+    payload = bytes(range(256)) * 4
+    media.write_bytes(payload)
+    url = f"{server}/api/local-file?path={quote(str(media))}&token={TOKEN}"
+
+    with urllib.request.urlopen(url, timeout=5) as r:
+        assert r.status == 200
+        assert r.headers.get("Accept-Ranges") == "bytes"
+        assert r.read() == payload
+
+    req = urllib.request.Request(url)
+    req.add_header("Range", "bytes=10-19")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.status == 206
+        assert r.headers.get("Content-Range") == f"bytes 10-19/{len(payload)}"
+        assert r.read() == payload[10:20]
+
+    with pytest.raises(urllib.error.HTTPError) as ei:
+        urllib.request.urlopen(
+            f"{server}/api/local-file?path={quote(str(media))}&token=bad", timeout=5)
+    assert ei.value.code == 403
+
+    text = tmp_path / "note.txt"
+    text.write_text("x", encoding="utf-8")
+    with pytest.raises(urllib.error.HTTPError) as ei:
+        urllib.request.urlopen(
+            f"{server}/api/local-file?path={quote(str(text))}&token={TOKEN}", timeout=5)
+    assert ei.value.code == 404
 
 
 def test_sse_stream_pushes_broadcast(server: str):
