@@ -927,7 +927,7 @@ def test_llm_node_interpolates_prompt_and_returns_content(iso_root, monkeypatch)
     monkeypatch.setattr(ws.llm_service, "chat", fake_chat)
     nodes = [
         _node("s", "start", variables=[{"name": "topic", "type": "string", "value": "日报"}]),
-        _node("a", "llm", prompt="请写${s.topic}", system_prompt="你是助手", temperature=0.3, max_tokens=128, timeout=30),
+        _node("a", "llm", prompt="请写${s.topic}", system_prompt="你是助手", model="fake-model", base_url="https://fake.example/v1", api_key="sk-test", temperature=0.3, max_tokens=128, timeout=30),
         _node("e", "end"),
     ]
     wf = _persist(nodes, _chain("s", "a", "e"))
@@ -939,8 +939,24 @@ def test_llm_node_interpolates_prompt_and_returns_content(iso_root, monkeypatch)
     assert out["usage"]["total_tokens"] == 8
     assert captured["prompt"] == "请写日报"
     assert captured["system_prompt"] == "你是助手"
+    assert captured["model"] == "fake-model"
+    assert captured["base_url"] == "https://fake.example/v1"
+    assert captured["api_key"] == "sk-test"
     assert captured["temperature"] == 0.3
     assert captured["max_tokens"] == 128
+
+
+def test_llm_node_requires_own_config(iso_root):
+    """AI 对话节点不再回退工具箱设置：缺少节点自己的接口配置时直接失败。"""
+    nodes = [
+        _node("s", "start"),
+        _node("a", "llm", prompt="你好"),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "a", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["a"]["error"]["code"] == "LLM_NO_BASE_URL"
 
 
 def test_image_video_audio_nodes_dispatch(iso_root, monkeypatch):

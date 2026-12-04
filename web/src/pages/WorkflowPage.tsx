@@ -2698,7 +2698,7 @@ function AiModelForm({ type, data, onChange }: {
                 <AiTextArea value={str(data.prompt)} onChange={(v) => onChange({ prompt: v })} placeholder="输入要发送给模型的内容" rows={3} />
               </AiRow>
               <AiRow name="system_prompt" type="str">
-                <AiTextArea value={str(data.system_prompt)} onChange={(v) => onChange({ system_prompt: v })} placeholder="留空使用设置中的默认系统提示词" rows={2} />
+                <AiTextArea value={str(data.system_prompt)} onChange={(v) => onChange({ system_prompt: v })} placeholder="可选，仅对本节点生效" rows={2} />
               </AiRow>
               <AiRow name="temperature" type="num">
                 <input className="wf-input wf-input--sm" type="number" min={0} max={2} step={0.1} value={num(data.temperature, 0.7)} onChange={(e) => onChange({ temperature: Number(e.target.value) })} />
@@ -2758,14 +2758,14 @@ function AiModelForm({ type, data, onChange }: {
               </AiRow>
             </>
           ) : null}
-          <AiRow name="model" type="str">
-            <ValueInput value={str(data.model)} onChange={(v) => onChange({ model: v })} placeholder="留空使用设置中的模型" />
+          <AiRow name="model" type="str" required>
+            <ValueInput value={str(data.model)} onChange={(v) => onChange({ model: v })} placeholder="必填，例如 deepseek-chat" />
           </AiRow>
-          <AiRow name="base_url" type="str">
-            <ValueInput value={str(data.base_url)} onChange={(v) => onChange({ base_url: v })} placeholder="留空使用设置中的 Base URL" />
+          <AiRow name="base_url" type="str" required>
+            <ValueInput value={str(data.base_url)} onChange={(v) => onChange({ base_url: v })} placeholder="必填，例如 https://api.deepseek.com/v1" />
           </AiRow>
-          <AiRow name="api_key" type="str">
-            <ValueInput value={str(data.api_key)} onChange={(v) => onChange({ api_key: v })} placeholder="留空使用设置中的 API Key" />
+          <AiRow name="api_key" type="str" required>
+            <ValueInput value={str(data.api_key)} onChange={(v) => onChange({ api_key: v })} placeholder="必填，仅本节点使用" />
           </AiRow>
           <AiRow name="timeout" type="num">
             <input className="wf-input wf-input--sm" type="number" min={1} step={10} value={num(data.timeout, isVideo ? 600 : isLLM ? 120 : 180)} onChange={(e) => onChange({ timeout: Number(e.target.value) })} />

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.1.1"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.1":
+"""
+AI 工作流节点配置独立：
+1、工作流中的 AI 对话 / 图片 / 视频 / 音频节点不再读取工具箱「设置 → AI 模型」中的任何配置
+2、每个 AI 节点只使用自身填写的模型、接口地址与 API Key，节点之间互不影响
+3、节点面板将模型、接口地址、API Key 标记为必填；缺失时节点会直接给出明确错误提示
+""",
     "v3.1.0":
 """
 AI 模型节点与循环子画布升级：

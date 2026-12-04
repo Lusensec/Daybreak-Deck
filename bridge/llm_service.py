@@ -220,79 +220,42 @@ def chat(
     prompt: str,
     system_prompt: str = "",
     model: str = "",
+    base_url: str = "",
+    api_key: str = "",
     temperature: float | None = None,
     max_tokens: int | None = None,
     timeout: float = 60.0,
 ) -> dict:
-    """单轮对话：返回 {content, model, usage}；配置错误/接口错误统一抛 LLMError。"""
+    """单轮对话：只使用传入的节点配置，返回 {content, model, usage}。"""
     text_prompt = str(prompt or "").strip()
     if not text_prompt:
         raise LLMError("LLM_EMPTY_PROMPT", "提示词不能为空")
-    cfg = get_config()
-    if not bool(cfg.get("enabled")):
-        raise LLMError("LLM_DISABLED", "请先在「设置 → AI 模型」中启用 AI 能力")
-    api_key = str(cfg.get("api_key") or "").strip()
-    if not api_key:
-        raise LLMError("LLM_NO_API_KEY", "请先填写 API Key")
-    model_name = str(model or cfg.get("model") or "").strip()
-    if not model_name:
-        raise LLMError("LLM_NO_MODEL", "请先填写模型名")
-    temp = cfg.get("temperature") if temperature is None else _coerce("temperature", temperature)
-    tokens = cfg.get("max_tokens") if max_tokens is None else _coerce("max_tokens", max_tokens)
-    sys_text = str(system_prompt or "").strip() or str(cfg.get("system_prompt") or "").strip()
+    root, key, model_name = _resolve_remote(base_url, api_key, model)
+    temp = 0.7 if temperature is None else _coerce("temperature", temperature)
+    tokens = 4096 if max_tokens is None else _coerce("max_tokens", max_tokens)
+    sys_text = str(system_prompt or "").strip()
     messages = []
     if sys_text:
         messages.append({"role": "system", "content": sys_text})
     messages.append({"role": "user", "content": text_prompt})
-    body = {
+    parsed = _request_json("POST", f"{root}/chat/completions", key, timeout, {
         "model": model_name,
         "messages": messages,
         "temperature": temp,
         "max_tokens": tokens,
         "stream": False,
-    }
-    try:
-        req_timeout = max(1.0, float(timeout))
-    except (TypeError, ValueError):
-        req_timeout = 60.0
-    req = urllib.request.Request(
-        _endpoint(str(cfg.get("base_url") or "")),
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=req_timeout) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as e:
-        detail = ""
-        try:
-            detail = e.read().decode("utf-8", errors="replace")[:500]
-        except Exception:  # noqa: BLE001
-            pass
-        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
-    except urllib.error.URLError as e:
-        raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
-    except (OSError, ValueError) as e:
-        raise LLMError("LLM_NETWORK_ERROR", f"请求模型接口失败：{e}") from None
-    try:
-        parsed = json.loads(raw.decode("utf-8", errors="replace"))
-    except (json.JSONDecodeError, ValueError):
-        raise LLMError("LLM_BAD_RESPONSE", f"模型返回非 JSON：{raw[:200]!r}") from None
-    choices = parsed.get("choices") if isinstance(parsed, dict) else None
+    })
+    choices = parsed.get("choices")
     if not isinstance(choices, list) or not choices:
-        err = parsed.get("error") if isinstance(parsed, dict) else None
+        err = parsed.get("error")
         detail = err.get("message") if isinstance(err, dict) else str(parsed)[:300]
         raise LLMError("LLM_BAD_RESPONSE", f"模型返回异常：{detail}")
     message = choices[0].get("message") if isinstance(choices[0], dict) else None
     content = str(message.get("content") or "") if isinstance(message, dict) else ""
-    usage = parsed.get("usage") if isinstance(parsed, dict) else None
+    usage = parsed.get("usage")
     return {
         "content": content,
-        "model": str((parsed.get("model") if isinstance(parsed, dict) else "") or model_name),
+        "model": str(parsed.get("model") or model_name),
         "usage": usage if isinstance(usage, dict) else {},
     }
 
@@ -307,18 +270,16 @@ def _api_root(base_url: str) -> str:
 
 
 def _resolve_remote(base_url: str, api_key: str, model: str) -> tuple[str, str, str]:
-    cfg = get_config()
-    if not bool(cfg.get("enabled")):
-        raise LLMError("LLM_DISABLED", "请先在「设置 → AI 模型」中启用 AI 能力")
-    key = str(api_key or cfg.get("api_key") or "").strip()
-    if not key:
-        raise LLMError("LLM_NO_API_KEY", "请先填写 API Key")
-    root = _api_root(str(base_url or cfg.get("base_url") or ""))
+    """解析工作流节点自带的模型配置；不读取、不依赖工具箱全局设置。"""
+    root = _api_root(base_url)
     if not root:
-        raise LLMError("LLM_NO_BASE_URL", "请先填写接口地址")
-    name = str(model or cfg.get("model") or "").strip()
+        raise LLMError("LLM_NO_BASE_URL", "AI 节点未配置接口地址")
+    key = str(api_key or "").strip()
+    if not key:
+        raise LLMError("LLM_NO_API_KEY", "AI 节点未配置 API Key")
+    name = str(model or "").strip()
     if not name:
-        raise LLMError("LLM_NO_MODEL", "请先填写模型名")
+        raise LLMError("LLM_NO_MODEL", "AI 节点未配置模型名")
     return root, key, name
 
 

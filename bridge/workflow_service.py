@@ -684,7 +684,7 @@ def _run_tool_node(data: dict, timeout: float, cancel_event: threading.Event) ->
 
 
 def _run_llm_node(data: dict, timeout: float) -> dict:
-    """调用设置中的 AI 模型做一次单轮对话，返回 content / model / usage。"""
+    """使用节点自身的模型配置做一次单轮对话，返回 content / model / usage。"""
     prompt = str(data.get("prompt") or "").strip()
     if not prompt:
         raise WorkflowError("NODE_LLM_PROMPT_EMPTY", "AI 对话节点未配置提示词")
@@ -695,6 +695,8 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
             prompt,
             system_prompt=str(data.get("system_prompt") or ""),
             model=str(data.get("model") or ""),
+            base_url=str(data.get("base_url") or ""),
+            api_key=str(data.get("api_key") or ""),
             temperature=_float_or(raw_temp, 0.7) if raw_temp not in (None, "") else None,
             max_tokens=int(_float_or(raw_tokens, 2048)) if raw_tokens not in (None, "") else None,
             timeout=timeout,
