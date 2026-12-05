@@ -266,7 +266,7 @@ export function ToolCanvas() {
       { label: "", sep: true, run: noop },
       {
         label: "删除工具", icon: "trash", danger: true,
-        // 不直接删除：统一弹红色确认框（仅移除工具箱配置，源文件保留）
+        // 不直接删除：统一弹红色确认框（仅移除工作台配置，源文件保留）
         run: () => { setDelPick(t); },
       },
       { label: "属性", icon: "info", run: () => { setPropsPos({ x: 0, y: 0 }); setPropsTool(t); } },
@@ -301,7 +301,7 @@ export function ToolCanvas() {
     const name = delPick.工具名称;
     try {
       await sendCommand("menu.remove_tool", { menu, name });
-      toast.ok(`已删除「${name}」（仅移除工具箱配置，源文件保留）`);
+      toast.ok(`已删除「${name}」（仅移除工作台配置，源文件保留）`);
       setDelPick(null);
     } catch (e) { errToast(e, "删除失败"); }
   }
@@ -546,7 +546,7 @@ export function ToolCanvas() {
               删除工具「{delPick.工具名称}」？
               <button className="prompt-dialog__close" title="取消" onClick={() => setDelPick(null)}><X size={14} /></button>
             </div>
-            <p className="prompt-dialog__warn">仅删除工具箱中的配置信息，不会删除工具的源文件。确定要删除吗？</p>
+            <p className="prompt-dialog__warn">仅删除工作台中的配置信息，不会删除工具的源文件。确定要删除吗？</p>
             <div className="prompt-dialog__row">
               <span className="prompt-dialog__hint">来源：{delPick.启动方式} · {delPick.工具路径}</span>
               <div className="prompt-dialog__btns">

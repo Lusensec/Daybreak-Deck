@@ -23,7 +23,7 @@ from .skill_service import SkillError
 
 _API_BASE = "https://api.skillhub.cn"
 _COS_BASE = "https://skillhub-1388575217.cos.ap-guangzhou.myqcloud.com/skills"
-_UA = "DaybreakToolbox/1.0 (+https://skillhub.cn)"
+_UA = "DaybreakDeck/1.0 (+https://skillhub.cn)"
 _TIMEOUT = 15
 _DOWNLOAD_TIMEOUT = 60
 _MAX_JSON_BYTES = 8 * 1024 * 1024

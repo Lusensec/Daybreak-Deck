@@ -1,6 +1,6 @@
 """快捷键设置 service：config/shortcuts.json 的 槽位(slot) → 组合键(combo) 扁平表。
 
-设计（对齐「工具箱设置 → 快捷键设置」标签页）：
+设计（对齐「工作台设置 → 快捷键设置」标签页）：
   - 单文件 config/shortcuts.json：
         { "panel": "Ctrl+Space",
           "dyn:Windows红队工具箱": "Ctrl+1",

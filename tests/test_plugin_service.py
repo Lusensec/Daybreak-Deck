@@ -140,13 +140,13 @@ def test_invalid_manifest_rejected(iso_root):
 def test_template_zip_contains_skill_and_imports(iso_root):
     path = iso_root / "template.zip"
     path.write_bytes(ps.template_zip_bytes())
-    prefix = "daybreak-plugin/"
+    prefix = "daybreak-deck-plugin/"
     with zipfile.ZipFile(path) as zf:
         names = set(zf.namelist())
         skill = zf.read(prefix + "SKILL.md").decode("utf-8")
     assert {prefix + n for n in
             ("SKILL.md", "plugin.json", "main.py", "README.md", "selftest.py")} <= names
-    assert skill.startswith("---\nname: daybreak-plugin\n")
+    assert skill.startswith("---\nname: daybreak-deck-plugin\n")
     # zip 内单层目录可被插件导入器识别
     ps.import_plugin(path)
     assert ps.run_plugin("example-plugin", "echo", {"text": "模板"})["echo"] == "模板"

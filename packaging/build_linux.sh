@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 破晓·工具箱 —— Linux 自编译脚本（产物 DaybreakToolbox 单文件可执行）
+# 破晓工作台 —— Linux 自编译脚本（产物 DaybreakDeck 单文件可执行）
 # 依赖：Python 3.10+、Node 18+、pnpm 11、zip；
 #       运行环境需系统 GTK 库（托盘/悬浮球仅 Windows 生效，Linux 为纯服务 + 浏览器访问）
 # 用法：仓库根目录执行  bash packaging/build_linux.sh
@@ -14,8 +14,8 @@ python3 -m pip install -r requirements.txt
 python3 -m pip install "setuptools<81" pyinstaller
 
 echo "==> 3/4 PyInstaller 打包（onefile）"
-rm -rf build dist DaybreakToolbox.spec
-python3 -m PyInstaller --name DaybreakToolbox --noconfirm \
+rm -rf build dist DaybreakDeck.spec
+python3 -m PyInstaller --name DaybreakDeck --noconfirm \
   --onefile \
   --exclude-module keyring --exclude-module pywebview \
   --add-data "web/dist:dist" --add-data "config:config" \
@@ -25,7 +25,7 @@ echo "==> 4/4 压缩"
 VER=$(sed -n 's/.*APP_VERSION = "\([0-9.]*\)".*/\1/p' bridge/update_service.py | head -1)
 [ -n "$VER" ] || VER="local"
 cd dist
-zip "../Daybreak-Toolbox-v${VER}-linux-x64.zip" DaybreakToolbox
+zip "../Daybreak-Deck-v${VER}-linux-x64.zip" DaybreakDeck
 cd ..
 ls -la dist
-echo "完成：dist/DaybreakToolbox（运行 ./DaybreakToolbox，浏览器打开 http://127.0.0.1:8765/）"
+echo "完成：dist/DaybreakDeck（运行 ./DaybreakDeck，浏览器打开 http://127.0.0.1:8765/）"

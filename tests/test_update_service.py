@@ -154,16 +154,16 @@ class InstallAssetTest(_IsolatedTestCase):
 
     def test_pick_installer_asset(self):
         assets = [
-            {"name": "Daybreak-Toolbox-v9.9.9-win-x64.zip", "size": 1,
+            {"name": "Daybreak-Deck-v9.9.9-win-x64.zip", "size": 1,
              "download_url": "https://github.com/o/r/releases/download/v9.9.9/a.zip"},
-            {"name": "Daybreak-Toolbox-v9.9.9-win-setup.exe", "size": 2,
+            {"name": "Daybreak-Deck-v9.9.9-win-setup.exe", "size": 2,
              "download_url": "https://github.com/o/r/releases/download/v9.9.9/setup.exe"},
-            {"name": "Daybreak-Toolbox-v9.9.9-mac-arm64.zip", "size": 3,
+            {"name": "Daybreak-Deck-v9.9.9-mac-arm64.zip", "size": 3,
              "download_url": "https://github.com/o/r/releases/download/v9.9.9/m.zip"},
         ]
         picked = us.pick_installer_asset(assets)
         self.assertIsNotNone(picked)
-        self.assertEqual(picked["name"], "Daybreak-Toolbox-v9.9.9-win-setup.exe")
+        self.assertEqual(picked["name"], "Daybreak-Deck-v9.9.9-win-setup.exe")
 
     def test_pick_installer_asset_rejects_bad_url(self):
         assets = [{"name": "x-win-setup.exe", "download_url": "http://evil.com/x.exe"}]

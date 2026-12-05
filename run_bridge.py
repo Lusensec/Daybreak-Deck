@@ -1,4 +1,4 @@
-"""破晓·工具箱 —— 可执行程序入口（PyInstaller 打包用；开发态直接 `python -m bridge.main`）。
+"""破晓工作台 —— 可执行程序入口（PyInstaller 打包用；开发态直接 `python -m bridge.main`）。
 
 与 `python -m bridge.main` 的差异：
   - 顶层绝对导入（PyInstaller 脚本入口不支持包内相对导入）；
@@ -6,10 +6,10 @@
     （首次运行生成用户可写配置；已存在的文件一律不覆盖，保留用户数据）。
 
 打包（Windows 示例，在项目根执行，需先 `pnpm build` 出 web/dist）：
-  pyinstaller --onedir --noconsole --name DaybreakToolbox ^
+  pyinstaller --onedir --noconsole --name DaybreakDeck ^
       --add-data "web/dist;dist" --add-data "config;config" run_bridge.py
-产物 dist/DaybreakToolbox/DaybreakToolbox.exe（onedir：运行时不再自解压，启动比 onefile 快 ~3s；
-静态文件在 dist/DaybreakToolbox/_internal/dist，由程序经 sys._MEIPASS 自解析）。
+产物 dist/DaybreakDeck/DaybreakDeck.exe（onedir：运行时不再自解压，启动比 onefile 快 ~3s；
+静态文件在 dist/DaybreakDeck/_internal/dist，由程序经 sys._MEIPASS 自解析）。
 """
 from __future__ import annotations
 

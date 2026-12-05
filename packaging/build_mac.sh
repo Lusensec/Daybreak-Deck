@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 破晓·工具箱 —— macOS 自编译脚本（arm64 / x86_64 均可；产物 DaybreakToolbox.app）
+# 破晓工作台 —— macOS 自编译脚本（arm64 / x86_64 均可；产物 DaybreakDeck.app）
 # 依赖：Python 3.10+（建议 brew 的 3.10/3.11）、Node 18+、pnpm 11
 # 用法：仓库根目录执行  bash packaging/build_mac.sh
 set -euo pipefail
@@ -13,18 +13,18 @@ python3 -m pip install -r requirements.txt
 python3 -m pip install "setuptools<81" pyinstaller
 
 echo "==> 3/4 PyInstaller 打包（onefile .app）"
-rm -rf build dist DaybreakToolbox.spec
-python3 -m PyInstaller --name DaybreakToolbox --noconfirm \
+rm -rf build dist DaybreakDeck.spec
+python3 -m PyInstaller --name DaybreakDeck --noconfirm \
   --onefile --windowed \
   --exclude-module keyring --exclude-module pywebview \
   --add-data "web/dist:dist" --add-data "config:config" \
   run_bridge.py
 
 echo "==> 4/4 压缩"
-VER=$(sed -n 's/.*APP_VERSION = "\([0-9.]*\)".*/\1/p' ../bridge/update_service.py | head -1)
+VER=$(sed -n 's/.*APP_VERSION = "\([0-9.]*\)".*/\1/p' bridge/update_service.py | head -1)
 [ -n "$VER" ] || VER="local"
 cd dist
-zip -r "../Daybreak-Toolbox-v${VER}-mac-$(uname -m).zip" DaybreakToolbox.app
+zip -r "../Daybreak-Deck-v${VER}-mac-$(uname -m).zip" DaybreakDeck.app
 cd ..
 ls -la dist
-echo "完成：dist/DaybreakToolbox.app（双击运行；首次 右键→打开 绕过 Gatekeeper）"
+echo "完成：dist/DaybreakDeck.app（双击运行；首次 右键→打开 绕过 Gatekeeper）"

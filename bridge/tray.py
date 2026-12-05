@@ -110,13 +110,13 @@ def start_tray(port: int, root: Path | None = None,
                 os._exit(0)  # 托盘/桥全进程退出（daemon 线程随进程消失，状态已落盘）
 
             items = [_make_page(l, p) for l, p in _TRAY_PAGES]
-            items.append(MenuItem("退出破晓工具箱", _exit))
+            items.append(MenuItem("退出破晓工作台", _exit))
             menu = Menu(*items)
-            icon = pystray.Icon("daybreak-toolbox", image, "破晓·工具箱", menu)
+            icon = pystray.Icon("daybreak-deck", image, "破晓工作台", menu)
             icon.run()  # 阻塞（Windows 消息循环）；本线程为 daemon，进程退出自动消失
         except Exception as e:
             log.warning("tray loop ended: %s", e)
 
     threading.Thread(target=_tray_main, name="daybreak-tray", daemon=True).start()
-    log.info("tray starting in background (daybreak-toolbox @ 127.0.0.1:%d)", port)
+    log.info("tray starting in background (daybreak-deck @ 127.0.0.1:%d)", port)
     return True

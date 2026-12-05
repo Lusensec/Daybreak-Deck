@@ -25,7 +25,7 @@ import { GlobalShortcuts } from "../features/shortcuts/GlobalShortcuts";
 import { bindShortcutEvents } from "../features/shortcuts/store";
 import "./AppShell.css";
 
-/** 工具箱设置模态框懒加载（设置 UI 较重：多个标签页 + 表单/列表；仅在打开时才需要） */
+/** 工作台设置模态框懒加载（设置 UI 较重：多个标签页 + 表单/列表；仅在打开时才需要） */
 const SettingsModalLazy = lazy(() => import("./SettingsModal").then((m) => ({ default: m.SettingsModal })));
 
 // bridge 自托管生产模式：同源部署（pnpm build 后由 python -m bridge.main 托管）。
@@ -530,10 +530,10 @@ export default function AppShell() {
           ) : null}
             </nav>
             <div className="menu-bar-right">
-          {/* v2.2.1：右上角「工具箱设置」按钮已移除 —— 左下角侧栏已有「管理菜单」入口，
+          {/* v2.2.1：右上角「工作台设置」按钮已移除 —— 左下角侧栏已有「管理菜单」入口，
               顶栏只保留原生窗口控件（最小化/最大化/关闭）。 */}
           {/* 自定义窗口控件（仅无边框窗口形态：原生标题栏已移除，窗口操作在此；顺序=原生 最小化/最大化/关闭）
-              主题切换已移除（v2.0.9 起）：主题在「工具箱设置 → 通用设置 → 外观」配置，顶栏 logo 自动跟随 */}
+              主题切换已移除（v2.0.9 起）：主题在「工作台设置 → 通用设置 → 外观」配置，顶栏 logo 自动跟随 */}
           {windowed ? (
             <>
               <button className="win-ctrl" onClick={() => { void sendCommand("window.minimize", {}).catch(() => {}); }} title="最小化窗口">
@@ -545,7 +545,7 @@ export default function AppShell() {
               <button
                 className="win-ctrl win-ctrl--close"
                 onClick={() => { void sendCommand("app.quit", {}).catch(() => {}); }}
-                title={closeToTray ? "最小化到托盘（托盘菜单可重新打开；托盘「退出」为真正退出）" : "关闭破晓·工具箱"}
+                title={closeToTray ? "最小化到托盘（托盘菜单可重新打开；托盘「退出」为真正退出）" : "关闭破晓工作台"}
               >
                 <X size={16} />
               </button>
@@ -613,7 +613,7 @@ export default function AppShell() {
         </div>
       </div>
 
-      {/* v2.0.20：底部状态栏已移除（「就绪 · 破晓·工具箱」+ 已连接徽标）——
+      {/* v2.0.20：底部状态栏已移除（「就绪 · 破晓工作台」+ 已连接徽标）——
           连接状态移至顶栏品牌区版本号右侧；主内容区因此多出 28px 高度 */}
 
       {/* 菜单栏拖出脱离的子窗口（浮动层，纯 UI 状态；刷新全部收回栏内） */}
@@ -622,7 +622,7 @@ export default function AppShell() {
       {/* 全局快捷键监听（panel / 动态菜单 / 固定菜单 / 导航 / 工具；渲染 null） */}
       <GlobalShortcuts />
 
-      {/* 工具箱设置：右侧按钮 / 首页卡 → 模态框操作（通用 / 菜单管理 / 工具管理 / AI 模型设置） */}
+      {/* 工作台设置：右侧按钮 / 首页卡 → 模态框操作（通用 / 菜单管理 / 工具管理 / AI 模型设置） */}
       {settingsOpen ? (
         <Suspense fallback={null}>
           <SettingsModalLazy open={settingsOpen} onClose={closeModal} />

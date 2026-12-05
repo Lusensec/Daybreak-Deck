@@ -72,7 +72,7 @@ export function CtxMenu({ state, items, onClose }: { state: CtxState; items: Ctx
 }
 
 /** 生成「重命名 + 添加菜单栏 + 删除」三项（菜单 / 导航共用；重命名走全局 PromptDialog，
- *  添加菜单栏 → 工具箱设置「菜单栏管理」页；错误走全局 toast，menu.changed 自动刷新列表；
+ *  添加菜单栏 → 工作台设置「菜单栏管理」页；错误走全局 toast，menu.changed 自动刷新列表；
  * 子窗口导航行也复用，navigate 传主路由 —— 仅当主视图正停在该导航时路由跟随改名） */
 export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigate: (p: string) => void; omitUnpin?: boolean }): CtxItem[] {
   // 非组件上下文：直接读 toast store（useToast 是 hook，不能在此调用）
@@ -118,7 +118,7 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
       {
         label: "添加菜单栏", icon: "plus",
         run: () => {
-          // 打开工具箱设置并定位到「菜单栏管理」页（新增菜单栏行常显）
+          // 打开工作台设置并定位到「菜单栏管理」页（新增菜单栏行常显）
           useSettingsModal.getState().openModal({ tab: "menus" });
         },
       },

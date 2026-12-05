@@ -528,7 +528,7 @@ def _api_root(base_url: str) -> str:
 
 
 def _resolve_remote(base_url: str, api_key: str, model: str) -> tuple[str, str, str]:
-    """解析工作流节点自带的模型配置；不读取、不依赖工具箱全局设置。"""
+    """解析工作流节点自带的模型配置；不读取、不依赖工作台全局设置。"""
     root = _api_root(base_url)
     if not root:
         raise LLMError("LLM_NO_BASE_URL", "AI 节点未配置接口地址")

@@ -1,32 +1,32 @@
-; 破晓·工具箱 —— Windows 安装程序（Inno Setup 6.3+ / 7）
-; 由 CI 构建：iscc /D:AppVersion=v2.0.9 /D:AppVerNum=2.0.9 /D:ExePath=dist\DaybreakToolbox.exe packaging\windows\setup.iss
-; 本地构建（可选）：先 pnpm build + PyInstaller --onedir 出 dist\DaybreakToolbox\，再 ISCC 本文件。
+; 破晓工作台（Daybreak Deck）—— Windows 安装程序（Inno Setup 6.3+ / 7）
+; 由 CI 构建：iscc packaging\windows\setup.iss
+; 本地构建（可选）：先 pnpm build + PyInstaller --onedir 出 dist\DaybreakDeck\，再 ISCC 本文件。
 ;
 ; 设计要点：
-;  - 默认安装到 %LOCALAPPDATA%\DaybreakToolbox（免管理员/UAC；程序会在 exe 旁写 config/ 与 daybreak.log，
-;    默认目录可写；用户改到 Program Files 等只读目录时 config 写入会受限——README 已注明）
-;  - 产物：Daybreak-Toolbox-<AppVersion>-win-setup.exe（per-user 安装，卸载项在 HKCU）
+;  - 沿用旧版 AppId 与默认安装目录 %LOCALAPPDATA%\DaybreakToolbox，保证 3.1.4 及更早版本可原地升级、配置不丢
+;  - 升级时清理旧版 DaybreakToolbox.exe、旧开始菜单目录与旧桌面快捷方式
+;  - 产物：Daybreak-Deck-<AppVersion>-win-setup.exe（per-user 安装，卸载项在 HKCU）
 
 ; 版本常量来自 _defines.inc（CI 构建前覆盖写入当前 tag；本地构建直接改该文件）。
 ; 不用 iscc /D: 传参——实测 runner 上 /D: 参数未生效（脚本 #define 又覆盖命令行的双重怪癖）。
 #include "_defines.inc"
-; v2.1.1：产物改为 onedir（dist\DaybreakToolbox\ 目录 + _internal\）——去掉每次启动的运行时
+; v2.1.1：产物改为 onedir（dist\DaybreakDeck\ 目录 + _internal\）——去掉每次启动的运行时
 ; 自解压（onefile 每次双击都要解 394 文件/63MB 到 %TEMP%，实测占启动耗时 3s）
-#define DistDir    "..\..\dist\DaybreakToolbox"
+#define DistDir    "..\..\dist\DaybreakDeck"
 
 [Setup]
 AppId={{9C7D5E2A-4B1F-4C6E-8A3D-B2E7F05A1C48}}
-AppName=Daybreak Toolbox
+AppName=破晓工作台
 AppVersion={#AppVerNum}
-AppVerName=Daybreak Toolbox {#AppVersion}
+AppVerName=破晓工作台 {#AppVersion}
 AppPublisher=Lusensec
 DefaultDirName={localappdata}\DaybreakToolbox
-DefaultGroupName=Daybreak Toolbox
+DefaultGroupName=破晓工作台
 OutputDir=out
-OutputBaseFilename=Daybreak-Toolbox-{#AppVersion}-win-setup
+OutputBaseFilename=Daybreak-Deck-{#AppVersion}-win-setup
 SetupIconFile=..\daybreak_logo.ico
-UninstallDisplayIcon={app}\DaybreakToolbox.exe
-UninstallDisplayName=破晓·工具箱
+UninstallDisplayIcon={app}\DaybreakDeck.exe
+UninstallDisplayName=破晓工作台
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -34,7 +34,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 VersionInfoVersion={#AppVerNum}
-VersionInfoProductName=Daybreak Toolbox
+VersionInfoProductName=Daybreak Deck
 
 [Languages]
 ; v2.0.17：简体中文界面（安装向导 + 卸载对话框；官方翻译文件，Inno 6.5+，已入库 languages/）
@@ -51,20 +51,27 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 ; 从 _internal\config 种子复制（已存在则跳过）。
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "data\*,config\*,daybreak.log,daybreak.log.*"
 
+[InstallDelete]
+; 3.1.5 品牌升级：清理旧版可执行文件、旧开始菜单目录与旧桌面快捷方式。
+; AppId 与安装目录保持不变，用户 config/ 与 data/ 不受影响。
+Type: files; Name: "{app}\DaybreakToolbox.exe"
+Type: files; Name: "{autodesktop}\Daybreak Toolbox.lnk"
+Type: filesandordirs; Name: "{autoprograms}\Daybreak Toolbox"
+
 [Icons]
-Name: "{group}\Daybreak Toolbox"; Filename: "{app}\DaybreakToolbox.exe"
+Name: "{group}\破晓工作台"; Filename: "{app}\DaybreakDeck.exe"
 ; 开始菜单卸载项由 Inno 自动生成（[Setup] UninstallDisplayName/UninstallDisplayIcon）
-Name: "{autodesktop}\Daybreak Toolbox"; Filename: "{app}\DaybreakToolbox.exe"; Tasks: desktopicon
+Name: "{autodesktop}\破晓工作台"; Filename: "{app}\DaybreakDeck.exe"; Tasks: desktopicon
 
 [Run]
 ; v2.3.14：去掉 skipifsilent —— 应用内更新走 /VERYSILENT 静默安装，装完必须自动拉起新版本；
 ; 交互安装时该行仍作为「现在运行」复选框（postinstall）。
-Filename: "{app}\DaybreakToolbox.exe"; Description: "现在运行 破晓·工具箱"; Flags: nowait postinstall
+Filename: "{app}\DaybreakDeck.exe"; Description: "现在运行 破晓工作台"; Flags: nowait postinstall
 
 [UninstallDelete]
 ; 有意不自动清理 config/ 与 daybreak.log（用户数据：菜单/工具配置）——卸载后保留在安装目录，可手动删除
 
 [Messages]
 ; 中文化覆盖（官方 .isl 已翻译全部标准串；此处仅覆盖应用名相关标题——键必须为 Inno 标准消息 ID）
-SetupAppTitle=破晓·工具箱 {#AppVersion} 安装向导
-UninstallAppTitle=破晓·工具箱 卸载向导
+SetupAppTitle=破晓工作台 {#AppVersion} 安装向导
+UninstallAppTitle=破晓工作台 卸载向导

@@ -193,8 +193,8 @@ export function SideNav() {
             晓
           </button>
         ) : (
-          <span className="side-nav__title" title="破晓·工具箱">
-            <span className="side-nav__brand">破晓·工具箱</span>
+          <span className="side-nav__title" title="破晓工作台">
+            <span className="side-nav__brand">破晓工作台</span>
             {version ? <span className="side-nav__ver">v{version}</span> : null}
           </span>
         )}
@@ -375,7 +375,7 @@ export function SideNav() {
       <div className="side-nav__foot">
         <button
           className="side-nav__foot-btn"
-          title="打开工具箱设置"
+          title="打开工作台设置"
           onClick={() => openSettings()}
         >
           {collapsed ? <Wrench size={14} /> : <><Wrench size={13} /> 管理菜单</>}

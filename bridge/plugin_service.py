@@ -650,17 +650,17 @@ if __name__ == "__main__":
     main()
 '''
 
-_TEMPLATE_README = """# 破晓·工具箱 插件模板 / Skill
+_TEMPLATE_README = """# 破晓工作台 插件模板 / Skill
 
-这是「破晓·工具箱」的本地插件模板，同时也可以直接作为 Agent Skill 使用。
+这是「破晓工作台」的本地插件模板，同时也可以直接作为 Agent Skill 使用。
 
 ## 作为 Skill 安装
 
-解压后得到 `daybreak-plugin/` 目录，把它放进对应 Agent 的技能目录：
+解压后得到 `daybreak-deck-plugin/` 目录，把它放进对应 Agent 的技能目录：
 
-- Claude Code：`~/.claude/skills/daybreak-plugin/`
-- Trae CN：`~/.trae-cn/skills/daybreak-plugin/`
-- Trae 项目级：`<项目>/.trae/skills/daybreak-plugin/`
+- Claude Code：`~/.claude/skills/daybreak-deck-plugin/`
+- Trae CN：`~/.trae-cn/skills/daybreak-deck-plugin/`
+- Trae 项目级：`<项目>/.trae/skills/daybreak-deck-plugin/`
 
 `SKILL.md` 自带 YAML frontmatter（`name` / `description`），无需再改。
 
@@ -690,25 +690,25 @@ _TEMPLATE_README = """# 破晓·工具箱 插件模板 / Skill
 """
 
 _TEMPLATE_SKILL = """---
-name: daybreak-plugin
-description: Build, test, and package local plugins for Daybreak Toolbox (破晓·工具箱). Use when the user asks to create or modify a Daybreak plugin, a plugin.json tool, or a plugin zip; covers the stdin/stdout JSON contract, multi-tool manifests, media inputs, selftest, and import steps.
+name: daybreak-deck-plugin
+description: Build, test, and package local plugins for Daybreak Deck (破晓工作台). Use when the user asks to create or modify a Daybreak plugin, a plugin.json tool, or a plugin zip; covers the stdin/stdout JSON contract, multi-tool manifests, media inputs, selftest, and import steps.
 ---
 
-# 破晓·工具箱 插件开发 Skill
+# 破晓工作台 插件开发 Skill
 
-你正在开发一个「破晓·工具箱」本地插件。请严格按本文件实现，最终产出一个 zip 包交给用户导入。
+你正在开发一个「破晓工作台」本地插件。请严格按本文件实现，最终产出一个 zip 包交给用户导入。
 
 ## 0. 这个目录的两种用法
 
-- **作为 Agent Skill**：把整个 `daybreak-plugin/` 目录放入 Agent 的技能目录即可直接使用，例如：
-  - Claude Code：`~/.claude/skills/daybreak-plugin/`
-  - Trae CN：`~/.trae-cn/skills/daybreak-plugin/`
-  - Trae 项目级：`<项目>/.trae/skills/daybreak-plugin/`
+- **作为 Agent Skill**：把整个 `daybreak-deck-plugin/` 目录放入 Agent 的技能目录即可直接使用，例如：
+  - Claude Code：`~/.claude/skills/daybreak-deck-plugin/`
+  - Trae CN：`~/.trae-cn/skills/daybreak-deck-plugin/`
+  - Trae 项目级：`<项目>/.trae/skills/daybreak-deck-plugin/`
 - **作为插件模板**：修改本目录后，把 `plugin.json`、`main.py` 等文件直接压缩成 zip（`plugin.json` 在 zip 根目录），在应用里通过「导入 zip 包」安装。
 
 ## 1. 交付物结构
 
-交给「破晓·工具箱」的插件 zip 根目录必须直接包含 `plugin.json`，不要额外套一层文件夹：
+交给「破晓工作台」的插件 zip 根目录必须直接包含 `plugin.json`，不要额外套一层文件夹：
 
 ```
 plugin.json        # 必须
@@ -827,7 +827,7 @@ def template_zip_bytes() -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         # 顶层目录 = skill 目录，解压后可直接放入 ~/.claude/skills 或 ~/.trae-cn/skills
-        root = "daybreak-plugin/"
+        root = "daybreak-deck-plugin/"
         zf.writestr(root + "SKILL.md", _TEMPLATE_SKILL)
         zf.writestr(root + "plugin.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         zf.writestr(root + "main.py", _TEMPLATE_MAIN)

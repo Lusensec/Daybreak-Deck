@@ -13,7 +13,7 @@
   - 工具不再写 <menu_path>/tools.txt，全部存 config.json（归属 = 所在的菜单键 + 导航键，
     结构即数据，「工具分类/工具使用」字段不再存在）
   - 菜单栏不再需要 工具文件夹路径（menu_path 字段停止使用）
-  - 相对路径语义：工具箱根目录 / <菜单名> / <导航名> / <工具路径>（缺目录逐级创建）
+  - 相对路径语义：工作台根目录 / <菜单名> / <导航名> / <工具路径>（缺目录逐级创建）
 
 一次性迁移（_maybe_migrate，幂等）：
   检测到旧结构（条目含 menu_path / navigation_bar_name 是 list）→
@@ -437,7 +437,7 @@ def _menu_tools(entry: dict) -> list:
 
 
 def _resolved_dir(entry_menu: str, nav: str, tool_path: str) -> Path:
-    """相对路径解析：工具箱根 / <菜单名> / <导航名> / <工具路径>。"""
+    """相对路径解析：工作台根 / <菜单名> / <导航名> / <工具路径>。"""
     norm = str(tool_path).replace("\\", "/")
     return _PROJECT_ROOT / entry_menu / nav / Path(norm)
 

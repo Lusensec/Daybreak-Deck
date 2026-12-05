@@ -1,5 +1,5 @@
 /**
- * 破晓·工具箱 —— 前端桥接客户端（v2.1.4：HTTP + SSE，替换原 WebSocket）
+ * 破晓工作台 —— 前端桥接客户端（v2.1.4：HTTP + SSE，替换原 WebSocket）
  *
  * 为什么改：
  *  - 后端已把 FastAPI/uvicorn/WebSocket 换掉（省 ~13MB 与一段启动开销），

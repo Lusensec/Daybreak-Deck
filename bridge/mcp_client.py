@@ -34,7 +34,7 @@ import urllib.request
 from pathlib import Path
 
 _PROTOCOL_VERSION = "2024-11-05"
-_CLIENT_NAME = "daybreak-toolbox"
+_CLIENT_NAME = "daybreak-deck"
 _CLIENT_VERSION = "1.0.0"
 _DEFAULT_TIMEOUT = 60.0
 _MAX_TIMEOUT = 600.0

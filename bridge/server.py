@@ -1,4 +1,4 @@
-"""破晓·工具箱 —— 内置桥接服务（v2.1.4：stdlib HTTP + SSE，不再依赖 FastAPI/uvicorn/WebSocket）。
+"""破晓工作台 —— 内置桥接服务（v2.1.4：stdlib HTTP + SSE，不再依赖 FastAPI/uvicorn/WebSocket）。
 
 为什么换掉 FastAPI + uvicorn + websockets：
   功能面瘦身后（v2.1.3 删掉 5 个面板）桥接只剩 ~39 条本机命令，仍是「单进程、单客户端、
@@ -159,7 +159,7 @@ class BridgeBus:
 # ---------------------------------------------------------------------------
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "DaybreakBridge/2.1.4"
+    server_version = "DaybreakDeck/3.1.5"
     protocol_version = "HTTP/1.1"
 
     # 由 factory 注入
@@ -378,7 +378,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header(
-            "Content-Disposition", 'attachment; filename="daybreak-plugin-template.zip"')
+            "Content-Disposition", 'attachment; filename="daybreak-deck-plugin-template.zip"')
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)
@@ -396,7 +396,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Length", str(len(body)))
         self.send_header(
-            "Content-Disposition", 'attachment; filename="daybreak-skill-template.zip"')
+            "Content-Disposition", 'attachment; filename="daybreak-deck-skill-template.zip"')
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(body)

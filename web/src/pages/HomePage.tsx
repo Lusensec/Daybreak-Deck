@@ -22,9 +22,9 @@ interface Feature {
 }
 
 /** v2.1.3：系统固定功能面板（AI 对话 / 汉英翻译 / 编解码 / 终端管理 / 临时笔记）已移除，
- *  首页入口只保留「工具箱设置」；日常使用走下方用户自定义菜单卡。 */
+ *  首页入口只保留「工作台设置」；日常使用走下方用户自定义菜单卡。 */
 const FEATURES: Feature[] = [
-  { key: "settings", title: "工具箱设置", desc: "菜单栏 / 导航栏 / 工具 / 菜单展示 / 快捷键 / 更新记录", icon: Settings, action: "settings" },
+  { key: "settings", title: "工作台设置", desc: "菜单栏 / 导航栏 / 工具 / 菜单展示 / 快捷键 / 更新记录", icon: Settings, action: "settings" },
 ];
 
 export function HomePage() {
@@ -61,10 +61,10 @@ export function HomePage() {
     <div className="home">
       <div className="card home-card">
         <h1 className="home-title">
-          破晓·工具箱
+          破晓工作台
           {version ? <span className="home-title__ver">v{version}</span> : null}
         </h1>
-        <p className="home-sub">Daybreak Toolbox · Web 端</p>
+        <p className="home-sub">Daybreak Deck · Web 端</p>
 
         <div className="home-status" data-state={online ? "online" : "offline"}>
           {online ? <Wifi size={14} /> : <WifiOff size={14} />}
@@ -89,7 +89,7 @@ export function HomePage() {
         {menus.length === 0 ? (
           <div className="home-menus__empty">
             {online
-              ? "暂无自定义菜单 —— 在「工具箱设置 → 菜单管理」添加菜单栏后会显示在这里"
+              ? "暂无自定义菜单 —— 在「工作台设置 → 菜单管理」添加菜单栏后会显示在这里"
               : "桥接未连接，菜单列表暂不可用"}
           </div>
         ) : (
@@ -114,7 +114,7 @@ export function HomePage() {
         )}
       </div>
 
-      {/* 系统卡（v2.1.3：只剩「工具箱设置」；其余固定功能面板已移除） */}
+      {/* 系统卡（v2.1.3：只剩「工作台设置」；其余固定功能面板已移除） */}
       <div className="home-grid">
         {FEATURES.map((f) => {
           const Icon = f.icon;

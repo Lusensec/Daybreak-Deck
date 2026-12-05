@@ -19,7 +19,7 @@
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
-/* v2.2.4：原顶栏品牌区（.menu-brand —— logo / 破晓·工具箱 / 版本号 / 已连接状态）
+/* v2.2.4：原顶栏品牌区（.menu-brand —— logo / 破晓工作台 / 版本号 / 已连接状态）
    整块移除；品牌文字并入左侧导航栏顶部（.side-nav__brand），顶栏并入右列。 */
 
 .menu-nav {
@@ -260,7 +260,7 @@
   color: #fff;
 }
 
-/* 右侧操作区：工具箱设置 + 窗口控件（v2.0.9 起顶栏无主题切换钮：主题在 工具箱设置→通用设置→外观 配置） */
+/* 右侧操作区：工作台设置 + 窗口控件（v2.0.9 起顶栏无主题切换钮：主题在 工作台设置→通用设置→外观 配置） */
 .menu-bar-right {
   display: flex;
   align-items: center;

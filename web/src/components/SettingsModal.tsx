@@ -45,8 +45,8 @@ type McpInfo = { endpoint?: string; token?: string; tools?: string[]; tool_count
  *  必须与 bridge/update_service.DEFAULT_REPO 保持一致 —— 后端回退链的最终兜底）。 */
 // 更新源 → 仓库（GitHub 为主，Gitee 为镜像；与 bridge/update_service.py 默认值一致）
 const UPDATE_REPOS = {
-  github: "Lusensec/Daybreak-Toolbox",
-  gitee: "lusensec/Daybreak-Toolbox",
+  github: "Lusensec/Daybreak-Deck",
+  gitee: "lusensec/Daybreak-Deck",
 } as const;
 type UpdateSource = keyof typeof UPDATE_REPOS;
 const UPDATE_REPO = UPDATE_REPOS.github;
@@ -74,7 +74,7 @@ interface ToolInfo {
 const RUN_TYPES = ["直接打开", "命令行打开", "文件夹打开", "链接打开"];
 
 /**
- * 工具箱设置模态框（可拖拽/单向拉伸，右侧按钮 / 首页卡 点击打开）。
+ * 工作台设置模态框（可拖拽/单向拉伸，右侧按钮 / 首页卡 点击打开）。
  * 标签页：
  *  通用设置（默认打开页） → 菜单栏管理 → 导航栏管理 → 工具管理 → 更新检查
  *  - 菜单栏管理页：菜单栏列表（行点击选中 / 改名 / 删除）+ 新增菜单栏行
@@ -640,7 +640,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       >
         <header className="settings-modal__head" ref={headRef} {...headProps}
           title={fs ? "双击 退出全屏" : "按住拖拽 / 双击 全屏"}>
-          <h2 className="settings-modal__title">工具箱设置</h2>
+          <h2 className="settings-modal__title">工作台设置</h2>
           <span className="settings-modal__head-btns">
             <button
               className="settings-modal__full"
@@ -704,7 +704,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <div className="settings-row__main">
                     <div className="settings-row__label">关闭窗口时</div>
                     <div className="settings-row__desc">
-                      选择「最小化到托盘」后，点顶栏「关闭（×）」或 Alt+F4 时窗口最小化并驻留托盘（托盘菜单「打开…」可重新唤回）；「退出破晓工具箱」为真正退出。切换即时生效。
+                      选择「最小化到托盘」后，点顶栏「关闭（×）」或 Alt+F4 时窗口最小化并驻留托盘（托盘菜单「打开…」可重新唤回）；「退出破晓工作台」为真正退出。切换即时生效。
                     </div>
                   </div>
                   <div className="settings-row__ctrl radio-group" role="radiogroup" aria-label="关闭窗口时的行为">
@@ -1033,7 +1033,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               </div>
               {!isLink && tPath.trim() && !tPath.startsWith("http") ? (
                 <div className="settings-sub__hint" style={{ marginTop: 4, paddingLeft: 2 }}>
-                  相对路径将存于 工具箱根/{activeMenu || "菜单"}/{activeNav || "首页"}/{tPath.trim()}（缺目录逐级创建）
+                  相对路径将存于 工作台根/{activeMenu || "菜单"}/{activeNav || "首页"}/{tPath.trim()}（缺目录逐级创建）
                 </div>
               ) : null}
 
@@ -1177,7 +1177,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     <textarea
                       rows={3}
                       value={llm.system_prompt}
-                      placeholder="例如：你是破晓工具箱的操作助手…"
+                      placeholder="例如：你是破晓工作台的操作助手…"
                       onChange={(e) => patchLlm({ system_prompt: e.target.value })}
                     />
                   </label>
@@ -1207,7 +1207,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               <section className="settings-card">
                 <div className="settings-card__title"><PlugZap size={14} /> 浏览器控制 MCP</div>
                 <p className="settings-card__note">
-                  把工具箱内置浏览器暴露给支持 HTTP MCP 的 AI 客户端。服务仅监听 127.0.0.1，请求需携带下方 token。
+                  把工作台内置浏览器暴露给支持 HTTP MCP 的 AI 客户端。服务仅监听 127.0.0.1，请求需携带下方 token。
                 </p>
                 <div className="mcp-box">
                   <div><span>端点</span><code>{mcp?.endpoint || "http://127.0.0.1:8765/api/mcp"}</code></div>
@@ -1225,7 +1225,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             </div>
           ) : null}
 
-          {/* ================= 更新设置（GitHub 检查更新 + 工具箱介绍/点赞 + 版本更新记录） =================
+          {/* ================= 更新设置（GitHub 检查更新 + 工作台介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}
           {tab === "update" ? (
             <div className="settings-update">
@@ -1334,13 +1334,13 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 ) : null}
               </section>
 
-              {/* 工具箱介绍 + GitHub 点赞推荐 */}
+              {/* 工作台介绍 + GitHub 点赞推荐 */}
               <section className="update-card update-card--intro">
                 <div className="update-intro">
-                  <div className="update-intro__badge">破晓 · 工具箱</div>
+                  <div className="update-intro__badge">破晓工作台</div>
                   <p className="update-intro__text">
-                    Daybreak Toolbox 是一款面向 Windows 渗透测试的工具箱：菜单栏/导航栏/工具全可配置，
-                    支持全局快捷键一键启动本机工具，本地运行、数据不出机器。
+                    Daybreak Deck 是一款面向 Windows 的桌面工作台：菜单栏、导航栏与工具全可配置，
+                    支持全局快捷键启动本机工具，并用工作流与 Agent 把多个工具串起来；本地运行、数据不出机器。
                     若觉得好用，欢迎去 GitHub 点个 Star 支持持续更新！
                   </p>
                 </div>

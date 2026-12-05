@@ -1,4 +1,4 @@
-/* 破晓·工具箱 —— 设计令牌（由 ui_theme.py 的 COLORS / DARK 转译）
+/* 破晓工作台 —— 设计令牌（由 ui_theme.py 的 COLORS / DARK 转译）
  * 浅色挂在 :root，深色挂在 [data-theme="dark"]。
  * ThemeToggle 切换 document.documentElement.dataset.theme 即可全量生效。 */
 

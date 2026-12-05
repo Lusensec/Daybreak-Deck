@@ -14,15 +14,15 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.4"
+APP_VERSION = "3.1.5"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
 _SOURCES = ("github", "gitee")
 
 #: 内置默认仓库（检查更新回退值）。未配置仓库时按更新源检查对应仓库。
-DEFAULT_REPO = "Lusensec/Daybreak-Toolbox"          # GitHub
-GITEE_REPO = "lusensec/Daybreak-Toolbox"            # Gitee（镜像仓库）
+DEFAULT_REPO = "Lusensec/Daybreak-Deck"          # GitHub
+GITEE_REPO = "lusensec/Daybreak-Deck"            # Gitee（镜像仓库）
 
 import sys as _sys
 
@@ -106,7 +106,7 @@ def save_repo(repo: str) -> str:
     """保存仓库地址（owner/repo；空串 = 清空配置），保留更新源设置。"""
     repo = (repo or "").strip()
     if repo and not _REPO_RE.match(repo):
-        raise UpdateError("UPDATE_REPO_INVALID", "仓库地址须为 owner/repo 形式（如 myuser/daybreak-toolbox）")
+        raise UpdateError("UPDATE_REPO_INVALID", "仓库地址须为 owner/repo 形式（如 myuser/daybreak-deck）")
     cfg = _read_cfg()
     cfg["repo"] = repo
     _write_cfg(cfg)
@@ -117,7 +117,7 @@ def save_repo(repo: str) -> str:
 
 def _http_get_json(url: str, source: str = "github", timeout: int = 15) -> dict:
     """GET JSON（GitHub / Gitee OpenAPI）。抽出来便于测试 monkeypatch。"""
-    headers = {"User-Agent": "daybreak-toolbox-update-check"}
+    headers = {"User-Agent": "daybreak-deck-update-check"}
     if source == "github":
         headers["Accept"] = "application/vnd.github+json"
     req = urllib.request.Request(url, headers=headers)
@@ -228,7 +228,7 @@ def _http_download_file(url: str, dest: str, progress) -> str:
         raise UpdateError("UPDATE_URL_INVALID", "下载链接不是 GitHub / Gitee 官方地址，已拒绝")
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     tmp = dest + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": "daybreak-toolbox-updater"})
+    req = urllib.request.Request(url, headers={"User-Agent": "daybreak-deck-updater"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             total = int(r.headers.get("Content-Length") or 0)
@@ -285,6 +285,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.5":
+"""
+品牌升级为破晓工作台（Daybreak Deck）：
+1、应用名称、窗口标题、托盘、安装程序与发行包统一更名为「破晓工作台 / Daybreak Deck」
+2、GitHub 与 Gitee 仓库更名为 Daybreak-Deck，内置更新源同步切换到新仓库
+3、安装包与绿色包资产更名为 Daybreak-Deck-*-win-setup.exe / Daybreak-Deck-*-win-x64.zip，程序内更新继续兼容
+4、新增英文 README，完善中英文项目入口
+5、升级安装时自动清理旧版 DaybreakToolbox.exe 与旧快捷方式，保留原有配置与安装目录
+""",
     "v3.1.4":
 """
 Skill 社区与模板：

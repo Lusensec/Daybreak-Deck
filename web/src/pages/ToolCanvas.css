@@ -247,7 +247,7 @@
 .spin { animation: tc-rot 0.8s linear infinite; }
 @keyframes tc-rot { to { transform: rotate(360deg); } }
 
-/* 工具页右上角「添加工具」：直达 工具箱设置 → 工具管理（预选当前菜单/导航） */
+/* 工具页右上角「添加工具」：直达 工作台设置 → 工具管理（预选当前菜单/导航） */
 .tool-canvas__add-btn {
   display: inline-flex;
   align-items: center;

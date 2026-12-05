@@ -751,7 +751,7 @@ export function WorkflowListPage() {
                   <li><b>IF 选择器</b>：按条件走「是 / 否」两条分支，节点右侧有两个输出圆点，分别连到不同下游。</li>
                   <li><b>循环 / 批处理 / 异步任务</b>：容器节点，属性面板点「编辑子画布」进入子画布，在里面继续添加节点并连线。循环体可用 <code>{"${loop.index}"}</code>、<code>{"${loop.item}"}</code>；批处理体用 <code>{"${batch.index}"}</code>、<code>{"${batch.item}"}</code>。</li>
                   <li><b>变量聚合</b>：把多个变量合并成一个对象输出，下游用 <code>{"${聚合节点id.变量名}"}</code> 引用。</li>
-                  <li><b>工具 / 命令 / HTTP 请求 / 延时</b>：执行工具箱工具、本机命令、接口调用与等待。</li>
+                  <li><b>工具 / 命令 / HTTP 请求 / 延时</b>：执行工作台工具、本机命令、接口调用与等待。</li>
                   <li><b>浏览器节点</b>（仅 Windows）：打开网页、等待元素、点击、输入、提取、执行 JS、截图。</li>
                 </ul>
               </section>
@@ -788,7 +788,7 @@ export function WorkflowListPage() {
               </section>
               <section>
                 <h4>6. 数据保存</h4>
-                <p>每个工作流独立保存为 <code>data/workflows/&lt;id&gt;.json</code>，不会写入工具箱的全局配置，可放心编辑。</p>
+                <p>每个工作流独立保存为 <code>data/workflows/&lt;id&gt;.json</code>，不会写入工作台的全局配置，可放心编辑。</p>
               </section>
             </div>
             <footer className="wf-doc__foot">
@@ -6512,7 +6512,7 @@ function SkillLibraryModal({ onClose }: { onClose: () => void }) {
                   {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />} 导入文件夹
                 </button>
                 <a className="wf-pluginlib__import" href={apiUrl("/api/skill-template.zip")}
-                  download="daybreak-skill-template.zip" title="下载包含 SKILL.md 的 Skill 模板">
+                  download="daybreak-deck-skill-template.zip" title="下载包含 SKILL.md 的 Skill 模板">
                   <Download size={13} /> 下载模板
                 </a>
                 <div className="wf-pluginlib__navtitle">已配置</div>
@@ -7000,7 +7000,7 @@ function PluginLibraryModal({ onUse, onClose }: {
               {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />} 导入文件夹
             </button>
             <a className="wf-pluginlib__import" href={apiUrl("/api/plugin-template.zip")}
-              download="daybreak-plugin-template.zip" title="下载包含 SKILL.md 的插件模板 Skill">
+              download="daybreak-deck-plugin-template.zip" title="下载包含 SKILL.md 的插件模板 Skill">
               <Download size={13} /> 下载模板Skill
             </a>
             <div className="wf-pluginlib__navtitle">分类</div>

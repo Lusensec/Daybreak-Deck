@@ -35,7 +35,7 @@ def test_app_env_includes_version():
     from bridge.update_service import APP_VERSION
     env = bmain.get_app_env()
     assert env["version"] == APP_VERSION
-    assert APP_VERSION == "3.1.4"  # 锚定单一来源常量值（随当前发行版本更新）
+    assert APP_VERSION == "3.1.5"  # 锚定单一来源常量值（随当前发行版本更新）
 
 
 def test_window_rect_no_window_returns_none():
@@ -502,7 +502,7 @@ def test_single_instance_second_acquire_blocked(monkeypatch):
     用独立名字（含 pid），避免与本机正在运行的真实实例撞名导致首次获取就失败。"""
     if sys.platform != "win32":
         return
-    monkeypatch.setattr(bmain, "_SINGLE_INSTANCE_NAME", f"Local\\DaybreakToolbox.Test.{os.getpid()}")
+    monkeypatch.setattr(bmain, "_SINGLE_INSTANCE_NAME", f"Local\\DaybreakDeck.Test.{os.getpid()}")
     monkeypatch.setattr(bmain, "_wake_existing_window", lambda: False)
     monkeypatch.setattr(bmain, "_SINGLE_INSTANCE_MUTEX", None)
     assert bmain._acquire_single_instance() is True
