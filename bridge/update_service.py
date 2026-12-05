@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.9"
+APP_VERSION = "3.1.10"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.10":
+"""
+工作流画布交互优化：
+1、框选多个节点后右键可弹出多节点操作菜单，支持批量取消链接、批量删除
+2、浏览器预览窗口支持拖动移动，并可通过四边与四角拖拽缩放，内嵌浏览器区域同步跟随
+""",
     "v3.1.9":
 """
 工作流定时执行体验优化：

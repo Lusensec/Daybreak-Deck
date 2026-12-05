@@ -1426,6 +1426,13 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   function openPaneMenu(e: React.MouseEvent | MouseEvent) {
     e.preventDefault();
     setNodeMenu(null);
+    setPicker(null);
+    // 框选多个节点后右键空白处：直接弹出多节点操作菜单（删除 / 取消链接等）
+    const selected = nodes.filter((n) => n.selected).map((n) => n.id);
+    if (selected.length > 1) {
+      setNodeMenu({ x: e.clientX, y: e.clientY, ids: selected });
+      return;
+    }
     const inst = instRef.current;
     const pos = inst
       ? inst.screenToFlowPosition({ x: e.clientX, y: e.clientY })
@@ -1915,12 +1922,30 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
 type PreviewRect = { x: number; y: number; width: number; height: number };
 
 /** ============ 浏览器预览面板（Task 10） ============ */
+type PreviewBox = { left: number; top: number; width: number; height: number };
+type PreviewResizeDir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+const PREVIEW_MIN_WIDTH = 320;
+const PREVIEW_MIN_HEIGHT = 240;
+const PREVIEW_RESIZE_DIRS: PreviewResizeDir[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+
 function BrowserPreview({ workflowId }: { workflowId: string }) {
   const tabId = `wf::${workflowId}`;
+  const panelRef = useRef<HTMLElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
   const pendingRectRef = useRef<PreviewRect | null>(null);
+  const [box, setBox] = useState<PreviewBox | null>(null);
+  const dragRef = useRef<{
+    mode: "move" | PreviewResizeDir;
+    sx: number;
+    sy: number;
+    start: PreviewBox;
+    maxW: number;
+    maxH: number;
+  } | null>(null);
+  const syncTimerRef = useRef(0);
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
 
@@ -1969,32 +1994,115 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
     }
   }, [tabId, readRect]);
 
+  /** 拖拽/缩放后延迟同步原生浏览器覆盖区域，避免拖动时频繁 attach */
+  const scheduleSync = useCallback(() => {
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => { void sync(); }, 60);
+  }, [sync]);
+
   useEffect(() => {
     mountedRef.current = true;
     const el = frameRef.current;
     if (!el) return;
-    let timer = 0;
-    const schedule = () => {
-      if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(() => { void sync(); }, 80);
-    };
-    const ro = new ResizeObserver(schedule);
+    const ro = new ResizeObserver(scheduleSync);
     ro.observe(el);
-    window.addEventListener("resize", schedule);
-    schedule();
+    window.addEventListener("resize", scheduleSync);
+    scheduleSync();
     return () => {
       mountedRef.current = false;
-      if (timer) window.clearTimeout(timer);
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
       ro.disconnect();
-      window.removeEventListener("resize", schedule);
+      window.removeEventListener("resize", scheduleSync);
       // 关闭预览或离开页面：隐藏原生控件，运行继续
       void sendCommand("browser.hide", {}).catch(() => {});
     };
-  }, [sync]);
+  }, [scheduleSync]);
+
+  function startDrag(mode: "move" | PreviewResizeDir, e: React.PointerEvent<HTMLElement>) {
+    if (e.button !== 0) return;
+    const el = panelRef.current;
+    const parent = el?.offsetParent as HTMLElement | null;
+    if (!el || !parent) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const r = el.getBoundingClientRect();
+    const pr = parent.getBoundingClientRect();
+    const start: PreviewBox = {
+      left: r.left - pr.left - parent.clientLeft,
+      top: r.top - pr.top - parent.clientTop,
+      width: r.width,
+      height: r.height,
+    };
+    dragRef.current = {
+      mode,
+      sx: e.clientX,
+      sy: e.clientY,
+      start,
+      maxW: parent.clientWidth,
+      maxH: parent.clientHeight,
+    };
+    setBox(start);
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  }
+
+  function onDragMove(e: React.PointerEvent<HTMLElement>) {
+    const d = dragRef.current;
+    if (!d) return;
+    e.preventDefault();
+    const dx = e.clientX - d.sx;
+    const dy = e.clientY - d.sy;
+    let { left, top, width, height } = d.start;
+    if (d.mode === "move") {
+      left = Math.max(0, Math.min(left + dx, d.maxW - width));
+      top = Math.max(0, Math.min(top + dy, d.maxH - height));
+    } else {
+      if (d.mode.includes("e")) {
+        width = Math.max(PREVIEW_MIN_WIDTH, Math.min(width + dx, d.maxW - left));
+      }
+      if (d.mode.includes("s")) {
+        height = Math.max(PREVIEW_MIN_HEIGHT, Math.min(height + dy, d.maxH - top));
+      }
+      if (d.mode.includes("w")) {
+        const nextLeft = Math.max(0, Math.min(left + dx, left + width - PREVIEW_MIN_WIDTH));
+        width += left - nextLeft;
+        left = nextLeft;
+      }
+      if (d.mode.includes("n")) {
+        const nextTop = Math.max(0, Math.min(top + dy, top + height - PREVIEW_MIN_HEIGHT));
+        height += top - nextTop;
+        top = nextTop;
+      }
+    }
+    setBox({ left, top, width, height });
+    scheduleSync();
+  }
+
+  function endDrag() {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    scheduleSync();
+  }
 
   return (
-    <aside className="wf-preview">
-      <div className="wf-preview__head">
+    <aside
+      className="wf-preview"
+      ref={panelRef}
+      style={box ? {
+        left: box.left,
+        top: box.top,
+        width: box.width,
+        height: box.height,
+        bottom: "auto",
+      } : undefined}
+      onPointerMove={onDragMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+    >
+      <div
+        className="wf-preview__head"
+        onPointerDown={(e) => startDrag("move", e)}
+        title="拖动移动预览窗口"
+      >
         <strong>浏览器预览</strong>
         <span>运行中实时显示</span>
       </div>
@@ -2003,6 +2111,13 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
       <div className="wf-preview__frame" ref={frameRef}>
         <span className="wf-preview__placeholder">原生浏览器将覆盖此区域</span>
       </div>
+      {PREVIEW_RESIZE_DIRS.map((dir) => (
+        <div
+          key={dir}
+          className={`wf-preview__resize wf-preview__resize--${dir}`}
+          onPointerDown={(e) => startDrag(dir, e)}
+        />
+      ))}
     </aside>
   );
 }

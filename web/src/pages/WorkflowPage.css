@@ -445,6 +445,9 @@
   gap: 8px;
   font-size: 12px;
   color: var(--muted);
+  cursor: move;
+  user-select: none;
+  touch-action: none;
 }
 .wf-preview__head strong { color: var(--text); font-size: 13px; }
 .wf-preview__url {
@@ -477,6 +480,25 @@
   overflow: hidden;
 }
 .wf-preview__placeholder { color: var(--muted); font-size: 12px; }
+
+/* 预览窗口拖拽缩放热区：四角 + 四边 */
+.wf-preview__resize {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+}
+.wf-preview__resize--n { top: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
+.wf-preview__resize--s { bottom: 0; left: 12px; right: 12px; height: 6px; cursor: ns-resize; }
+.wf-preview__resize--w { left: 0; top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; }
+.wf-preview__resize--e { right: 0; top: 12px; bottom: 12px; width: 6px; cursor: ew-resize; }
+.wf-preview__resize--nw { top: 0; left: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.wf-preview__resize--ne { top: 0; right: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.wf-preview__resize--sw { bottom: 0; left: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+.wf-preview__resize--se { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+.wf-preview__resize:hover {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 4px;
+}
 
 /* ---- 右侧节点信息抽屉（选中节点时展开，可拖拽左边界调宽） ---- */
 .wf-props {
