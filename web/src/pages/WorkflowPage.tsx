@@ -1924,10 +1924,33 @@ type PreviewRect = { x: number; y: number; width: number; height: number };
 /** ============ 浏览器预览面板（Task 10） ============ */
 type PreviewBox = { left: number; top: number; width: number; height: number };
 type PreviewResizeDir = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+type PreviewViewport = { rect: PreviewRect; zoom: number };
 
-const PREVIEW_MIN_WIDTH = 320;
-const PREVIEW_MIN_HEIGHT = 240;
+/** 工作流浏览器的固定桌面逻辑视口：预览框怎么缩放，页面布局都保持 1280×800 */
+const BROWSER_VIEW_WIDTH = 1280;
+const BROWSER_VIEW_HEIGHT = 800;
+const PREVIEW_MIN_WIDTH = 480;
+const PREVIEW_MIN_HEIGHT = 320;
 const PREVIEW_RESIZE_DIRS: PreviewResizeDir[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+
+/** 在预览框内取最大的 16:10 区域承载浏览器，剩余部分作为黑边 */
+function fitBrowserViewport(frame: PreviewRect): PreviewViewport {
+  const zoom = Math.max(
+    0.25,
+    Math.min(1, frame.width / BROWSER_VIEW_WIDTH, frame.height / BROWSER_VIEW_HEIGHT),
+  );
+  const width = BROWSER_VIEW_WIDTH * zoom;
+  const height = BROWSER_VIEW_HEIGHT * zoom;
+  return {
+    rect: {
+      x: frame.x + (frame.width - width) / 2,
+      y: frame.y + (frame.height - height) / 2,
+      width,
+      height,
+    },
+    zoom,
+  };
+}
 
 function BrowserPreview({ workflowId }: { workflowId: string }) {
   const tabId = `wf::${workflowId}`;
@@ -1935,7 +1958,8 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
-  const pendingRectRef = useRef<PreviewRect | null>(null);
+  const pendingViewportRef = useRef<PreviewViewport | null>(null);
+  const attachedRef = useRef(false);
   const [box, setBox] = useState<PreviewBox | null>(null);
   const dragRef = useRef<{
     mode: "move" | PreviewResizeDir;
@@ -1944,41 +1968,63 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
     start: PreviewBox;
     maxW: number;
     maxH: number;
+    origin: { x: number; y: number };
+    inset: { left: number; top: number; right: number; bottom: number };
   } | null>(null);
   const syncTimerRef = useRef(0);
+  const urlRef = useRef("");
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
 
-  const readRect = useCallback((): PreviewRect | null => {
+  const readViewport = useCallback((): PreviewViewport | null => {
     const el = frameRef.current;
     if (!el) return null;
     const r = el.getBoundingClientRect();
     if (r.width < 2 || r.height < 2) return null;
-    return { x: r.left, y: r.top, width: r.width, height: r.height };
+    return fitBrowserViewport({ x: r.left, y: r.top, width: r.width, height: r.height });
   }, []);
 
-  const sync = useCallback(async () => {
-    pendingRectRef.current = readRect();
-    if (busyRef.current || !pendingRectRef.current) return;
+  const sync = useCallback(async (viewportOverride?: PreviewViewport) => {
+    pendingViewportRef.current = viewportOverride ?? readViewport();
+    if (busyRef.current || !pendingViewportRef.current) return;
     busyRef.current = true;
     try {
-      while (pendingRectRef.current) {
-        const rect = pendingRectRef.current;
-        pendingRectRef.current = null;
-        let nextUrl = "about:blank";
-        try {
-          const r = await sendCommand("browser.state", { tab_id: tabId });
-          const current = typeof r.url === "string" ? r.url : "";
-          if (current) nextUrl = current;
-        } catch {
-          // 会话尚未创建：用 about:blank 让 attach 先建宿主
+      while (pendingViewportRef.current) {
+        const viewport = pendingViewportRef.current;
+        pendingViewportRef.current = null;
+        // 拖拽/缩放时已知最新几何，跳过 browser.state 往返，减少原生控件滞后
+        let nextUrl = urlRef.current || "about:blank";
+        if (!viewportOverride) {
+          try {
+            const r = await sendCommand("browser.state", { tab_id: tabId });
+            const current = typeof r.url === "string" ? r.url : "";
+            if (current) nextUrl = current;
+            urlRef.current = nextUrl;
+          } catch {
+            // 会话尚未创建：用 about:blank 让 attach 先建宿主
+          }
+        }
+        if (viewportOverride && attachedRef.current) {
+          try {
+            // 拖拽/缩放只更新位置、尺寸与缩放，走轻量命令，避免 attach 的额外开销
+            await sendCommand("browser.set_rect_for", {
+              tab_id: tabId,
+              rect: viewport.rect,
+              zoom: viewport.zoom,
+            });
+            continue;
+          } catch {
+            attachedRef.current = false;
+          }
         }
         await sendCommand("browser.attach", {
           tab_id: tabId,
           url: nextUrl,
-          rect,
+          rect: viewport.rect,
+          zoom: viewport.zoom,
           show: true,
         });
+        attachedRef.current = true;
         if (!mountedRef.current) {
           // 关闭预览时 attach 仍在途：补一次 hide，避免原生控件残留
           void sendCommand("browser.hide", {}).catch(() => {});
@@ -1992,7 +2038,7 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
     } finally {
       busyRef.current = false;
     }
-  }, [tabId, readRect]);
+  }, [tabId, readViewport]);
 
   /** 拖拽/缩放后延迟同步原生浏览器覆盖区域，避免拖动时频繁 attach */
   const scheduleSync = useCallback(() => {
@@ -2027,6 +2073,7 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
     e.stopPropagation();
     const r = el.getBoundingClientRect();
     const pr = parent.getBoundingClientRect();
+    const fr = frameRef.current?.getBoundingClientRect();
     const start: PreviewBox = {
       left: r.left - pr.left - parent.clientLeft,
       top: r.top - pr.top - parent.clientTop,
@@ -2040,6 +2087,15 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
       start,
       maxW: parent.clientWidth,
       maxH: parent.clientHeight,
+      origin: { x: pr.left + parent.clientLeft, y: pr.top + parent.clientTop },
+      inset: fr
+        ? {
+            left: fr.left - r.left,
+            top: fr.top - r.top,
+            right: r.right - fr.right,
+            bottom: r.bottom - fr.bottom,
+          }
+        : { left: 0, top: 0, right: 0, bottom: 0 },
     };
     setBox(start);
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -2074,7 +2130,15 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
       }
     }
     setBox({ left, top, width, height });
-    scheduleSync();
+    // 用新盒子的几何位置推算 frame，再按固定 1280×800 视口求居中缩放区域；
+    // 不等 React 重排，原生控件跟手更快
+    const frameRect: PreviewRect = {
+      x: d.origin.x + left + d.inset.left,
+      y: d.origin.y + top + d.inset.top,
+      width: Math.max(2, width - d.inset.left - d.inset.right),
+      height: Math.max(2, height - d.inset.top - d.inset.bottom),
+    };
+    void sync(fitBrowserViewport(frameRect));
   }
 
   function endDrag() {
@@ -2109,7 +2173,7 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
       <div className="wf-preview__url" title={url || tabId}>{url || `about:blank · ${tabId}`}</div>
       {error ? <div className="wf-preview__error">{error}</div> : null}
       <div className="wf-preview__frame" ref={frameRef}>
-        <span className="wf-preview__placeholder">原生浏览器将覆盖此区域</span>
+        {url ? null : <span className="wf-preview__placeholder">原生浏览器将覆盖此区域</span>}
       </div>
       {PREVIEW_RESIZE_DIRS.map((dir) => (
         <div

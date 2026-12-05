@@ -145,6 +145,7 @@ class _Host:
         self.ready = False
         self.visible = False
         self._pending_url = ""
+        self._zoom = 1.0
         self._menu_refs = ()  # 右键菜单自定义项引用（防 pythonnet 提前回收）
 
         self.container = wf.WinForms.Form()
@@ -183,6 +184,10 @@ class _Host:
                 core.NewWindowRequested += self._on_new_window
                 # 「允许调试内置浏览器网页」开关：关时不暴露 DevTools，也不在右键菜单加项
                 core.ContextMenuRequested += self._on_context_menu
+                # WebView2 的 zoom 按 origin 持久化，导航后可能被重置为 1.0；
+                # 导航前后都重新应用，保证工作流视口始终固定。
+                core.NavigationStarting += self._on_navigation_zoom
+                core.NavigationCompleted += self._on_navigation_zoom
                 settings = core.Settings
                 settings.AreDefaultContextMenusEnabled = True
                 settings.AreDevToolsEnabled = _devtools_enabled()
@@ -190,6 +195,10 @@ class _Host:
                 settings.IsSwipeNavigationEnabled = False
             except Exception as e:
                 print(f"[bridge] 原生浏览器设置项应用失败（忽略）：{e}")
+            try:
+                self.view.ZoomFactor = self._zoom
+            except Exception as e:
+                print(f"[bridge] 恢复浏览器缩放失败 tab={self.tab_id}: {e}")
             try:
                 # 隐藏网页默认滚动条轨道（保留滚动能力），避免深色主题下露出白条
                 script = (
@@ -207,6 +216,12 @@ class _Host:
             print(f"[bridge] 原生浏览器初始化完成 tab={self.tab_id} url={self.url}")
         except Exception as e:
             print(f"[bridge] 原生浏览器 ready 回调异常 tab={self.tab_id}: {e}")
+
+    def _on_navigation_zoom(self, _sender, _args) -> None:
+        try:
+            self.view.ZoomFactor = self._zoom
+        except Exception:
+            pass
 
     def _on_context_menu(self, _sender, args) -> None:
         """右键菜单：开关开启时在默认菜单末尾追加「分隔线 + 调试页面…」。
@@ -260,7 +275,8 @@ class _Host:
         if self.ready:
             self.view.CoreWebView2.Reload()
 
-    def set_rect(self, x: float, y: float, w: float, h: float, scale: float) -> None:
+    def set_rect(self, x: float, y: float, w: float, h: float, scale: float,
+                 zoom: float | None = None) -> None:
         wf = _winforms()
         px = int(round(x * scale))
         py = int(round(y * scale))
@@ -268,6 +284,14 @@ class _Host:
         ph = max(1, int(round(h * scale)))
         self.container.Location = wf.Point(px, py)
         self.container.Size = wf.Size(pw, ph)
+        if zoom is not None:
+            try:
+                # WebView2 的 CSS 视口 = 控件尺寸 / ZoomFactor。
+                # 预览层传入等比缩放后的矩形与 zoom，使逻辑视口始终固定。
+                self._zoom = max(0.25, min(5.0, float(zoom)))
+                self.view.ZoomFactor = self._zoom
+            except Exception as e:
+                print(f"[bridge] 设置浏览器缩放失败 tab={self.tab_id}: {e}")
 
     def reparent(self, new_form) -> None:
         """把宿主容器移到另一个顶层窗体（主窗口 ↔ 浮动子窗口）。
@@ -410,7 +434,8 @@ def core_for(tab_id: str):
     return core
 
 
-def attach(tab_id: str, url: str, rect: dict, show: bool = True) -> dict:
+def attach(tab_id: str, url: str, rect: dict, show: bool = True,
+           zoom: float | None = None) -> dict:
     """创建/更新标签宿主并（可选）激活显示。"""
     if not tab_id:
         raise NativeBrowserError("BROWSER_BAD_TAB", "缺少浏览器标签标识")
@@ -431,7 +456,7 @@ def attach(tab_id: str, url: str, rect: dict, show: bool = True) -> dict:
                 # 从浮动子窗口收回时复用同一个 WebView2（不销毁重建）
                 host.reparent(form)
             scale = _dpi_scale(form)
-            host.set_rect(x, y, w, h, scale)
+            host.set_rect(x, y, w, h, scale, zoom=zoom)
             # 若页面已经自行跳转到该 URL（链接点击 / 站内跳转），不要再 Navigate，
             # 否则地址栏同步会触发一次多余的重载，丢失页面状态
             current = ""
@@ -681,7 +706,7 @@ def reattach_to_main(tab_id: str) -> dict:
     return {"ok": True}
 
 
-def set_rect_for(tab_id: str, rect: dict) -> dict:
+def set_rect_for(tab_id: str, rect: dict, zoom: float | None = None) -> dict:
     x, y, w, h = _norm_rect(rect)
     with _LOCK:
         host = _HOSTS.get(tab_id)
@@ -689,7 +714,7 @@ def set_rect_for(tab_id: str, rect: dict) -> dict:
         raise NativeBrowserError("BROWSER_NO_TAB", "浏览器标签不存在")
 
     def _do():
-        host.set_rect(x, y, w, h, _dpi_scale(host.form))
+        host.set_rect(x, y, w, h, _dpi_scale(host.form), zoom=zoom)
 
     _ui(host.form, _do)
     return {"ok": True}
@@ -736,11 +761,13 @@ def create_hidden_session(tab_id: str, url: str = "about:blank") -> dict:
                 # 复用同一宿主与页面，保留登录态；不在隐藏时会话时重置页面
                 if host.form is not form:
                     host.reparent(form)
-            # 先给一个占位尺寸，显示时由 show_session 覆盖
-            host.set_rect(0, 0, 1024, 768, _dpi_scale(form))
-            host.set_visible(False)
-            if created and url:
-                host.navigate(url)
+            if created:
+                # 固定桌面逻辑视口：1280×800（zoom=1）。
+                # 即使预览未打开，工作流浏览器节点的截图也保持桌面布局。
+                host.set_rect(0, 0, 1280, 800, _dpi_scale(form), zoom=1.0)
+                host.set_visible(False)
+                if url:
+                    host.navigate(url)
 
         _ui(form, _do)
     return {"ok": True, "tab_id": tab_id}

@@ -862,12 +862,27 @@ def _register_builtin_commands() -> None:
     async def _browser_attach(p, _ws):
         nb = _nb()
         try:
+            zoom = p.get("zoom")
             return await asyncio.to_thread(
                 nb.attach,
                 str(p.get("tab_id", "")),
                 str(p.get("url", "")),
                 p.get("rect") or {},
                 bool(p.get("show", True)),
+                None if zoom is None else float(zoom),
+            )
+        except nb.NativeBrowserError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _browser_set_rect_for(p, _ws):
+        nb = _nb()
+        try:
+            zoom = p.get("zoom")
+            return await asyncio.to_thread(
+                nb.set_rect_for,
+                str(p.get("tab_id", "")),
+                p.get("rect") or {},
+                None if zoom is None else float(zoom),
             )
         except nb.NativeBrowserError as e:
             raise BridgeError(e.code, e.message)
@@ -939,6 +954,7 @@ def _register_builtin_commands() -> None:
 
     _bus.register("browser.attach", _browser_attach)
     _bus.register("browser.set_rect", _browser_set_rect)
+    _bus.register("browser.set_rect_for", _browser_set_rect_for)
     _bus.register("browser.activate", _browser_activate)
     _bus.register("browser.hide", _browser_hide)
 

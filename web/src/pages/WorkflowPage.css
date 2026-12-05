@@ -476,7 +476,7 @@
   justify-content: center;
   border: 1px solid var(--border);
   border-radius: 9px;
-  background: var(--bg);
+  background: #000;
   overflow: hidden;
 }
 .wf-preview__placeholder { color: var(--muted); font-size: 12px; }

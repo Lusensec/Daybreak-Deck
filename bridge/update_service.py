@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.10"
+APP_VERSION = "3.1.11"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.11":
+"""
+工作流浏览器预览视口优化：
+1、工作流浏览器固定为 1280×800 桌面逻辑视口，预览框任意缩放都保持桌面布局，多余区域留黑边
+2、Agent 截图与页面交互始终使用桌面视口，不再随预览框变成方形
+3、拖拽/缩放预览框时改用轻量同步通道，网页内容跟随更及时
+""",
     "v3.1.10":
 """
 工作流画布交互优化：
