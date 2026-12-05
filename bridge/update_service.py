@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.6"
+APP_VERSION = "3.1.7"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.7":
+"""
+插件/代码/MCP 子进程黑框修复：
+1、修复 Python 插件节点在打包版运行时弹出空白 python.exe 控制台黑框的问题
+2、修复工作流代码节点（Python / Node）执行时同样弹出控制台黑框的问题
+3、修复 stdio 模式 MCP 服务启动时弹出控制台黑框的问题
+4、以上子进程统一在 Windows 下使用 CREATE_NO_WINDOW 隐藏控制台，命令节点等主动启动外部程序的入口保持不变
+""",
     "v3.1.6":
 """
 未保存工作流离开提示修复与仓库清理：

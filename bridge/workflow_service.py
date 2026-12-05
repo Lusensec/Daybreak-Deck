@@ -1747,6 +1747,8 @@ def _run_code_node(data: dict, timeout: float, cancel_event) -> dict:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace",
             env=_subprocess_env(),
+            # Windows 下禁止为子进程分配控制台窗口（避免代码节点弹出黑框）
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except OSError as e:
         raise WorkflowError("NODE_CODE_FAILED", f"代码进程启动失败：{e}")

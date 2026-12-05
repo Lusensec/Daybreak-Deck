@@ -273,7 +273,10 @@ class _StdioTransport:
             self.proc = subprocess.Popen(
                 cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
-                env=env, shell=False)
+                env=env,
+                # Windows 下禁止为子进程分配控制台窗口（避免 stdio MCP 服务弹出黑框）
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                shell=False)
         except OSError as e:
             raise McpError("MCP_CONNECT_FAILED", f"启动 MCP 服务失败：{e}") from None
         self._reader = threading.Thread(target=self._read_stdout, daemon=True)

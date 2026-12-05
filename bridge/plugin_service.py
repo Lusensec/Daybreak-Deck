@@ -887,6 +887,8 @@ def _run_python(manifest: dict, tool: dict, inputs: dict, timeout: float,
             proc = subprocess.Popen(
                 cmd, cwd=str(plugin_dir), stdin=subprocess.PIPE, stdout=out_f, stderr=err_f,
                 text=True, encoding="utf-8", errors="replace", env=env,
+                # Windows 下禁止为子进程分配控制台窗口（否则打包版运行 Python 插件会弹黑框）
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 shell=False)
         except OSError as e:
             raise PluginError("PLUGIN_RUN_FAILED", f"启动 Python 插件失败：{e}") from None
