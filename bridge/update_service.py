@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.5"
+APP_VERSION = "3.1.6"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.6":
+"""
+未保存工作流离开提示修复与仓库清理：
+1、修复从有未保存修改的工作流画布离开时，部分入口（设置中新增工具后自动跳转、顶栏导航行、菜单/导航重命名、移回左侧栏）不弹保存提示、直接丢失修改的问题
+2、以上入口统一接入「继续编辑 / 放弃修改 / 保存跳转」三选一确认，保存跳转使用画布最新节点与连线
+3、清理旧品牌 DaybreakToolbox 的过期构建产物、历史安装包、未被引用的截图与脚手架文档，精简仓库体积
+""",
     "v3.1.5":
 """
 品牌升级为破晓工作台（Daybreak Deck）：

@@ -7,6 +7,7 @@ import { ToolIcon } from "./ToolIcon";
 import { useToast } from "./toast";
 import { useSettingsModal } from "../store/settingsModal";
 import { useMenuStore } from "../features/menu/store";
+import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeChoice } from "../theme/ThemeProvider";
 import { promptOpen, usePromptStore } from "./PromptDialog";
@@ -1017,9 +1018,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                       setTools((r.tools ?? []) as ToolInfo[]);
                     },
                     `工具已添加到「${activeMenu} / ${activeNav || "首页"}」`
-                  ).then((ok) => {
+                  ).then(async (ok) => {
                     // v2.2.0：添加成功后收起设置弹框、把该菜单上架到顶栏并直接打开该导航画布
                     if (!ok) return;
+                    // 添加工具会跳转到工具画布：若当前正停在未保存的工作流编辑页，先确认再离开
+                    if (!(await confirmLeaveWorkflow())) return;
                     const menu = activeMenu, nav = activeNav || "首页";
                     const st = useMenuStore.getState();
                     st.pinMenu(menu);

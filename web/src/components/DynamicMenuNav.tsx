@@ -95,6 +95,7 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
             // 若正在该菜单下 → 顶栏/路由同步跟到改名后（store 由 menu.changed 自动刷新）
             const st = useMenuStore.getState();
             if (st.activeMenu === m) {
+              if (!(await confirmLeaveWorkflow())) return;
               st.openToolCanvas(name, st.activeNav);
               opts.navigate(`/tools/${encodeURIComponent(name)}/${encodeURIComponent(st.activeNav)}`);
             }
@@ -104,12 +105,14 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
       },
       ...(opts.omitUnpin ? [] : [{
         label: "移到左侧栏", icon: "panel-left" as const,
-        run: () => {
+        run: async () => {
           // v2.2.0：顶栏「已上架」菜单移回左侧导航栏（顶栏只留首页 / 需要的菜单）。
           // 若正停在该菜单的工具画布 → 一并回首页（该菜单已离开顶栏工作区，
           // 留着画布却无导航行可切换会让人以为导航丢了）
           const st = useMenuStore.getState();
           const wasActive = st.activeMenu === m;
+          // 回首页 = 离开工作流编辑页：先确认未保存修改
+          if (wasActive && !(await confirmLeaveWorkflow())) return;
           st.unpinMenu(m);
           if (wasActive) opts.navigate("/");
           toast.ok(`菜单栏「${m}」已移回左侧导航栏`);
@@ -154,6 +157,7 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
           // 若路由正停在该导航 → 跟到改名后的导航（页面名同步）
           const st = useMenuStore.getState();
           if (st.activeMenu === menuName && st.activeNav === n) {
+            if (!(await confirmLeaveWorkflow())) return;
             st.openToolCanvas(menuName, name);
             opts.navigate(`/tools/${encodeURIComponent(menuName)}/${encodeURIComponent(name)}`);
           }
@@ -301,9 +305,11 @@ function DynamicMenuButton({ m, active, barRef, onClick, onInBarDrop, onCtx }: {
   const navigate = useNavigate();
 
   /** ×：把该菜单从顶栏收回左侧栏（与右键「移到左侧栏」同语义） */
-  function moveBackToSide() {
+  async function moveBackToSide() {
     const st = useMenuStore.getState();
     const wasActive = st.activeMenu === m.name;
+    // 回首页 = 离开工作流编辑页：先确认未保存修改
+    if (wasActive && !(await confirmLeaveWorkflow())) return;
     st.unpinMenu(m.name);
     // 该菜单若正是当前展开的 → 顶栏已无它，导航行随之收起 → 路由回首页
     if (wasActive) navigate("/");
@@ -349,7 +355,7 @@ function DynamicMenuButton({ m, active, barRef, onClick, onInBarDrop, onCtx }: {
             title="移回左侧导航栏"
             aria-label={`将 ${m.name} 移回左侧导航栏`}
             onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); }}
-            onClick={(e) => { e.stopPropagation(); moveBackToSide(); }}
+            onClick={(e) => { e.stopPropagation(); void moveBackToSide(); }}
           >
             <X size={12} />
           </button>
@@ -387,8 +393,12 @@ export function NavBarRow() {
   if (!enabled) return null;
 
   function go(nav: string) {
-    useMenuStore.getState().openToolCanvas(menu!.name, nav);
-    navigate(`/tools/${encodeURIComponent(menu!.name)}/${encodeURIComponent(nav)}`);
+    void (async () => {
+      // 顶栏导航行 = 离开工作流编辑页的入口之一，跳转前先确认未保存修改
+      if (!(await confirmLeaveWorkflow())) return;
+      useMenuStore.getState().openToolCanvas(menu!.name, nav);
+      navigate(`/tools/${encodeURIComponent(menu!.name)}/${encodeURIComponent(nav)}`);
+    })();
   }
 
   /** 栏内拖放重排（v2.3.2：从 HTML5 DnD 改为与顶栏一致的 pointer 拖拽；
