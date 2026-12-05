@@ -3,14 +3,16 @@ import { createPortal } from "react-dom";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import {
   AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, Flag,
-  GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Repeat, ScanText, Send,
-  Terminal, Video, Wrench, XCircle, Zap,
+  FolderOpen, GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
+  ScanText, Send, Sparkles, Terminal, Video, Wrench, XCircle, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useMenuStore } from "../menu/store";
+import { usePluginStore } from "./plugins";
 import { useWorkflowStore } from "./store";
 import type { WorkflowNodeType } from "./store";
-import { apiUrl, bridgeToken } from "../../services/ws";
+import { apiUrl, bridgeToken, sendCommand } from "../../services/ws";
+import { alertOpen, confirmOpen } from "../../components/ConfirmDialog";
 
 /** React Flow 节点数据：__status 由运行引擎（Task 9）写入 */
 export interface NodeData extends Record<string, unknown> {
@@ -19,7 +21,7 @@ export interface NodeData extends Record<string, unknown> {
 
 export type FlowNode = Node<NodeData, string>;
 
-export type NodeCategory = "system" | "tool" | "ai" | "browser";
+export type NodeCategory = "preferred" | "system" | "tool" | "ai" | "browser";
 
 export interface NodeMeta {
   type: WorkflowNodeType;
@@ -30,6 +32,7 @@ export interface NodeMeta {
 }
 
 export const CATEGORY_LABEL: Record<NodeCategory, string> = {
+  preferred: "首选节点",
   system: "系统节点",
   tool: "工具节点",
   ai: "模型节点",
@@ -47,6 +50,25 @@ export const STATUS_LABEL: Record<string, string> = {
 
 /** 节点类型元数据：中文名 / 图标 / 分类 / 默认 data（与后端节点 data 结构对齐） */
 export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
+  plugin: {
+    type: "plugin", label: "插件", category: "preferred", icon: Puzzle,
+    defaultData: { plugin_id: "", tool: "", inputs: {}, output_types: {} },
+  },
+  agent: {
+    type: "agent", label: "Agent", category: "preferred", icon: Sparkles,
+    defaultData: {
+      prompt: "", system_prompt: "", model: "", base_url: "", api_key: "",
+      temperature: 0.7, max_tokens: 65536, max_input_tokens: 456704, reasoning_effort: "",
+      max_steps: 20, timeout: 300, tool_params: {},
+      tools: [
+        "builtin:run_command", "builtin:read_file", "builtin:write_file", "builtin:list_files",
+        "browser:browser_open", "browser:browser_wait", "browser:browser_click",
+        "browser:browser_input", "browser:browser_extract", "browser:browser_js",
+        "browser:browser_screenshot",
+      ],
+      knowledge: [], knowledge_bases: [], skills: [], workspace: "",
+    },
+  },
   start: { type: "start", label: "开始", category: "system", icon: Play, defaultData: { variables: [] } },
   end: {
     type: "end", label: "结束", category: "system", icon: Flag,
@@ -117,7 +139,7 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
     type: "llm", label: "AI 对话", category: "ai", icon: Bot,
     defaultData: {
       prompt: "", system_prompt: "", attachments: [], model: "",
-      temperature: 0.7, max_tokens: 2048,
+      temperature: 0.7, max_input_tokens: 0, max_tokens: 2048, reasoning_effort: "",
       base_url: "", api_key: "", timeout: 120,
     },
   },
@@ -174,6 +196,8 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
 
 /** 节点面板按分类展示的顺序 */
 export const NODE_ORDER: WorkflowNodeType[] = [
+  "plugin",
+  "agent",
   "start", "end",
   "code", "if", "loop", "batch", "aggregate", "async_task",
   "tool", "command", "http", "delay",
@@ -192,6 +216,18 @@ function text(v: unknown): string {
 /** 节点卡片上的一行摘要（不参与运行，仅便于识别） */
 export function nodeSummary(type: string, data: Record<string, unknown>): string {
   switch (type) {
+    case "plugin": {
+      const name = text(data.plugin_name);
+      const tool = text(data.tool_label) || text(data.tool);
+      if (!name && !tool) return "未选择插件";
+      return [name, tool].filter(Boolean).join(" · ");
+    }
+    case "agent": {
+      const model = text(data.model);
+      if (model) return model;
+      const tools = Array.isArray(data.tools) ? data.tools : [];
+      return tools.length ? `${tools.length} 个工具` : "Agent";
+    }
     case "start": return "流程入口";
     case "end": return "流程出口";
     case "code": {
@@ -347,8 +383,8 @@ function mediaSrcOf(value: unknown, declared?: MediaKind): { src: string; kind: 
   }
   const path = raw.startsWith("file://") ? decodeURIComponent(raw.slice(7)) : raw;
   const local = /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\") || path.startsWith("/");
-  if (!local) return null;
   const kind = declared ?? mediaKindByExt(path);
+  if (!local && !kind) return null;
   return kind ? { src: localMediaUrl(path), kind } : null;
 }
 
@@ -442,6 +478,7 @@ function JsonNode({ name, value, depth = 0, media }: {
       media === "image" || media === "video" || media === "audio" ? media : undefined;
     return (
       <div className="wf-jt__row">
+        {name !== undefined ? <span className="wf-jt__chevspace" /> : null}
         {label}
         {name !== undefined ? <span className="wf-jt__sep">:</span> : null}
         <MediaValue value={value} declared={declared} />
@@ -451,6 +488,7 @@ function JsonNode({ name, value, depth = 0, media }: {
   if (entries.length === 0) {
     return (
       <div className="wf-jt__row">
+        {name !== undefined ? <span className="wf-jt__chevspace" /> : null}
         {label}
         {name !== undefined ? <span className="wf-jt__sep">:</span> : null}
         <span className="wf-jt__null">{Array.isArray(value) ? "[ ]" : "{ }"}</span>
@@ -543,7 +581,11 @@ function outputMediaFields(type: string, data: Record<string, unknown>): Map<str
     (Array.isArray(v) ? v : [])
       .map((x) => x as Record<string, unknown>)
       .filter((x) => !!x && typeof x === "object");
-  if (type === "image_ai") out.set("url", "image");
+  if (type === "image_ai") {
+    out.set("url", "image");
+    out.set("path", "image");
+    out.set("images", "list-image");
+  }
   if (type === "video_ai") out.set("url", "video");
   if (type === "audio_ai") out.set("path", "audio");
   if (type === "end") rows(data.return_items).forEach((r) => add(r.name, r.type));
@@ -592,9 +634,60 @@ function NodeRunPanel({ nodeId, type, input }: {
   input: Record<string, unknown>;
 }) {
   const state = useWorkflowStore((s) => s.nodeStates[nodeId]);
+  const runId = useWorkflowStore((s) => s.runId);
   const [open, setOpen] = useState(false);
+  const [debugging, setDebugging] = useState(false);
+  const [debugResult, setDebugResult] = useState<{
+    status: string;
+    output: unknown;
+    error: { code?: string; message?: string } | null;
+    durationMs: number;
+  } | null>(null);
+  const [debugError, setDebugError] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
   const hasState = state != null;
+
+  async function openArtifactDir(dir: string) {
+    try {
+      await sendCommand("shell.open_folder", { path: dir });
+    } catch (e) {
+      await alertOpen({
+        title: "打开产物目录失败",
+        message: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+
+  async function rerunNode() {
+    if (!runId) return;
+    const ok = await confirmOpen({
+      title: "重跑该节点？",
+      message: "将使用上次运行时的已解析输入重新执行该节点，可能产生真实请求或副作用。",
+      confirmText: "重跑",
+    });
+    if (!ok) return;
+    setDebugging(true);
+    setDebugError("");
+    setDebugResult(null);
+    setOpen(true);
+    try {
+      const r = await sendCommand(
+        "workflow.node_debug", { run_id: runId, node_id: nodeId }, 600000);
+      const rawError = r.error && typeof r.error === "object"
+        ? r.error as { code?: string; message?: string }
+        : null;
+      setDebugResult({
+        status: String(r.status ?? ""),
+        output: r.output ?? null,
+        error: rawError,
+        durationMs: Number(r.duration_ms) || 0,
+      });
+    } catch (e) {
+      setDebugError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDebugging(false);
+    }
+  }
 
   /**
    * 结果框内的滚轮：在输入/输出区域内滚动内容，绝不让事件冒泡去缩放画布。
@@ -645,6 +738,7 @@ function NodeRunPanel({ nodeId, type, input }: {
   const hasInput = Object.keys(inputView).length > 0;
   const hasOutput = state.output != null && !isEmptyContainer(state.output);
   const mediaFields = outputMediaFields(type, input);
+  const artifacts = state.artifacts ?? [];
 
   return (
     <div ref={rootRef} className={`wf-noderun wf-noderun--${status}`}>
@@ -662,6 +756,29 @@ function NodeRunPanel({ nodeId, type, input }: {
       </button>
       {open ? (
         <div className="wf-noderun__body nodrag nopan" onMouseDown={(e) => e.stopPropagation()}>
+          <div className="wf-noderun__actions">
+            <button
+              type="button"
+              className="wf-noderun__act nodrag nopan"
+              disabled={!runId || debugging}
+              title="使用上次运行时的已解析输入重新执行该节点"
+              onClick={() => void rerunNode()}
+            >
+              {debugging
+                ? <LoaderCircle size={11} className="spin" />
+                : <Play size={11} />} 重跑节点
+            </button>
+            {artifacts.length > 0 ? (
+              <button
+                type="button"
+                className="wf-noderun__act nodrag nopan"
+                title={artifacts[0].dir}
+                onClick={() => void openArtifactDir(artifacts[0].dir)}
+              >
+                <FolderOpen size={11} /> 打开产物（{artifacts.length}）
+              </button>
+            ) : null}
+          </div>
           <section className="wf-noderun__sec">
             <RunSectionTitle title="输入" data={inputView} />
             {hasInput ? (
@@ -677,9 +794,9 @@ function NodeRunPanel({ nodeId, type, input }: {
           <section className="wf-noderun__sec">
             <RunSectionTitle title="输出" data={errorText || state.output} />
             {errorText ? (
-              <div className="wf-noderun__box wf-noderun__box--error">{errorText}</div>
+              <div className="wf-noderun__box wf-noderun__box--error wf-noderun__box--output">{errorText}</div>
             ) : hasOutput ? (
-              <div className="wf-jt wf-noderun__box">
+              <div className="wf-jt wf-noderun__box wf-noderun__box--output">
                 {Array.isArray(state.output)
                   ? <JsonNode value={state.output} />
                   : isPlainObject(state.output)
@@ -689,9 +806,40 @@ function NodeRunPanel({ nodeId, type, input }: {
                     : <JsonNode value={state.output} />}
               </div>
             ) : (
-              <div className="wf-noderun__box wf-noderun__box--empty">（无输出）</div>
+              <div className="wf-noderun__box wf-noderun__box--empty wf-noderun__box--output">（无输出）</div>
             )}
           </section>
+          {debugError ? (
+            <section className="wf-noderun__sec">
+              <div className="wf-noderun__title">调试结果</div>
+              <div className="wf-noderun__box wf-noderun__box--error wf-noderun__box--output">{debugError}</div>
+            </section>
+          ) : null}
+          {debugResult ? (
+            <section className="wf-noderun__sec">
+              <div className="wf-noderun__title">
+                <span>调试结果 · {debugResult.status === "success" ? "成功" : "失败"}</span>
+                <span className="wf-noderun__time">{(debugResult.durationMs / 1000).toFixed(2)}s</span>
+              </div>
+              {debugResult.error ? (
+                <div className="wf-noderun__box wf-noderun__box--error wf-noderun__box--output">
+                  {[debugResult.error.code, debugResult.error.message].filter(Boolean).join(" · ")}
+                </div>
+              ) : debugResult.output != null && !isEmptyContainer(debugResult.output) ? (
+                <div className="wf-jt wf-noderun__box wf-noderun__box--output">
+                  {Array.isArray(debugResult.output)
+                    ? <JsonNode value={debugResult.output} />
+                    : isPlainObject(debugResult.output)
+                      ? Object.entries(debugResult.output).map(([k, v]) => (
+                        <JsonNode key={k} name={k} value={v} media={mediaFields.get(k)} />
+                      ))
+                      : <JsonNode value={debugResult.output} />}
+                </div>
+              ) : (
+                <div className="wf-noderun__box wf-noderun__box--empty wf-noderun__box--output">（无输出）</div>
+              )}
+            </section>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -708,24 +856,46 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
   const summary = nodeSummary(type ?? "", data);
 
   const tools = useMenuStore((s) => s.tools);
+  const plugins = usePluginStore((s) => s.plugins);
   let refMissing = false;
   if (type === "tool") {
     const menu = text(data.menu);
     const name = text(data.name);
     refMissing = !!menu && !!name && !(tools[menu] ?? []).some((t) => t.name === name);
   }
+  const pluginRef = type === "plugin"
+    ? plugins.find((p) => p.id === text(data.plugin_id))
+    : undefined;
+  if (type === "plugin") {
+    const pid = text(data.plugin_id);
+    refMissing = !pid || (plugins.length > 0 && !pluginRef);
+  }
+  const pluginLabel = type === "plugin" ? (pluginRef?.name || text(data.plugin_name) || "插件") : label;
+  const iconPath = type === "plugin"
+    ? (text(data.icon_path) || pluginRef?.icon_path || "")
+    : "";
+  const [iconFailed, setIconFailed] = useState(false);
 
   return (
     <div className="wf-nodewrap">
       <div
         className={`wf-node wf-node--${category} wf-node--status-${status}`}
-        title={`${label} · ${STATUS_LABEL[status] ?? status}\n${summary}`}
+        title={`${pluginLabel} · ${STATUS_LABEL[status] ?? status}\n${summary}`}
       >
         {type !== "start" ? <Handle type="target" position={Position.Left} /> : null}
         <div className="wf-node__head">
-          <Icon size={13} />
-          <span className="wf-node__label">{label}</span>
-          {refMissing ? <span className="wf-node__badge">引用失效</span> : null}
+          {iconPath && !iconFailed ? (
+            <img
+              className="wf-node__pluginicon"
+              src={localMediaUrl(iconPath)}
+              alt=""
+              onError={() => setIconFailed(true)}
+            />
+          ) : <Icon size={13} />}
+          <span className="wf-node__label">{pluginLabel}</span>
+          {refMissing ? (
+            <span className="wf-node__badge">{type === "plugin" ? "插件失效" : "引用失效"}</span>
+          ) : null}
         </div>
         <div className="wf-node__summary">{summary}</div>
         {type === "if" ? (

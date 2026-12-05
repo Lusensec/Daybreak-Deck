@@ -1,0 +1,1302 @@
+"""Agent 节点 service：模型多轮调用工具（插件 / 浏览器 / MCP / 知识检索 / 内置命令与文件）。
+
+节点 data 契约：
+  prompt / system_prompt / model / base_url / api_key / temperature / max_tokens /
+  max_input_tokens / reasoning_effort / max_steps / timeout / tools / tool_params /
+  knowledge / skills / workspace
+  tool_params 为节点级插件工具参数：{"plugin:<id>:<tool>": {字段: 值}}，
+  只对当前节点生效，优先于插件级默认配置。
+
+工具白名单 tools 的取值：
+  - builtin:<run_command|read_file|write_file|list_files>
+  - plugin:<plugin_id>:<tool>
+  - browser:<browser_name>
+  - mcp:<server_id>:<tool>
+  knowledge 为本地知识来源路径数组；非空时自动暴露 knowledge_search 工具。
+  skills 为本地 Skill ID 数组；系统提示词只注入技能概要，正文由 Agent 通过
+  skill_load 工具按需加载（不执行脚本）。
+  workspace 为节点工作区目录；留空时使用 data/workspaces/<workflow_id>/<node_id>。
+  内置文件工具限制在项目根目录内，命令工具默认以项目根为工作目录。
+
+节点输出：
+  {content, steps, usage, truncated, model, warnings}
+  warnings 记录 MCP 服务不可用等非致命问题。
+
+执行循环：
+  1. 初始 messages = system（可选）+ user(prompt)；
+  2. 每轮调用 chat_fn（默认 llm_service.chat_completion），记录 model 步骤；
+  3. 模型返回 tool_calls 时逐个执行，把 {"role": "tool", ...} 追加到 messages；
+  4. 无 tool_calls 或达到 max_steps 时结束。
+
+工具错误不直接失败：记录 error 步骤，并把错误文本作为 observation 返回模型。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from . import (browser_automation, knowledge_service, llm_service, mcp_client,
+               plugin_service, skill_service, workflow_service)
+
+_MAX_STEPS_DEFAULT = 20
+_DEFAULT_TOTAL_TIMEOUT = 300.0
+_DEFAULT_TEMPERATURE = 0.7
+_MAX_SKILL_CHARS = 32 * 1024
+_DEFAULT_MAX_TOKENS = 65536
+_DEFAULT_MAX_INPUT_TOKENS = 456704
+_TOOL_RESULT_LIMIT = 12000
+_TOOL_NAME_LIMIT = 64
+_COMMAND_OUTPUT_LIMIT = 8000
+_READ_FILE_LIMIT = 10000
+_WRITE_FILE_LIMIT = 2 * 1024 * 1024
+_LIST_FILES_LIMIT = 200
+_TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]")
+_SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+class AgentError(Exception):
+    """Agent 节点错误：code 供上层转成 WorkflowError。"""
+
+    def __init__(self, code: str, message: str = ""):
+        self.code = code
+        self.message = message
+        super().__init__(f"{code}: {message}")
+
+
+# ============================ 工具 schema ============================
+
+_PLUGIN_TYPE_SCHEMA = {
+    "string": {"type": "string"},
+    "number": {"type": "number"},
+    "integer": {"type": "integer"},
+    "boolean": {"type": "boolean"},
+    "object": {"type": "object"},
+    "array": {"type": "array"},
+}
+
+_BROWSER_TOOLS = {
+    "browser_open": {
+        "description": "打开网址并等待页面加载完成",
+        "properties": {
+            "url": {"type": "string", "description": "要打开的网址"},
+        },
+        "required": ["url"],
+    },
+    "browser_wait": {
+        "description": "等待页面元素出现",
+        "properties": {
+            "selector": {"type": "string", "description": "CSS 选择器"},
+            "visible": {"type": "boolean", "description": "是否要求元素可见",
+                        "default": True},
+        },
+        "required": ["selector"],
+    },
+    "browser_click": {
+        "description": "点击页面元素",
+        "properties": {
+            "selector": {"type": "string", "description": "CSS 选择器"},
+            "use_cdp": {"type": "boolean", "description": "是否使用真实鼠标事件",
+                        "default": False},
+        },
+        "required": ["selector"],
+    },
+    "browser_input": {
+        "description": "聚焦并清空元素后输入文本",
+        "properties": {
+            "selector": {"type": "string", "description": "CSS 选择器"},
+            "text": {"type": "string", "description": "要输入的文本"},
+        },
+        "required": ["selector", "text"],
+    },
+    "browser_extract": {
+        "description": "提取元素文本 / 属性 / 内部 HTML",
+        "properties": {
+            "selector": {"type": "string", "description": "CSS 选择器"},
+            "mode": {"type": "string", "enum": ["text", "attr", "html"],
+                     "description": "提取模式，默认 text"},
+            "attr": {"type": "string", "description": "mode=attr 时的属性名"},
+        },
+        "required": ["selector"],
+    },
+    "browser_js": {
+        "description": "在页面主框架执行 JS 并返回结果",
+        "properties": {
+            "script": {"type": "string", "description": "要执行的 JavaScript"},
+        },
+        "required": ["script"],
+    },
+    "browser_screenshot": {
+        "description": "对当前页面截图并保存为 PNG",
+        "properties": {
+            "full_page": {"type": "boolean", "description": "是否截取整页",
+                          "default": False},
+        },
+        "required": [],
+    },
+}
+
+
+_BUILTIN_TOOLS = {
+    "run_command": {
+        "description": "在工作区内执行 shell 命令（Windows 使用 cmd.exe），"
+                       "返回 stdout、stderr 与退出码",
+        "properties": {
+            "command": {"type": "string", "description": "要执行的命令"},
+            "cwd": {"type": "string",
+                    "description": "相对项目根的工作目录，默认项目根目录"},
+            "timeout": {"type": "number", "default": 60,
+                        "description": "超时秒数，默认 60，受节点剩余时间限制"},
+        },
+        "required": ["command"],
+    },
+    "read_file": {
+        "description": "读取项目根内的文本文件，可指定起始行与最大行数",
+        "properties": {
+            "path": {"type": "string", "description": "相对项目根的文本文件路径"},
+            "start_line": {"type": "integer", "default": 1,
+                           "description": "起始行号，从 1 开始"},
+            "max_lines": {"type": "integer", "default": 200,
+                          "description": "最多读取行数，默认 200"},
+        },
+        "required": ["path"],
+    },
+    "write_file": {
+        "description": "向项目根内的文本文件写入内容，自动创建父目录",
+        "properties": {
+            "path": {"type": "string", "description": "相对项目根的文件路径"},
+            "content": {"type": "string", "description": "要写入的文本内容"},
+            "append": {"type": "boolean", "default": False,
+                       "description": "是否追加；默认覆盖"},
+        },
+        "required": ["path", "content"],
+    },
+    "list_files": {
+        "description": "列出项目根内目录下的文件与子目录",
+        "properties": {
+            "path": {"type": "string", "description": "相对项目根的目录路径，默认根目录"},
+            "pattern": {"type": "string",
+                        "description": "通配符，例如 *.py 或 **/*.md"},
+            "recursive": {"type": "boolean", "default": False,
+                          "description": "是否递归列出，默认否"},
+        },
+        "required": [],
+    },
+}
+
+
+def _safe_tool_name(raw: str) -> str:
+    """工具名收敛到 [A-Za-z0-9_-]；过长时截断并追加哈希，保证稳定。"""
+    text = _TOOL_NAME_RE.sub("_", str(raw or "").strip()).strip("_")
+    if not text:
+        text = "tool"
+    if len(text) > _TOOL_NAME_LIMIT:
+        digest = hashlib.sha1(text.encode("utf-8")).hexdigest()[:8]
+        text = f"{text[: _TOOL_NAME_LIMIT - 9]}_{digest}"
+    return text
+
+
+def _unique_tool_name(base: str, used: set) -> str:
+    name = _safe_tool_name(base)
+    candidate = name
+    index = 2
+    while candidate in used:
+        suffix = f"_{index}"
+        candidate = name[: _TOOL_NAME_LIMIT - len(suffix)] + suffix
+        index += 1
+    used.add(candidate)
+    return candidate
+
+
+def _plugin_input_schema(item: dict, configured: bool = False) -> dict:
+    itype = str(item.get("type") or "string").strip().lower()
+    if itype == "enum":
+        schema: dict = {"type": "string"}
+        options = item.get("options")
+        if isinstance(options, list) and options:
+            schema["enum"] = [str(o) for o in options]
+    elif itype.startswith("file:"):
+        schema = {"type": "string"}
+    else:
+        schema = dict(_PLUGIN_TYPE_SCHEMA.get(itype, {"type": "string"}))
+    desc = str(item.get("description") or item.get("label") or "").strip()
+    if configured:
+        desc = (desc + "（已配置默认值，可省略）").strip()
+    if desc:
+        schema["description"] = desc
+    if item.get("default") not in (None, ""):
+        schema["default"] = item["default"]
+    return schema
+
+
+def _plugin_schema(name: str, tool: dict, defaults: dict | None = None) -> dict:
+    defaults = defaults if isinstance(defaults, dict) else {}
+    props: dict = {}
+    required: list = []
+    for item in tool.get("inputs") or []:
+        if not isinstance(item, dict):
+            continue
+        fname = str(item.get("name") or "").strip()
+        if not fname:
+            continue
+        configured = fname in defaults
+        props[fname] = _plugin_input_schema(item, configured)
+        if item.get("required") and not configured:
+            required.append(fname)
+    params: dict = {"type": "object", "properties": props}
+    if required:
+        params["required"] = required
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": str(tool.get("description") or tool.get("label") or ""),
+            "parameters": params,
+        },
+    }
+
+
+def _browser_schema(name: str, browser_name: str) -> dict:
+    spec = _BROWSER_TOOLS[browser_name]
+    params: dict = {
+        "type": "object",
+        "properties": {k: dict(v) for k, v in spec["properties"].items()},
+    }
+    if spec["required"]:
+        params["required"] = list(spec["required"])
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": spec["description"],
+            "parameters": params,
+        },
+    }
+
+
+def _builtin_schema(name: str, tool_name: str) -> dict:
+    spec = _BUILTIN_TOOLS[tool_name]
+    params: dict = {
+        "type": "object",
+        "properties": {k: dict(v) for k, v in spec["properties"].items()},
+    }
+    if spec["required"]:
+        params["required"] = list(spec["required"])
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": spec["description"],
+            "parameters": params,
+        },
+    }
+
+
+def _mcp_schema(name: str, tool: dict, defaults: dict | None = None) -> dict:
+    """把 MCP tools/list 的工具定义转成 OpenAI function schema。"""
+    defaults = defaults if isinstance(defaults, dict) else {}
+    params = tool.get("inputSchema")
+    if not isinstance(params, dict) or params.get("type") != "object":
+        params = {"type": "object", "properties": {}}
+    else:
+        params = {**params, "properties": dict(params.get("properties") or {})}
+    props = params["properties"]
+    for fname in defaults:
+        prop = props.get(fname)
+        if isinstance(prop, dict):
+            desc = str(prop.get("description") or "").strip()
+            prop["description"] = (desc + "（已配置默认值，可省略）").strip()
+    if defaults and isinstance(params.get("required"), list):
+        params["required"] = [f for f in params["required"] if f not in defaults]
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": str(tool.get("description") or tool.get("name") or ""),
+            "parameters": params,
+        },
+    }
+
+
+def _knowledge_schema(name: str) -> dict:
+    schema = knowledge_service.tool_schema()
+    schema["function"]["name"] = name
+    return schema
+
+
+def _knowledge_paths(value) -> list:
+    """兼容字符串数组与 [{path}] 两种知识来源写法。"""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value:
+        if isinstance(item, str):
+            text = item.strip()
+        elif isinstance(item, dict):
+            text = str(item.get("path") or "").strip()
+        else:
+            text = ""
+        if text:
+            out.append(text)
+    return out
+
+
+def _skill_ids(value) -> list:
+    """规范化 Skill ID 列表：去空、去重并保持顺序。"""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    out: list = []
+    for raw in value:
+        text = str(raw or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _skill_prompt(skill_ids) -> str:
+    """把节点挂载的 Skill 概要拼成系统提示词片段（正文由 skill_load 按需加载）。"""
+    blocks: list[str] = []
+    for skill_id in _skill_ids(skill_ids):
+        try:
+            skill = skill_service.get_skill(skill_id)
+        except skill_service.SkillError as e:
+            raise AgentError(e.code or "SKILL_NOT_FOUND",
+                             e.message or str(e)) from None
+        description = str(skill.get("description") or "").strip()
+        if len(description) > 200:
+            description = description[:200] + "…"
+        title = str(skill.get("name") or skill_id).strip()
+        line = f"- {title}（id: {skill_id}）"
+        if description:
+            line += f"：{description}"
+        blocks.append(line)
+    if not blocks:
+        return ""
+    return ("# 已启用技能\n\n"
+            "以下技能按需加载：需要完整步骤时调用 skill_load 工具，"
+            "参数 id 使用括号中的标识；不要凭空假设技能内容或执行技能目录中的脚本。\n\n"
+            + "\n".join(blocks))
+
+
+def _skill_tool_schema(name: str) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": "加载已启用技能的说明正文；可选读取技能目录内的文本资源文件",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string",
+                           "description": "技能标识（系统提示词中括号里的 id）"},
+                    "file": {"type": "string",
+                             "description": "可选：技能目录内的相对文件路径"},
+                },
+                "required": ["id"],
+            },
+        },
+    }
+
+
+def _run_skill_tool(entry: dict, args: dict) -> dict:
+    skill_id = _require_str(args, "id")
+    allowed = entry.get("ids") or []
+    if skill_id not in allowed:
+        raise RuntimeError(f"未启用的技能：{skill_id}")
+    if str(args.get("file") or "").strip():
+        try:
+            return skill_service.read_skill_file(skill_id, str(args.get("file")))
+        except skill_service.SkillError as e:
+            raise RuntimeError(e.message or str(e)) from None
+    try:
+        skill = skill_service.get_skill(skill_id)
+    except skill_service.SkillError as e:
+        raise RuntimeError(e.message or str(e)) from None
+    body = str(skill.get("content") or "").strip()
+    if not body:
+        raise RuntimeError(f"技能 {skill_id} 正文为空")
+    if len(body) > _MAX_SKILL_CHARS:
+        raise RuntimeError(
+            f"技能 {skill_id} 正文超过 {_MAX_SKILL_CHARS} 字符限制")
+    return {
+        "id": skill_id,
+        "name": str(skill.get("name") or skill_id),
+        "description": str(skill.get("description") or ""),
+        "files": skill.get("files") or [],
+        "content": body,
+    }
+
+
+def _effective_plugin_defaults(global_defaults: dict, node_params) -> dict:
+    """全局默认值叠加节点级参数；节点传空值表示取消该默认值。"""
+    effective = dict(global_defaults)
+    if not isinstance(node_params, dict):
+        return effective
+    for key, value in node_params.items():
+        name = str(key or "").strip()
+        if not name:
+            continue
+        empty = value is None or value == "" or (
+            isinstance(value, (list, dict)) and not value)
+        if empty:
+            effective.pop(name, None)
+        else:
+            effective[name] = value
+    return effective
+
+
+def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
+                 clients=None, warnings=None, tool_params=None) -> list:
+    """解析 tools 声明，返回 [{name, schema, kind, ...}]（名称唯一且合法）。
+
+    MCP 服务不可用时只记录 warning 并跳过该服务的工具，不阻塞其他工具。
+    """
+    if not isinstance(specs, list):
+        specs = []
+    entries: list = []
+    used: set = set()
+    seen: set = set()
+    clients = clients if isinstance(clients, dict) else {}
+    warnings = warnings if isinstance(warnings, list) else []
+    factory = mcp_factory or mcp_client.open_client
+    failed_servers: set = set()
+    for raw in specs:
+        text = str(raw or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        if text.startswith("builtin:"):
+            builtin_name = text.split(":", 1)[1].strip()
+            if builtin_name not in _BUILTIN_TOOLS:
+                raise AgentError("NODE_AGENT_TOOL_INVALID",
+                                 f"未知内置工具：{builtin_name}")
+            name = _unique_tool_name(builtin_name, used)
+            entries.append({
+                "name": name,
+                "schema": _builtin_schema(name, builtin_name),
+                "kind": "builtin",
+                "builtin": builtin_name,
+            })
+        elif text.startswith("plugin:"):
+            parts = text.split(":", 2)
+            if len(parts) != 3 or not parts[1].strip() or not parts[2].strip():
+                raise AgentError("NODE_AGENT_TOOL_INVALID",
+                                 f"插件工具格式错误：{text}（应为 plugin:<id>:<tool>）")
+            plugin_id, tool_name = parts[1].strip(), parts[2].strip()
+            try:
+                plugin_service.get_plugin(plugin_id)
+                tool = plugin_service.plugin_tool(plugin_id, tool_name)
+            except plugin_service.PluginError as e:
+                raise AgentError(e.code or "NODE_AGENT_TOOL_INVALID",
+                                 e.message or str(e)) from None
+            name = _unique_tool_name(f"plugin_{plugin_id}_{tool_name}", used)
+            node_params = (tool_params or {}).get(text) if isinstance(tool_params, dict) else None
+            defaults = _effective_plugin_defaults(
+                plugin_service.tool_defaults(plugin_id, tool_name), node_params)
+            entries.append({
+                "name": name,
+                "schema": _plugin_schema(name, tool, defaults),
+                "kind": "plugin",
+                "plugin_id": plugin_id,
+                "tool": tool_name,
+                "defaults": defaults,
+            })
+        elif text.startswith("browser:"):
+            browser_name = text.split(":", 1)[1].strip()
+            if browser_name not in _BROWSER_TOOLS:
+                raise AgentError("NODE_AGENT_TOOL_INVALID",
+                                 f"未知浏览器工具：{browser_name}")
+            name = _unique_tool_name(browser_name, used)
+            entries.append({
+                "name": name,
+                "schema": _browser_schema(name, browser_name),
+                "kind": "browser",
+                "browser": browser_name,
+            })
+        elif text.startswith("mcp:"):
+            parts = text.split(":", 2)
+            if len(parts) != 3 or not parts[1].strip() or not parts[2].strip():
+                raise AgentError(
+                    "NODE_AGENT_TOOL_INVALID",
+                    f"MCP 工具格式错误：{text}（应为 mcp:<服务id>:<工具名>）")
+            server_id, tool_name = parts[1].strip(), parts[2].strip()
+            if server_id in failed_servers:
+                continue
+            client = clients.get(server_id)
+            try:
+                if client is None:
+                    client = factory(server_id)
+                    clients[server_id] = client
+                    tools = client.list_tools()
+                else:
+                    tools = client.list_tools()
+            except Exception as e:  # noqa: BLE001 —— 服务不可用不阻塞其他工具
+                if client is not None:
+                    clients.pop(server_id, None)
+                    try:
+                        client.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                failed_servers.add(server_id)
+                warnings.append(
+                    f"MCP 服务 {server_id} 不可用：{getattr(e, 'message', '') or e}")
+                continue
+            tool = next((t for t in tools
+                         if str(t.get("name") or "").strip() == tool_name), None)
+            if tool is None:
+                raise AgentError("NODE_AGENT_MCP_TOOL_NOT_FOUND",
+                                 f"MCP 服务 {server_id} 中不存在工具：{tool_name}")
+            name = _unique_tool_name(f"mcp_{server_id}_{tool_name}", used)
+            try:
+                server = mcp_client.get_server(server_id)
+            except mcp_client.McpError:
+                server = {}
+            defaults = {
+                str(k): v for k, v in
+                ((server.get("tool_defaults") or {}).get(tool_name) or {}).items()
+                if v not in (None, "")
+            }
+            entries.append({
+                "name": name,
+                "schema": _mcp_schema(name, tool, defaults),
+                "kind": "mcp",
+                "server_id": server_id,
+                "tool": tool_name,
+                "defaults": defaults,
+            })
+        else:
+            raise AgentError(
+                "NODE_AGENT_TOOL_INVALID",
+                f"工具格式错误：{text}（应为 builtin:<name>、plugin:<id>:<tool>、"
+                f"browser:<name> 或 mcp:<server>:<tool>）")
+    sources = _knowledge_paths(knowledge_paths)
+    if sources:
+        name = _unique_tool_name("knowledge_search", used)
+        entries.append({
+            "name": name,
+            "schema": _knowledge_schema(name),
+            "kind": "knowledge",
+            "paths": sources,
+        })
+    skill_ids = _skill_ids(skills)
+    if skill_ids:
+        name = _unique_tool_name("skill_load", used)
+        entries.append({
+            "name": name,
+            "schema": _skill_tool_schema(name),
+            "kind": "skill",
+            "ids": skill_ids,
+        })
+    return entries
+
+
+# ============================ 内置工具执行 ============================
+
+def _safe_segment(value) -> str:
+    text = _SAFE_SEGMENT_RE.sub("_", str(value or "")).strip("_")
+    return text or "unknown"
+
+
+def _require_str(args: dict, key: str) -> str:
+    value = str(args.get(key) or "").strip()
+    if not value:
+        raise RuntimeError(f"缺少参数 {key}")
+    return value
+
+
+# ---- 内置命令 / 文件工具（限定在项目根内） ----
+
+def _int_arg(value, default: int, minimum: int, maximum: int) -> int:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        number = default
+    return max(minimum, min(maximum, number))
+
+
+def _clip_text(text: str, limit: int) -> tuple[str, bool]:
+    if len(text) <= limit:
+        return text, False
+    return text[:limit] + "\n…（已截断）", True
+
+
+def _rel_path(path: Path, root: Path) -> str:
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _resolve_workspace_path(raw, root: Path, *, must_exist: bool = False) -> Path:
+    """相对路径按工作区根解析；拒绝越出工作区的路径。"""
+    text = str(raw or "").strip()
+    if not text:
+        raise RuntimeError("缺少参数 path")
+    candidate = Path(text)
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    try:
+        resolved = candidate.resolve()
+    except OSError as e:
+        raise RuntimeError(f"路径解析失败：{e}") from None
+    try:
+        resolved.relative_to(root)
+    except ValueError:
+        raise RuntimeError(f"路径超出工作区范围：{text}") from None
+    if must_exist and not resolved.exists():
+        raise RuntimeError(f"路径不存在：{text}")
+    return resolved
+
+
+def _agent_workspace(data: dict, workflow_id: str, node_id: str) -> Path:
+    """解析 Agent 工作区：节点自定义目录优先，否则使用 data/workspaces/<工作流>/<节点>。"""
+    raw = str(data.get("workspace") or "").strip()
+    if raw:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = workflow_service.project_root() / candidate
+        try:
+            path = candidate.resolve()
+        except OSError as e:
+            raise AgentError("NODE_WORKSPACE_INVALID", f"工作区路径解析失败：{e}") from None
+        if path.exists() and not path.is_dir():
+            raise AgentError("NODE_WORKSPACE_INVALID", f"工作区不是目录：{raw}")
+    else:
+        path = (workflow_service.project_root() / "data" / "workspaces"
+                / _safe_segment(workflow_id or "default")
+                / _safe_segment(node_id or "agent"))
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise AgentError("NODE_WORKSPACE_INVALID", f"无法创建工作区：{e}") from None
+    return path
+
+
+def _kill_process(proc) -> None:
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _run_shell(command: str, cwd: Path, timeout: float, cancel_event) -> dict:
+    """执行 shell 命令；超时/取消时终止进程，返回裁剪后的输出。"""
+    popen_kw = {}
+    if os.name == "nt":
+        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.Popen(
+            command, shell=True, cwd=str(cwd),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", **popen_kw)
+    except OSError as e:
+        raise RuntimeError(f"命令启动失败：{e}") from None
+
+    out_chunks: list[str] = []
+    err_chunks: list[str] = []
+
+    def _reader(stream, sink: list) -> None:
+        try:
+            for line in stream:
+                sink.append(line)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    readers = [
+        threading.Thread(target=_reader, args=(proc.stdout, out_chunks), daemon=True),
+        threading.Thread(target=_reader, args=(proc.stderr, err_chunks), daemon=True),
+    ]
+    for thread in readers:
+        thread.start()
+
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    cancelled = False
+    while True:
+        try:
+            proc.wait(timeout=0.1)
+            break
+        except subprocess.TimeoutExpired:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                _kill_process(proc)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                _kill_process(proc)
+                break
+    for thread in readers:
+        thread.join(timeout=2)
+
+    if cancelled:
+        raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
+    if timed_out:
+        raise RuntimeError(f"命令超时（{timeout:g}s）")
+    stdout, out_truncated = _clip_text("".join(out_chunks), _COMMAND_OUTPUT_LIMIT)
+    stderr, err_truncated = _clip_text("".join(err_chunks), _COMMAND_OUTPUT_LIMIT)
+    return {
+        "stdout": stdout,
+        "stderr": stderr,
+        "exit_code": proc.returncode,
+        "truncated": out_truncated or err_truncated,
+    }
+
+
+def _builtin_run_command(args: dict, remaining: float, cancel_event, root: Path) -> dict:
+    command = _require_str(args, "command")
+    cwd_raw = str(args.get("cwd") or "").strip()
+    cwd = _resolve_workspace_path(cwd_raw, root, must_exist=True) if cwd_raw else root
+    if not cwd.is_dir():
+        raise RuntimeError(f"工作目录不存在：{cwd_raw}")
+    timeout = max(1.0, min(_float_or(args.get("timeout"), 60.0), remaining))
+    return _run_shell(command, cwd, timeout, cancel_event)
+
+
+def _builtin_read_file(args: dict, root: Path) -> dict:
+    path = _resolve_workspace_path(_require_str(args, "path"), root, must_exist=True)
+    if not path.is_file():
+        raise RuntimeError("目标路径不是文件")
+    raw = path.read_bytes()
+    if b"\x00" in raw[:4096]:
+        raise RuntimeError("目标不是文本文件")
+    lines = raw.decode("utf-8", "replace").splitlines()
+    start = _int_arg(args.get("start_line"), 1, 1, max(1, len(lines)))
+    max_lines = _int_arg(args.get("max_lines"), 200, 1, 5000)
+    selected = lines[start - 1:start - 1 + max_lines]
+    content, clipped = _clip_text("\n".join(selected), _READ_FILE_LIMIT)
+    return {
+        "path": _rel_path(path, root),
+        "content": content,
+        "start_line": start,
+        "total_lines": len(lines),
+        "truncated": clipped or (start - 1 + max_lines < len(lines)),
+    }
+
+
+def _builtin_write_file(args: dict, root: Path) -> dict:
+    content = str(args.get("content") or "")
+    if len(content) > _WRITE_FILE_LIMIT:
+        raise RuntimeError(f"写入内容过大（上限 {_WRITE_FILE_LIMIT} 字符）")
+    path = _resolve_workspace_path(_require_str(args, "path"), root)
+    if path.exists() and path.is_dir():
+        raise RuntimeError("目标路径是目录")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    append = bool(args.get("append", False))
+    with open(path, "a" if append else "w", encoding="utf-8", newline="") as fh:
+        fh.write(content)
+    return {
+        "path": _rel_path(path, root),
+        "bytes": len(content.encode("utf-8")),
+        "append": append,
+    }
+
+
+def _builtin_list_files(args: dict, root: Path) -> dict:
+    raw = str(args.get("path") or "").strip()
+    base = _resolve_workspace_path(raw, root, must_exist=True) if raw else root
+    if not base.is_dir():
+        raise RuntimeError("目标路径不是目录")
+    pattern = str(args.get("pattern") or "").strip()
+    recursive = bool(args.get("recursive", False))
+    if pattern:
+        iterator = base.rglob(pattern) if recursive else base.glob(pattern)
+    else:
+        iterator = base.rglob("*") if recursive else base.iterdir()
+    entries: list[dict] = []
+    for item in iterator:
+        if len(entries) >= _LIST_FILES_LIMIT:
+            break
+        try:
+            resolved = item.resolve()
+            resolved.relative_to(root)
+            stat = resolved.stat()
+        except (OSError, ValueError):
+            continue
+        entries.append({
+            "path": resolved.relative_to(root).as_posix(),
+            "type": "dir" if resolved.is_dir() else "file",
+            "size": stat.st_size if resolved.is_file() else 0,
+        })
+    entries.sort(key=lambda e: e["path"])
+    return {
+        "entries": entries,
+        "truncated": len(entries) >= _LIST_FILES_LIMIT,
+    }
+
+
+def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, root: Path):
+    name = entry["builtin"]
+    if name == "run_command":
+        return _builtin_run_command(args, remaining, cancel_event, root)
+    if name == "read_file":
+        return _builtin_read_file(args, root)
+    if name == "write_file":
+        return _builtin_write_file(args, root)
+    if name == "list_files":
+        return _builtin_list_files(args, root)
+    raise RuntimeError(f"未知内置工具：{name}")
+
+
+def _run_browser_tool(browser_name: str, args: dict, remaining: float,
+                      cancel_event, tab_id: str, ctx: dict):
+    """执行浏览器工具；错误抛异常，由上层转成 error observation。"""
+    if not tab_id:
+        raise RuntimeError("浏览器会话未初始化（未传入 tab_id）")
+    if browser_name == "browser_open":
+        url = _require_str(args, "url")
+        browser_automation.ensure_session(tab_id, url)
+        info = browser_automation.navigate(
+            tab_id, url, timeout=remaining, cancel_event=cancel_event)
+        info = info if isinstance(info, dict) else {}
+        return {"url": str(info.get("url") or url),
+                "title": str(info.get("title") or "")}
+    if browser_name == "browser_wait":
+        selector = _require_str(args, "selector")
+        visible = args.get("visible")
+        visible = True if visible is None else bool(visible)
+        browser_automation.wait_element(
+            tab_id, selector, timeout=remaining, visible=visible,
+            cancel_event=cancel_event)
+        return {"found": True, "selector": selector}
+    if browser_name == "browser_click":
+        selector = _require_str(args, "selector")
+        browser_automation.click(
+            tab_id, selector, use_cdp=bool(args.get("use_cdp", False)),
+            timeout=remaining, cancel_event=cancel_event)
+        return {"ok": True}
+    if browser_name == "browser_input":
+        selector = _require_str(args, "selector")
+        text = args.get("text")
+        browser_automation.type_text(
+            tab_id, selector, "" if text is None else str(text),
+            timeout=remaining, cancel_event=cancel_event)
+        return {"ok": True}
+    if browser_name == "browser_extract":
+        selector = _require_str(args, "selector")
+        mode = str(args.get("mode") or "text").strip().lower()
+        attr = str(args.get("attr") or "").strip()
+        result = browser_automation.extract(
+            tab_id, selector, mode=mode, attr=attr, timeout=remaining)
+        value = result.get("value") if isinstance(result, dict) else result
+        return {"value": value}
+    if browser_name == "browser_js":
+        script = _require_str(args, "script")
+        return {"result": browser_automation.eval_js(tab_id, script, timeout=remaining)}
+    if browser_name == "browser_screenshot":
+        rel = (Path("data") / "workflows" / "screenshots"
+               / _safe_segment(ctx.get("workflow_id"))
+               / _safe_segment(ctx.get("run_id"))
+               / f"agent-{int(ctx.get('step_no') or 1)}.png")
+        target = workflow_service.project_root() / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        browser_automation.screenshot(
+            tab_id, str(target), timeout=remaining,
+            full_page=bool(args.get("full_page", False)))
+        return {"path": rel.as_posix(), "filename": target.name}
+    raise RuntimeError(f"未知浏览器工具：{browser_name}")
+
+
+def _run_plugin_tool(entry: dict, args: dict, remaining: float, cancel_event):
+    merged = dict(args) if isinstance(args, dict) else {}
+    for key, value in (entry.get("defaults") or {}).items():
+        if merged.get(key) in (None, ""):
+            merged[key] = value
+    return plugin_service.run_plugin(
+        entry["plugin_id"], entry["tool"], merged,
+        timeout=remaining, cancel_event=cancel_event)
+
+
+def _normalize_mcp_result(result: dict):
+    """把 MCP tools/call 结果压缩为模型易读的内容。"""
+    if not isinstance(result, dict):
+        return result
+    content = result.get("content")
+    texts = []
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                texts.append(str(item.get("text") or ""))
+            elif isinstance(item, dict) and item.get("type") == "resource":
+                resource = item.get("resource")
+                if isinstance(resource, dict) and resource.get("text"):
+                    texts.append(str(resource["text"]))
+    structured = result.get("structuredContent")
+    if texts and structured is None:
+        return "\n".join(texts)
+    normalized = {}
+    if texts:
+        normalized["text"] = "\n".join(texts)
+    if structured is not None:
+        normalized["structured"] = structured
+    if not normalized:
+        return result
+    return normalized
+
+
+def _run_mcp_tool(entry: dict, args: dict, remaining: float, clients: dict):
+    client = clients.get(entry["server_id"])
+    if client is None:
+        raise RuntimeError(f"MCP 服务未连接：{entry['server_id']}")
+    merged = dict(args) if isinstance(args, dict) else {}
+    for key, value in (entry.get("defaults") or {}).items():
+        if merged.get(key) in (None, ""):
+            merged[key] = value
+    result = client.call_tool(entry["tool"], merged, timeout=remaining)
+    if isinstance(result, dict) and result.get("isError"):
+        content = result.get("content")
+        text = ""
+        if isinstance(content, list):
+            text = " ".join(str(item.get("text") or "") for item in content
+                            if isinstance(item, dict))
+        raise RuntimeError(text.strip() or f"MCP 工具执行失败：{entry['tool']}")
+    return _normalize_mcp_result(result)
+
+
+def _run_knowledge_tool(entry: dict, args: dict) -> dict:
+    return knowledge_service.search(
+        entry["paths"], str(args.get("query") or ""),
+        top_k=args.get("top_k", 5))
+
+
+# ============================ 辅助 ============================
+
+def _float_or(value, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp_steps(value) -> int:
+    """最大步数：默认 20，不设上限（仅保证至少 1 步）。"""
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        number = _MAX_STEPS_DEFAULT
+    return max(1, number)
+
+
+def _serialize(value, limit: int = _TOOL_RESULT_LIMIT) -> str:
+    """工具结果 JSON 序列化后截断，避免运行记录膨胀。"""
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        text = str(value)
+    if len(text) > limit:
+        return text[:limit] + "…（已截断）"
+    return text
+
+
+def _merge_usage(acc: dict, usage) -> dict:
+    if not isinstance(usage, dict):
+        return acc
+    for key, value in usage.items():
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            acc[key] = acc.get(key, 0) + value
+        elif isinstance(value, dict):
+            sub = acc.get(key)
+            acc[key] = _merge_usage(sub if isinstance(sub, dict) else {}, value)
+    return acc
+
+
+def _parse_arguments(raw) -> tuple[dict, str]:
+    """解析 tool_call.arguments；失败时返回 ({}, 错误文本)。"""
+    if raw in (None, ""):
+        return {}, ""
+    if isinstance(raw, dict):
+        return raw, ""
+    try:
+        value = json.loads(str(raw))
+    except (json.JSONDecodeError, ValueError):
+        return {}, f"工具参数不是合法 JSON：{str(raw)[:200]}"
+    if not isinstance(value, dict):
+        return {}, "工具参数必须是 JSON 对象"
+    return value, ""
+
+
+# ============================ 主流程 ============================
+
+def list_workspace(raw_path: str, limit: int = 500) -> dict:
+    """列出 Agent 工作区文件（只读），供节点面板查看运行产物。"""
+    text = str(raw_path or "").strip()
+    if not text:
+        raise AgentError("WORKSPACE_INVALID", "工作区目录不能为空")
+    root = Path(text).expanduser()
+    if not root.is_absolute():
+        root = workflow_service.project_root() / root
+    try:
+        root = root.resolve()
+    except OSError as e:
+        raise AgentError("WORKSPACE_INVALID", f"工作区路径无效：{e}") from None
+    if not root.is_dir():
+        raise AgentError("WORKSPACE_INVALID", f"工作区不存在或不是目录：{text}")
+    entries = []
+    for item in root.rglob("*"):
+        if len(entries) >= limit:
+            break
+        try:
+            resolved = item.resolve()
+            resolved.relative_to(root)
+            stat = resolved.stat()
+        except (OSError, ValueError):
+            continue
+        entries.append({
+            "path": resolved.relative_to(root).as_posix(),
+            "type": "dir" if resolved.is_dir() else "file",
+            "size": stat.st_size if resolved.is_file() else 0,
+            "mtime": int(stat.st_mtime),
+        })
+    entries.sort(key=lambda e: (e["type"] != "dir", e["path"].lower()))
+    return {"path": str(root), "entries": entries, "truncated": len(entries) >= limit}
+
+
+def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
+              cancel_event=None, tab_id: str = "", workflow_id: str = "",
+              run_id: str = "", node_id: str = "", chat_fn=None, tool_runner=None,
+              mcp_factory=None) -> dict:
+    """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。"""
+    if not isinstance(data, dict):
+        raise AgentError("NODE_AGENT_INVALID", "Agent 节点数据必须是对象")
+    prompt = str(data.get("prompt") or "").strip()
+    if not prompt:
+        raise AgentError("NODE_AGENT_PROMPT_EMPTY", "Agent 节点未配置提示词")
+
+    total_timeout = max(1.0, _float_or(timeout, _DEFAULT_TOTAL_TIMEOUT))
+    deadline = time.monotonic() + total_timeout
+    workspace = _agent_workspace(data, workflow_id, node_id)
+    max_steps = _clamp_steps(data.get("max_steps"))
+    model = str(data.get("model") or "")
+    base_url = str(data.get("base_url") or "")
+    api_key = str(data.get("api_key") or "")
+    temperature = data.get("temperature")
+    temperature = (_DEFAULT_TEMPERATURE if temperature in (None, "")
+                   else _float_or(temperature, _DEFAULT_TEMPERATURE))
+    max_tokens = data.get("max_tokens")
+    max_tokens = (_DEFAULT_MAX_TOKENS if max_tokens in (None, "")
+                  else max(1, int(_float_or(max_tokens, _DEFAULT_MAX_TOKENS))))
+    max_input_tokens = data.get("max_input_tokens")
+    max_input_tokens = (_DEFAULT_MAX_INPUT_TOKENS if max_input_tokens in (None, "")
+                        else max(0, int(_float_or(max_input_tokens, 0))))
+    reasoning_effort = str(data.get("reasoning_effort") or "").strip()
+
+    def _check_cancel() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
+
+    def _remaining() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise AgentError("NODE_TIMEOUT", "Agent 节点执行超时")
+        return left
+
+    clients: dict = {}
+    warnings: list = []
+    try:
+        knowledge_paths = _knowledge_paths(data.get("knowledge"))
+        base_ids = data.get("knowledge_bases")
+        if isinstance(base_ids, list) and base_ids:
+            try:
+                knowledge_paths += knowledge_service.base_paths(
+                    [str(x) for x in base_ids if str(x or "").strip()])
+            except knowledge_service.KnowledgeError as e:
+                raise AgentError(e.code or "KNOWLEDGE_BASE_NOT_FOUND",
+                                 e.message or str(e)) from None
+        entries = _build_tools(
+            data.get("tools"),
+            knowledge_paths=knowledge_paths,
+            skills=data.get("skills"),
+            mcp_factory=mcp_factory,
+            clients=clients,
+            warnings=warnings,
+            tool_params=data.get("tool_params"),
+        )
+        registry = {entry["name"]: entry for entry in entries}
+        schemas = [entry["schema"] for entry in entries]
+        call_chat = chat_fn or llm_service.chat_completion
+
+        messages: list = []
+        sys_text = str(data.get("system_prompt") or "").strip()
+        skill_text = _skill_prompt(data.get("skills"))
+        if skill_text:
+            sys_text = f"{sys_text}\n\n{skill_text}".strip() if sys_text else skill_text
+        if sys_text:
+            messages.append({"role": "system", "content": sys_text})
+        messages.append({"role": "user", "content": prompt})
+        if any(entry["kind"] == "builtin" for entry in entries):
+            hint = (f"当前工作区根目录：{workspace}\n"
+                    "内置文件工具的 path 参数均相对该目录，禁止访问工作区外路径；"
+                    "命令工具默认在该目录执行。")
+            if messages[0]["role"] == "system":
+                messages[0]["content"] = f"{messages[0]['content']}\n\n{hint}"
+            else:
+                messages.insert(0, {"role": "system", "content": hint})
+
+        steps: list = []
+        usage: dict = {}
+        content = ""
+        final_model = model
+        truncated = False
+        ctx = {"workflow_id": workflow_id, "run_id": run_id}
+
+        for round_no in range(1, max_steps + 1):
+            _check_cancel()
+            step_timeout = _remaining()
+            started = time.monotonic()
+            try:
+                response = call_chat(
+                    messages,
+                    model=model,
+                    base_url=base_url,
+                    api_key=api_key,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    max_input_tokens=max_input_tokens,
+                    reasoning_effort=reasoning_effort,
+                    timeout=step_timeout,
+                    tools=schemas,
+                    tool_choice="auto",
+                )
+            except llm_service.LLMError as e:
+                raise AgentError(e.code or "NODE_AGENT_FAILED",
+                                 e.message or str(e)) from None
+            except AgentError:
+                raise
+            except Exception as e:  # noqa: BLE001 —— 模型调用异常统一收敛
+                raise AgentError("NODE_AGENT_FAILED", f"模型调用失败：{e}") from None
+            duration_ms = int((time.monotonic() - started) * 1000)
+            if not isinstance(response, dict):
+                raise AgentError("NODE_AGENT_FAILED", "模型返回格式异常")
+
+            content = str(response.get("content") or "")
+            tool_calls = response.get("tool_calls")
+            if not isinstance(tool_calls, list):
+                tool_calls = []
+            raw_message = response.get("message")
+            message = dict(raw_message) if isinstance(raw_message, dict) else {}
+            message["role"] = "assistant"
+            if "content" not in message:
+                message["content"] = content
+            if tool_calls:
+                message["tool_calls"] = tool_calls
+            final_model = str(response.get("model") or model)
+            usage = _merge_usage(usage, response.get("usage"))
+
+            step_model = {"type": "model", "content": content, "duration_ms": duration_ms}
+            if final_model:
+                step_model["name"] = final_model
+            steps.append(step_model)
+            messages.append(message)
+
+            if not tool_calls or not entries:
+                # 未配置工具时只允许一轮模型调用
+                break
+
+            for index, call in enumerate(tool_calls):
+                _check_cancel()
+                call = call if isinstance(call, dict) else {}
+                function = call.get("function") if isinstance(call.get("function"), dict) else {}
+                name = str(function.get("name") or "").strip()
+                call_id = str(call.get("id") or f"call_{round_no}_{index + 1}")
+                args, arg_error = _parse_arguments(function.get("arguments"))
+                if arg_error:
+                    observation = _serialize({"error": arg_error})
+                    steps.append({
+                        "type": "tool", "name": name, "arguments": args,
+                        "error": arg_error, "duration_ms": 0,
+                    })
+                    messages.append({"role": "tool", "tool_call_id": call_id,
+                                     "content": observation})
+                    continue
+                entry = registry.get(name)
+                if entry is None:
+                    error_text = f"未知工具：{name or '(空)'}"
+                    steps.append({
+                        "type": "tool", "name": name, "arguments": args,
+                        "error": error_text, "duration_ms": 0,
+                    })
+                    messages.append({"role": "tool", "tool_call_id": call_id,
+                                     "content": _serialize({"error": error_text})})
+                    continue
+
+                tool_timeout = _remaining()
+                tool_started = time.monotonic()
+                try:
+                    if tool_runner is not None:
+                        result = tool_runner(name, args, tool_timeout)
+                    elif entry["kind"] == "builtin":
+                        result = _run_builtin_tool(entry, args, tool_timeout, cancel_event, workspace)
+                    elif entry["kind"] == "plugin":
+                        result = _run_plugin_tool(entry, args, tool_timeout, cancel_event)
+                    elif entry["kind"] == "mcp":
+                        result = _run_mcp_tool(entry, args, tool_timeout, clients)
+                    elif entry["kind"] == "knowledge":
+                        result = _run_knowledge_tool(entry, args)
+                    elif entry["kind"] == "skill":
+                        result = _run_skill_tool(entry, args)
+                    else:
+                        result = _run_browser_tool(
+                            entry["browser"], args, tool_timeout, cancel_event,
+                            tab_id, {**ctx, "step_no": round_no})
+                except AgentError:
+                    raise
+                except Exception as e:  # noqa: BLE001 —— 工具错误转 observation
+                    code = getattr(e, "code", "")
+                    if code == "NODE_CANCELLED":
+                        raise AgentError("NODE_CANCELLED",
+                                         getattr(e, "message", "") or "Agent 节点已取消") from None
+                    error_text = str(getattr(e, "message", "") or e) or "工具执行失败"
+                    steps.append({
+                        "type": "tool", "name": name, "arguments": args,
+                        "error": error_text,
+                        "duration_ms": int((time.monotonic() - tool_started) * 1000),
+                    })
+                    messages.append({"role": "tool", "tool_call_id": call_id,
+                                     "content": _serialize({"error": error_text})})
+                    continue
+                _check_cancel()
+                observation = _serialize(result)
+                steps.append({
+                    "type": "tool", "name": name, "arguments": args,
+                    "result": observation,
+                    "duration_ms": int((time.monotonic() - tool_started) * 1000),
+                })
+                messages.append({"role": "tool", "tool_call_id": call_id,
+                                 "content": observation})
+        else:
+            # 到达 max_steps 仍有工具调用请求：标记截断
+            truncated = True
+
+        return {
+            "content": content,
+            "steps": steps,
+            "usage": usage,
+            "truncated": truncated,
+            "model": final_model,
+            "warnings": warnings,
+        }
+    finally:
+        for client in clients.values():
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001 —— 关闭失败不影响节点结果
+                pass

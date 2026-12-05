@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.2"
+APP_VERSION = "3.1.3"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,18 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.3":
+"""
+Agent 节点与扩展能力：
+1、新增 Agent 节点：支持多轮工具调用与最大步数、超时控制，输出 content / steps / usage / truncated / warnings
+2、新增本地插件库：支持 zip 包与文件夹导入，按 plugin.json 声明工具，提供 Python / HTTP 运行时与节点级参数
+3、新增 MCP 服务管理：支持 stdio 与 Streamable HTTP，连接后可加载工具并挂载到 Agent
+4、新增本地知识库：可挂载文件夹或文件作为只读检索来源，Agent 自动获得 knowledge_search，返回片段、路径与行号
+5、新增 Skill 库：支持导入、新建、编辑与删除 SKILL.md，Agent 按需加载技能说明（不执行脚本）
+6、工作流运行记录支持 Agent 步骤详情、敏感字段脱敏与产物归档；节点运行结果可「重跑节点」并直接打开产物目录
+7、Agent 可自定义工作区，内置文件工具限制在工作区内，命令工具需在工具白名单中显式开启
+8、浏览器节点超时预算与错误处理优化，导航、等待、点击、输入在取消或会话失效时更快结束
+""",
     "v3.1.2":
 """
 工作流定时执行与多媒体增强：

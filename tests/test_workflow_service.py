@@ -298,9 +298,41 @@ def test_run_sequential_and_events(iso_root):
         json.dumps(payload)  # 事件 payload 必须 JSON 可序列化
 
 
+def test_run_skips_orphan_nodes(iso_root):
+    """未与开始节点连线的孤立节点不执行，标记为跳过。"""
+    wf = _persist(
+        [_node("s", "start"), _node("d", "delay", seconds=0.01), _node("e", "end"),
+         _node("orphan", "delay", seconds=0.01)],
+        _chain("s", "d", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+
+    assert run["status"] == "success"
+    assert run["nodes"]["d"]["status"] == "success"
+    assert run["nodes"]["orphan"]["status"] == "skipped"
+    assert "未连接到开始节点" in run["nodes"]["orphan"]["logs"][-1]
+
+
+def test_run_multiple_starts_keep_all_reachable(iso_root):
+    """多个开始节点时，只跳过不属于任何开始节点可达集合的节点。"""
+    wf = _persist(
+        [_node("s1", "start"), _node("s2", "start"),
+         _node("d1", "delay", seconds=0.01), _node("d2", "delay", seconds=0.01),
+         _node("e", "end"), _node("orphan", "delay", seconds=0.01)],
+        [{"id": "e1", "source": "s1", "target": "d1"},
+         {"id": "e2", "source": "s2", "target": "d2"},
+         {"id": "e3", "source": "d1", "target": "e"},
+         {"id": "e4", "source": "d2", "target": "e"}])
+    run = _wait_run(ws.run_workflow(wf["id"]))
+
+    assert run["status"] == "success"
+    for nid in ("s1", "s2", "d1", "d2", "e"):
+        assert run["nodes"][nid]["status"] == "success"
+    assert run["nodes"]["orphan"]["status"] == "skipped"
+
+
 def test_run_failure_marks_following_skipped(iso_root):
     wf = _persist(
-        [_node("s", "start"), _node("c", "command", command=""), _node("e", "end")],
+        [_node("s", "start"), _node("c", "command", command="exit 1"), _node("e", "end")],
         _chain("s", "c", "e"))
     run = _wait_run(ws.run_workflow(wf["id"]))
     assert run["status"] == "failed"
@@ -524,6 +556,56 @@ def test_run_status_and_list(iso_root):
     assert ws.list_runs("other-workflow-id") == []
 
 
+def test_archive_node_artifacts(iso_root):
+    """节点输出中的本地文件复制到 data/runs/<工作流>/<运行>/<节点>/。"""
+    src = iso_root / "data" / "workflow-assets" / "a.png"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"png")
+    entries = ws._archive_node_artifacts(
+        {"workflow_id": "wf1", "run_id": "run1"}, {"id": "n1"},
+        {"path": str(src), "images": [{"path": str(src)}]},
+    )
+    assert len(entries) == 1  # 同一文件只归档一次
+    archived = Path(entries[0]["path"])
+    assert archived.read_bytes() == b"png"
+    assert archived.parent == iso_root / "data" / "runs" / "wf1" / "run1" / "n1"
+    assert ws._archive_node_artifacts(
+        {"workflow_id": "wf1::loop", "run_id": "run1"}, {"id": "n1"},
+        {"path": str(src)}) == []
+
+
+def test_node_debug_reruns_with_recorded_input(iso_root):
+    wf = _persist(
+        [_node("s", "start"), _node("a", "aggregate", items=[{"name": "y", "value": "hi"}]),
+         _node("e", "end")],
+        _chain("s", "a", "e"))
+    run_id = ws.run_workflow(wf["id"])
+    run = _wait_run(run_id)
+
+    assert "_debug_input" not in run["nodes"]["a"]  # 未脱敏输入不进入快照
+    result = ws.debug_node(run_id, "a")
+    assert result["status"] == "success"
+    assert result["output"] == {"y": "hi"}
+    assert result["duration_ms"] >= 0
+    # 原运行结果不受影响
+    assert ws.get_run_status(run_id)["nodes"]["a"]["output"] == {"y": "hi"}
+
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.debug_node(run_id, "missing")
+    assert e.value.code == "RUN_NODE_NOT_FOUND"
+
+
+def test_node_debug_rejects_unexecuted_node(iso_root):
+    wf = _persist(
+        [_node("s", "start"), _node("e", "end"), _node("o", "delay", seconds=0.01)],
+        _chain("s", "e"))
+    run_id = ws.run_workflow(wf["id"])
+    _wait_run(run_id)
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.debug_node(run_id, "o")
+    assert e.value.code == "RUN_NODE_NO_INPUT"
+
+
 # ---- 浏览器节点（自动化层全部打桩，不创建 WebView2）----
 @pytest.fixture
 def win32(monkeypatch):
@@ -696,21 +778,18 @@ def test_browser_screenshot_full_page_flag(iso_root, monkeypatch, win32):
 
 
 @pytest.mark.parametrize("ntype,data,needle", [
-    ("browser_open", {}, "url"),
-    ("browser_wait", {}, "selector"),
-    ("browser_click", {}, "selector"),
-    ("browser_input", {}, "selector"),
-    ("browser_js", {}, "script"),
+    ("browser_open", {}, "URL"),
+    ("browser_wait", {}, "选择器"),
+    ("browser_click", {}, "选择器"),
+    ("browser_input", {}, "选择器"),
+    ("browser_js", {}, "脚本"),
 ])
 def test_browser_node_requires_parameters(iso_root, win32, ntype, data, needle):
     wf = _browser_wf(ntype, **data)
-    _run_id, run = _run_browser_node(wf)
-
-    assert run["status"] == "failed"
-    err = run["nodes"]["b"]["error"]
-    assert err["code"] == "NODE_BROWSER_FAILED"
-    assert needle in err["message"]
-    assert f"wf::{wf['id']}" in err["message"]
+    with pytest.raises(ws.WorkflowError) as exc:
+        ws.run_workflow(wf["id"])
+    assert exc.value.code == "WORKFLOW_INVALID"
+    assert needle in exc.value.message
 
 
 def test_browser_extract_rejects_bad_mode_and_missing_attr(iso_root, win32):
@@ -927,7 +1006,7 @@ def test_llm_node_interpolates_prompt_and_returns_content(iso_root, monkeypatch)
     monkeypatch.setattr(ws.llm_service, "chat", fake_chat)
     nodes = [
         _node("s", "start", variables=[{"name": "topic", "type": "string", "value": "日报"}]),
-        _node("a", "llm", prompt="请写${s.topic}", system_prompt="你是助手", model="fake-model", base_url="https://fake.example/v1", api_key="sk-test", temperature=0.3, max_tokens=128, timeout=30),
+        _node("a", "llm", prompt="请写${s.topic}", system_prompt="你是助手", model="fake-model", base_url="https://fake.example/v1", api_key="sk-test", temperature=0.3, max_input_tokens=4096, max_tokens=128, reasoning_effort="high", timeout=30),
         _node("e", "end"),
     ]
     wf = _persist(nodes, _chain("s", "a", "e"))
@@ -943,7 +1022,9 @@ def test_llm_node_interpolates_prompt_and_returns_content(iso_root, monkeypatch)
     assert captured["base_url"] == "https://fake.example/v1"
     assert captured["api_key"] == "sk-test"
     assert captured["temperature"] == 0.3
+    assert captured["max_input_tokens"] == 4096
     assert captured["max_tokens"] == 128
+    assert captured["reasoning_effort"] == "high"
 
 
 def test_llm_node_requires_own_config(iso_root):
@@ -954,9 +1035,10 @@ def test_llm_node_requires_own_config(iso_root):
         _node("e", "end"),
     ]
     wf = _persist(nodes, _chain("s", "a", "e"))
-    run = _wait_run(ws.run_workflow(wf["id"]))
-    assert run["status"] == "failed"
-    assert run["nodes"]["a"]["error"]["code"] == "LLM_NO_BASE_URL"
+    with pytest.raises(ws.WorkflowError) as exc:
+        ws.run_workflow(wf["id"])
+    assert exc.value.code == "WORKFLOW_INVALID"
+    assert "接口地址" in exc.value.message
 
 
 def test_llm_node_passes_interpolated_attachments(iso_root, monkeypatch):
@@ -1018,3 +1100,82 @@ def test_code_value_coerce_supports_file_and_array_subtypes():
     assert ws._coerce_code_value("cover.png", "file:image") == "cover.png"
     assert ws._coerce_code_value("2026-12-04", "time") == "2026-12-04"
     assert ws._coerce_code_value('{"a": 1}', "object") == {"a": 1}
+
+
+def test_async_task_result_is_written_back(iso_root):
+    body = {"nodes": [_node("ac", "code", code="print('async-ok')")], "edges": []}
+    nodes = [
+        _node("s", "start"),
+        _node("a", "async_task", timeout=5, body=body),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "a", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    out = run["nodes"]["a"]["output"]
+    assert out["status"] == "success"
+    assert "async-ok" in out["result"]["ac"]["stdout"]
+
+
+def test_async_task_failure_fails_main_run(iso_root):
+    body = {"nodes": [_node("ac", "code", code="import sys\nsys.exit(3)")], "edges": []}
+    nodes = [
+        _node("s", "start"),
+        _node("a", "async_task", timeout=5, body=body),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "a", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["a"]["error"]["code"] == "SUBFLOW_FAILED"
+
+
+def test_http_rejects_file_and_metadata_urls(iso_root):
+    with pytest.raises(ws.WorkflowError) as exc:
+        ws._run_http({"url": "file:///C:/Windows/win.ini"}, 5)
+    assert exc.value.code == "NODE_HTTP_FAILED"
+    with pytest.raises(ws.WorkflowError) as exc:
+        ws._run_http({"url": "http://169.254.169.254/latest/meta-data/"}, 5)
+    assert exc.value.code == "NODE_HTTP_FAILED"
+
+
+def test_run_records_mask_api_key(iso_root, monkeypatch):
+    monkeypatch.setattr(
+        ws.llm_service, "chat",
+        lambda *a, **k: {"content": "ok", "model": "m", "usage": {}},
+    )
+    nodes = [
+        _node("s", "start"),
+        _node("a", "llm", prompt="hi", model="m",
+              base_url="https://fake.example/v1", api_key="sk-secret"),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "a", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["a"]["input"]["api_key"] == "***"
+
+
+def test_code_node_supports_async_main(iso_root):
+    code = "async def main():\n    return {'ok': True, 'value': 42}"
+    nodes = [_node("s", "start"), _node("c", "code", code=code), _node("e", "end")]
+    wf = _persist(nodes, _chain("s", "c", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    out = run["nodes"]["c"]["output"]
+    assert out["ok"] is True
+    assert out["value"] == 42
+
+
+def test_code_node_skips_variable_interpolation(iso_root):
+    code = "print('${not_a_real_variable}')"
+    nodes = [_node("s", "start"), _node("c", "code", code=code), _node("e", "end")]
+    wf = _persist(nodes, _chain("s", "c", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert "${not_a_real_variable}" in run["nodes"]["c"]["output"]["stdout"]
+
+
+def test_interpolation_supports_dollar_escape_and_if_mixed_text():
+    assert ws._interpolate("$${a.b}", {}) == "${a.b}"
+    assert ws._if_operand("v-${n.x}", {"n": {"x": "1"}}) == "v-1"

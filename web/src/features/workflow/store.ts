@@ -4,6 +4,8 @@ import { confirmChoice } from "../../components/ConfirmDialog";
 
 /** 工作流节点类型（与 bridge/workflow_service.py 的数据模型一致） */
 export type WorkflowNodeType =
+  | "plugin"
+  | "agent"
   | "start" | "end" | "tool" | "command" | "http" | "delay"
   | "llm" | "image_ai" | "video_ai" | "audio_ai"
   | "code" | "if" | "loop" | "batch" | "aggregate" | "async_task"
@@ -55,6 +57,15 @@ export interface WorkflowSummary {
 export type RunStatus =
   | "pending" | "running" | "success" | "failed" | "skipped" | "cancelled";
 
+/** 运行产物：节点输出中的本地文件已归档到 data/runs/<工作流>/<运行>/<节点>/ */
+export interface RunArtifact {
+  name: string;
+  path: string;
+  dir: string;
+  source: string;
+  size: number;
+}
+
 /** 单个节点的运行态 */
 export interface NodeRunState {
   status: RunStatus;
@@ -64,6 +75,7 @@ export interface NodeRunState {
   logs: string[];
   startedAt?: string;
   finishedAt?: string;
+  artifacts: RunArtifact[];
 }
 
 /** 运行日志时间线条目 */
@@ -94,6 +106,7 @@ export interface WorkflowRunSnapshot {
     logs?: string[];
     started_at?: string | null;
     finished_at?: string | null;
+    artifacts?: unknown;
   }>;
   variables?: Record<string, unknown>;
 }
@@ -122,6 +135,7 @@ function toNodeRunState(raw: {
   logs?: unknown;
   started_at?: unknown;
   finished_at?: unknown;
+  artifacts?: unknown;
 }): NodeRunState {
   return {
     status: normalizeRunStatus(raw.status),
@@ -131,7 +145,22 @@ function toNodeRunState(raw: {
     logs: Array.isArray(raw.logs) ? raw.logs.map(String) : [],
     startedAt: typeof raw.started_at === "string" ? raw.started_at : undefined,
     finishedAt: typeof raw.finished_at === "string" ? raw.finished_at : undefined,
+    artifacts: normalizeArtifacts(raw.artifacts),
   };
+}
+
+function normalizeArtifacts(value: unknown): RunArtifact[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+    .map((item) => ({
+      name: String(item.name ?? ""),
+      path: String(item.path ?? ""),
+      dir: String(item.dir ?? ""),
+      source: String(item.source ?? ""),
+      size: Number(item.size) || 0,
+    }))
+    .filter((item) => !!item.path);
 }
 
 function makeRunLog(
@@ -188,7 +217,7 @@ function buildRunState(run: WorkflowRunSnapshot): {
     for (const line of state.logs) {
       if (!line.trim()) continue;
       runLogs.push(makeRunLog(line, {
-        at: startedAt,
+        at: state.startedAt || startedAt,
         nodeId,
         nodeType: raw.type,
         nodeStatus: state.status,
@@ -342,11 +371,20 @@ export function normalizeWorkflow(raw: Workflow): Workflow {
       y: Number(n.y ?? 0),
       data: (n.data && typeof n.data === "object" ? n.data : {}) as Record<string, unknown>,
     })),
-    edges: (Array.isArray(raw?.edges) ? raw.edges : []).map((e) => ({
-      id: String(e.id ?? ""),
-      source: String(e.source ?? ""),
-      target: String(e.target ?? ""),
-    })),
+    edges: (Array.isArray(raw?.edges) ? raw.edges : []).map((e, i) => {
+      const source = String(e.source ?? "");
+      const target = String(e.target ?? "");
+      const sourceHandle = e.sourceHandle == null ? undefined : String(e.sourceHandle);
+      const targetHandle = e.targetHandle == null ? undefined : String(e.targetHandle);
+      return {
+        // 兼容旧数据：缺 id 时生成稳定且唯一的边 id，避免重复 key
+        id: String(e.id ?? "") || `${source}->${target}:${sourceHandle ?? ""}:${i}`,
+        source,
+        target,
+        sourceHandle,
+        targetHandle,
+      };
+    }),
     viewport: {
       x: Number(raw?.viewport?.x ?? 0),
       y: Number(raw?.viewport?.y ?? 0),

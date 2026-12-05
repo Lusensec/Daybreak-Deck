@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import os
 import re
@@ -40,9 +41,10 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -369,6 +371,81 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
         if check_tools and not _tool_exists(menu, name):
             errors.append(f"工具节点 {nid} 引用的工具不存在：{menu} / {name}")
 
+    # 插件节点：plugin_id / tool 必填，可选校验插件与工具真实存在
+    if check_tools:
+        from . import plugin_service
+        for n in raw_nodes:
+            if not isinstance(n, dict) or n.get("type") != "plugin":
+                continue
+            nid = n.get("id")
+            data = n.get("data") if isinstance(n.get("data"), dict) else {}
+            pid = str(data.get("plugin_id") or "").strip()
+            tool = str(data.get("tool") or "").strip()
+            if not pid or not tool:
+                errors.append(f"插件节点 {nid} 缺少 data.plugin_id/data.tool")
+                continue
+            try:
+                tool_schema = plugin_service.plugin_tool(pid, tool)
+            except plugin_service.PluginError as e:
+                errors.append(f"插件节点 {nid} 引用失效：{e.message}")
+                continue
+            raw_inputs = data.get("inputs")
+            inputs = raw_inputs if isinstance(raw_inputs, dict) else {}
+            missing = [
+                str(spec.get("label") or spec.get("name"))
+                for spec in (tool_schema.get("inputs") or [])
+                if isinstance(spec, dict) and spec.get("required")
+                and inputs.get(str(spec.get("name") or "")) in (None, "", [], {})
+            ]
+            if missing:
+                errors.append(f"插件节点 {nid} 缺少必填输入：{'、'.join(missing)}")
+
+    # 节点必填配置只在运行前校验；保存时允许保留未完成配置
+    if not check_tools:
+        return errors
+
+    # 节点必填配置（运行前拦截空配置，避免执行到一半才失败）
+    required_fields = {
+        "llm": (("model", "模型"), ("base_url", "接口地址")),
+        "agent": (("prompt", "任务提示词"), ("model", "模型"), ("base_url", "接口地址")),
+        "http": (("url", "URL"),),
+        "command": (("command", "命令"),),
+        "code": (("code", "代码"),),
+        "image_ai": (("prompt", "提示词"),),
+        "video_ai": (("prompt", "提示词"),),
+        "audio_ai": (("text", "文本"),),
+        "browser_open": (("url", "URL"),),
+        "browser_wait": (("selector", "选择器"),),
+        "browser_click": (("selector", "选择器"),),
+        "browser_input": (("selector", "选择器"),),
+        "browser_extract": (("selector", "选择器"),),
+        "browser_js": (("script", "脚本"),),
+    }
+    for n in raw_nodes:
+        if not isinstance(n, dict):
+            continue
+        ntype = str(n.get("type") or "")
+        data = n.get("data") if isinstance(n.get("data"), dict) else {}
+        for key, label in required_fields.get(ntype, ()):
+            if not str(data.get(key) or "").strip():
+                errors.append(f"节点 {n.get('id')}（{ntype}）缺少{label}")
+        if ntype == "llm":
+            attachments = data.get("attachments")
+            has_attachment = isinstance(attachments, list) and any(
+                isinstance(a, dict) and str(a.get("value") or "").strip()
+                for a in attachments)
+            if not str(data.get("prompt") or "").strip() and not has_attachment:
+                errors.append(f"节点 {n.get('id')}（llm）缺少提示词或附件")
+        if ntype == "delay":
+            raw_seconds = str(data.get("seconds") or "").strip()
+            if "${" not in raw_seconds and _float_or(raw_seconds, 0) <= 0:
+                errors.append(f"节点 {n.get('id')}（delay）的延时秒数必须大于 0")
+        if ntype == "async_task":
+            body = data.get("body")
+            body_nodes = body.get("nodes") if isinstance(body, dict) else None
+            if not isinstance(body_nodes, list) or not body_nodes:
+                errors.append(f"节点 {n.get('id')}（async_task）缺少子画布节点")
+
     return errors
 
 
@@ -376,12 +453,119 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
 # 运行注册表：run_id -> 运行记录（线程安全）。后台线程顺序执行节点，RPC handler 只拿 run_id。
 _runs: "dict[str, dict]" = {}
 _runs_lock = threading.RLock()
+_MAX_RUNS = 200
+_MAX_LOOP_ITERATIONS = 10000
+_MAX_BATCH_ITEMS = 10000
+_MAX_BATCH_CONCURRENCY = 16
+_SECRET_KEYS = {"api_key", "apikey", "authorization", "token", "password", "secret"}
+
+
+def _prune_runs_locked() -> None:
+    """限制内存中运行记录数量，只淘汰已结束的最旧记录。"""
+    overflow = len(_runs) - _MAX_RUNS
+    if overflow <= 0:
+        return
+    finished = [
+        (rid, r) for rid, r in _runs.items() if r.get("status") != "running"
+    ]
+    finished.sort(key=lambda item: str(item[1].get("started_at") or ""))
+    for rid, _ in finished[:overflow]:
+        _runs.pop(rid, None)
+
+
+def _mask_secrets(value, key: str = ""):
+    """运行记录里脱敏 api_key/token 等敏感字段。"""
+    if isinstance(value, dict):
+        return {k: _mask_secrets(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_secrets(v, key) for v in value]
+    if key.lower() in _SECRET_KEYS and value not in (None, ""):
+        return "***"
+    return value
+
+
+def _iter_artifact_paths(value, key: str = ""):
+    """从节点输出递归收集本地文件路径（输出约定字段名 path）。"""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _iter_artifact_paths(v, str(k))
+    elif isinstance(value, list):
+        for v in value:
+            yield from _iter_artifact_paths(v, key)
+    elif key == "path" and isinstance(value, str) and value.strip():
+        yield value.strip()
+
+
+def _archive_node_artifacts(run: dict, rec: dict, output) -> list:
+    """把节点输出中的本地文件复制到 data/runs/<工作流>/<运行>/<节点>/。
+
+    失败不抛异常，只跳过无法复制的文件，避免影响节点结果。
+    """
+    if "::" in str(run.get("workflow_id") or ""):
+        return []  # 子画布产物已包含在父节点输出中
+    root = project_root()
+    dest = (root / "data" / "runs" / _safe_file_stem(run.get("workflow_id"))
+            / str(run.get("run_id")) / _safe_file_stem(rec.get("id")))
+    seen: set = set()
+    items: list = []
+    for raw in _iter_artifact_paths(output):
+        try:
+            src = Path(raw).expanduser()
+            if not src.is_absolute():
+                src = root / src
+            src = src.resolve()
+            src.relative_to(root)
+        except (OSError, ValueError):
+            continue
+        if src in seen or not src.is_file():
+            continue
+        seen.add(src)
+        target = dest / src.name
+        index = 2
+        while target.exists():
+            target = dest / f"{src.stem}-{index}{src.suffix}"
+            index += 1
+        try:
+            dest.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+            size = target.stat().st_size
+        except OSError:
+            continue
+        try:
+            source = src.relative_to(root).as_posix()
+        except ValueError:
+            source = str(src)
+        items.append({
+            "name": target.name,
+            "path": str(target),
+            "dir": str(dest),
+            "source": source,
+            "size": size,
+        })
+    return items
+
+
+def _release_browser_sessions(workflow_id: str) -> None:
+    """释放子流程（loop/batch/async）创建的浏览器会话，主流程会话保留给预览面板。"""
+    if sys.platform != "win32" or "::" not in workflow_id:
+        return
+    try:
+        from . import native_browser
+
+        tab_id = f"wf::{workflow_id}"
+        for session in native_browser.list_sessions():
+            if str(session.get("tab_id") or "") == tab_id:
+                native_browser.release_session(tab_id)
+                break
+    except Exception:  # noqa: BLE001 —— 释放失败不影响运行结果
+        pass
 
 # 节点类型默认超时（秒）：data.timeout 优先；delay 用自身 seconds 控制等待
 _NODE_DEFAULT_TIMEOUT = {
     "start": 5.0, "end": 5.0,
     "tool": 60.0, "command": 120.0, "http": 30.0,
     "code": 60.0, "async_task": 60.0, "llm": 120.0,
+    "plugin": 120.0, "agent": 300.0,
     "image_ai": 180.0, "video_ai": 600.0, "audio_ai": 180.0,
     "browser_open": 30.0, "browser_wait": 30.0, "browser_click": 30.0,
     "browser_input": 30.0, "browser_extract": 30.0, "browser_js": 30.0,
@@ -444,14 +628,26 @@ def _resolve_var(ref: str, variables: dict) -> str:
     return _stringify(_resolve_raw(ref, variables))
 
 
-def _interpolate(value, variables: dict):
-    """递归替换 data 中所有字符串的 ${nodeId.field}。"""
+def _interpolate(value, variables: dict, *, strict: bool = True):
+    """递归替换 ${nodeId.field}；$${...} 为字面量；strict=False 时未知变量保持原样。"""
     if isinstance(value, str):
-        return _VAR_RE.sub(lambda m: _resolve_var(m.group(1), variables), value)
+        marker = "\x00DB_DOLLAR\x00"
+        text = value.replace("$${", marker + "{")
+
+        def _replace(m):
+            try:
+                return _resolve_var(m.group(1), variables)
+            except WorkflowError:
+                if strict:
+                    raise
+                return m.group(0)
+
+        text = _VAR_RE.sub(_replace, text)
+        return text.replace(marker, "$")
     if isinstance(value, dict):
-        return {k: _interpolate(v, variables) for k, v in value.items()}
+        return {k: _interpolate(v, variables, strict=strict) for k, v in value.items()}
     if isinstance(value, list):
-        return [_interpolate(v, variables) for v in value]
+        return [_interpolate(v, variables, strict=strict) for v in value]
     return value
 
 
@@ -475,6 +671,7 @@ def _node_snapshot(rec: dict) -> dict:
         "logs": list(rec.get("logs") or []),
         "started_at": rec.get("started_at"),
         "finished_at": rec.get("finished_at"),
+        "artifacts": copy.deepcopy(rec.get("artifacts") or []),
     }
 
 
@@ -487,14 +684,46 @@ def _emit_node(emit, run: dict, rec: dict) -> None:
 
 
 def _kill_process(proc) -> None:
+    """终止进程；Windows 下连同子进程树一起结束，避免孙进程残留。"""
     try:
-        proc.kill()
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=5,
+            )
+        else:
+            proc.kill()
     except Exception:  # noqa: BLE001
-        pass
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
     try:
         proc.wait(timeout=2)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _python_exe() -> str:
+    """代码节点使用的 Python 解释器；打包环境回退到 PATH 中的 python。"""
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+    for name in ("python.exe", "python3.exe", "python", "python3"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise WorkflowError(
+        "NODE_CODE_FAILED",
+        "当前为打包运行环境，未找到可用的 Python 解释器；请安装 Python 并加入 PATH")
+
+
+def _subprocess_env() -> dict:
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
 
 
 def _run_command(data: dict, timeout: float, cancel_event: threading.Event) -> dict:
@@ -508,11 +737,14 @@ def _run_command(data: dict, timeout: float, cancel_event: threading.Event) -> d
     popen_kw = {}
     if os.name == "nt":
         popen_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # 统一控制台输出编码，避免中文 Windows 下 cp936 输出被按 UTF-8 解码成乱码
+        command = "chcp 65001>nul & " + command
     try:
         proc = subprocess.Popen(
             command, shell=True, cwd=cwd,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", **popen_kw)
+            text=True, encoding="utf-8", errors="replace",
+            env=_subprocess_env(), **popen_kw)
     except OSError as e:
         raise WorkflowError("NODE_COMMAND_FAILED", f"命令启动失败：{e}")
 
@@ -603,11 +835,37 @@ def _parse_headers(raw_headers) -> dict:
     return {}
 
 
+def _validate_http_url(url: str) -> str:
+    """HTTP 节点 URL 安全校验：仅 http/https，拒绝凭据与云元数据地址。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError as e:
+        raise WorkflowError("NODE_HTTP_FAILED", f"URL 格式非法：{e}") from None
+    if parts.scheme.lower() not in ("http", "https"):
+        raise WorkflowError(
+            "NODE_HTTP_FAILED", f"仅支持 http/https，已拒绝协议：{parts.scheme or '(空)'}")
+    host = (parts.hostname or "").strip().lower()
+    if not host:
+        raise WorkflowError("NODE_HTTP_FAILED", "URL 缺少主机名")
+    if parts.username or parts.password:
+        raise WorkflowError("NODE_HTTP_FAILED", "URL 不允许包含用户名或密码")
+    if host in ("metadata.google.internal", "metadata"):
+        raise WorkflowError("NODE_HTTP_FAILED", "禁止访问云元数据地址")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return url
+    if ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+        raise WorkflowError("NODE_HTTP_FAILED", f"禁止访问该网络地址：{host}")
+    return url
+
+
 def _run_http(data: dict, timeout: float) -> dict:
     """HTTP 节点：urllib.request；HTTPError 仍返回 status/body，网络错误抛 NODE_HTTP_FAILED。"""
     url = str(data.get("url") or "").strip()
     if not url:
         raise WorkflowError("NODE_HTTP_FAILED", "URL 为空")
+    url = _validate_http_url(url)
     method = str(data.get("method") or "GET").upper()
     headers = _parse_headers(data.get("headers"))
     body = data.get("body")
@@ -683,6 +941,25 @@ def _run_tool_node(data: dict, timeout: float, cancel_event: threading.Event) ->
     return result if isinstance(result, dict) else {"ok": True, "message": str(result), "run_type": ""}
 
 
+def _run_plugin_node(data: dict, timeout: float, cancel_event: threading.Event) -> dict:
+    """执行本地插件工具；输入值已在运行器中完成 ${...} 插值。"""
+    from . import plugin_service
+    plugin_id = str(data.get("plugin_id") or "").strip()
+    tool = str(data.get("tool") or "").strip()
+    if not plugin_id or not tool:
+        raise WorkflowError("NODE_PLUGIN_FAILED",
+                            "插件节点缺少 data.plugin_id/data.tool")
+    inputs = data.get("inputs") if isinstance(data.get("inputs"), dict) else {}
+    try:
+        result = plugin_service.run_plugin(
+            plugin_id, tool, inputs, timeout=timeout, cancel_event=cancel_event)
+    except plugin_service.PluginError as e:
+        raise WorkflowError(e.code or "NODE_PLUGIN_FAILED", e.message) from None
+    if not isinstance(result, dict):
+        raise WorkflowError("NODE_PLUGIN_FAILED", "插件输出必须是 JSON 对象")
+    return result
+
+
 def _run_llm_node(data: dict, timeout: float) -> dict:
     """使用节点自身的模型配置做一次单轮对话，返回 content / model / usage。"""
     prompt = str(data.get("prompt") or "").strip()
@@ -692,6 +969,7 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
         raise WorkflowError("NODE_LLM_PROMPT_EMPTY", "AI 对话节点未配置提示词或附件")
     raw_temp = data.get("temperature")
     raw_tokens = data.get("max_tokens")
+    raw_input_tokens = data.get("max_input_tokens")
     try:
         result = llm_service.chat(
             prompt,
@@ -701,16 +979,44 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
             api_key=str(data.get("api_key") or ""),
             temperature=_float_or(raw_temp, 0.7) if raw_temp not in (None, "") else None,
             max_tokens=int(_float_or(raw_tokens, 2048)) if raw_tokens not in (None, "") else None,
+            max_input_tokens=(int(_float_or(raw_input_tokens, 0))
+                              if raw_input_tokens not in (None, "") else None),
+            reasoning_effort=str(data.get("reasoning_effort") or ""),
             timeout=timeout,
             attachments=attachments,
         )
     except llm_service.LLMError as e:
         raise WorkflowError(e.code or "NODE_LLM_FAILED", e.message or str(e)) from None
+    content = str(result.get("content") or "")
+    if not content.strip():
+        raise WorkflowError("NODE_LLM_EMPTY", "模型返回了空内容")
     return {
-        "content": str(result.get("content") or ""),
+        "content": content,
         "model": str(result.get("model") or ""),
         "usage": result.get("usage") or {},
     }
+
+
+def _run_agent_node(node: dict, data: dict, run: dict, timeout: float,
+                    cancel_event: threading.Event) -> dict:
+    """执行 Agent 节点（多轮模型 + 工具调用）；错误码透传给运行记录。"""
+    from . import agent_service
+    try:
+        result = agent_service.run_agent(
+            data,
+            timeout=timeout,
+            cancel_event=cancel_event,
+            tab_id=_browser_tab(run),
+            workflow_id=str(run["workflow_id"]),
+            run_id=str(run["run_id"]),
+            node_id=str(node.get("id") or ""),
+        )
+    except agent_service.AgentError as e:
+        raise WorkflowError(e.code or "NODE_AGENT_FAILED",
+                            e.message or str(e)) from None
+    if not isinstance(result, dict):
+        raise WorkflowError("NODE_AGENT_FAILED", "Agent 节点输出必须是 JSON 对象")
+    return result
 
 
 def _run_image_node(data: dict, timeout: float) -> dict:
@@ -893,7 +1199,8 @@ def _run_browser_js(node: dict, data: dict, run: dict, timeout: float, tab_id: s
 
 
 def _run_browser_screenshot(node: dict, data: dict, run: dict, timeout: float, tab_id: str) -> dict:
-    workflow_id = str(run["workflow_id"])
+    # 子流程 workflow_id 含 "::"，必须清洗后再拼路径（Windows 不允许冒号）
+    workflow_id = _safe_file_stem(run["workflow_id"])
     run_id = str(run["run_id"])
     filename = f"{_safe_file_stem(node.get('id'))}.png"
     rel = Path("data") / "workflows" / "screenshots" / workflow_id / run_id / filename
@@ -978,6 +1285,9 @@ def _new_sub_run(workflow_id: str, nodes: list, edges: list, variables: dict,
         },
         "variables": variables,
         "branches": {},
+        "async_tasks": {},
+        "async_threads": [],
+        "lock": threading.RLock(),
         "cancel_event": cancel_event,
     }
     return run, wf, order
@@ -994,7 +1304,8 @@ def _run_subgraph(run: dict, data: dict, extra: dict, label: str) -> dict:
     nodes, edges = _subgraph(data)
     if not nodes:
         return {}
-    base = copy.deepcopy(run.get("variables") or {})
+    with run["lock"]:
+        base = copy.deepcopy(run.get("variables") or {})
     base.update(extra)
     sub_run, wf, order = _new_sub_run(
         f"{run['workflow_id']}::{label}", nodes, edges, base, run["cancel_event"])
@@ -1034,7 +1345,8 @@ def _as_items(value) -> list:
 def _run_loop_node(data: dict, run: dict) -> dict:
     """循环节点：数组 / 指定次数 / 无限循环（无限循环受安全上限约束）。"""
     loop_type = str(data.get("loop_type") or "array").strip().lower()
-    limit = max(1, int(_float_or(data.get("max_iterations"), 100)))
+    limit = min(max(1, int(_float_or(data.get("max_iterations"), 100))),
+                _MAX_LOOP_ITERATIONS)
     items: list = []
     if loop_type == "count":
         total = max(0, int(_float_or(data.get("count"), 1)))
@@ -1066,7 +1378,13 @@ def _run_loop_node(data: dict, run: dict) -> dict:
 
 def _run_batch_node(data: dict, run: dict) -> dict:
     items = _as_items(data.get("items"))
-    concurrency = max(1, int(_float_or(data.get("concurrency"), 3)))
+    if len(items) > _MAX_BATCH_ITEMS:
+        raise WorkflowError("NODE_BATCH_LIMIT", f"批处理项数超过系统上限 {_MAX_BATCH_ITEMS}")
+    concurrency = min(
+        max(1, int(_float_or(data.get("concurrency"), 3))),
+        _MAX_BATCH_CONCURRENCY,
+        max(1, len(items)),
+    )
     results: list = [None] * len(items)
 
     def _work(i: int):
@@ -1077,9 +1395,18 @@ def _run_batch_node(data: dict, run: dict) -> dict:
         }, f"batch{i}")
 
     if items:
-        with ThreadPoolExecutor(max_workers=min(concurrency, len(items))) as pool:
-            for i, out in pool.map(_work, range(len(items))):
+        pool = ThreadPoolExecutor(max_workers=concurrency)
+        futures = [pool.submit(_work, i) for i in range(len(items))]
+        try:
+            for future in as_completed(futures):
+                i, out = future.result()
                 results[i] = out
+        except Exception:
+            for future in futures:
+                future.cancel()
+            raise
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
     return {
         "count": len(items),
         "results": results,
@@ -1098,32 +1425,108 @@ def _run_aggregate_node(data: dict) -> dict:
     return out
 
 
-def _run_async_node(data: dict, run: dict) -> dict:
+def _run_async_node(node: dict, data: dict, run: dict) -> dict:
     task_id = uuid.uuid4().hex[:12]
+    try:
+        timeout = max(1.0, min(float(data.get("timeout") or 60.0), 3600.0))
+    except (TypeError, ValueError):
+        timeout = 60.0
+    entry = {
+        "task_id": task_id,
+        "node_id": str(node.get("id") or ""),
+        "status": "running",
+        "timeout": timeout,
+        "thread": None,
+        "result": None,
+        "error": None,
+        "abandoned": False,
+    }
+    with run["lock"]:
+        run.setdefault("async_tasks", {})[task_id] = entry
 
     def _work() -> None:
         try:
-            _run_subgraph(run, data, {"async": {"task_id": task_id}}, f"async{task_id}")
-        except Exception:  # noqa: BLE001 —— 异步分支失败不影响主流程
-            pass
+            result = _run_subgraph(run, data, {"async": {"task_id": task_id}},
+                                   f"async{task_id}")
+        except WorkflowError as e:
+            with run["lock"]:
+                if entry.get("abandoned"):
+                    return
+                entry["status"] = "failed"
+                entry["error"] = {"code": e.code, "message": e.message}
+            return
+        except Exception as e:  # noqa: BLE001 —— 异步失败要回传，不能吞掉
+            with run["lock"]:
+                if entry.get("abandoned"):
+                    return
+                entry["status"] = "failed"
+                entry["error"] = {"code": "NODE_FAILED", "message": str(e)}
+            return
+        with run["lock"]:
+            if entry.get("abandoned"):
+                return
+            entry["status"] = "success"
+            entry["result"] = result
 
     thread = threading.Thread(target=_work, name=f"wf-async-{task_id}", daemon=True)
-    run.setdefault("async_threads", []).append(thread)
+    entry["thread"] = thread
+    with run["lock"]:
+        run.setdefault("async_threads", []).append(thread)
     thread.start()
     return {"task_id": task_id, "status": "running"}
+
+
+def _finish_async_tasks(run: dict, emit) -> bool:
+    """等待异步分支并回写结果；返回是否存在失败/超时的异步任务。"""
+    failed = False
+    for _task_id, entry in list((run.get("async_tasks") or {}).items()):
+        thread = entry.get("thread")
+        if thread is not None:
+            thread.join(timeout=float(entry.get("timeout") or 60.0))
+        with run["lock"]:
+            if thread is not None and thread.is_alive():
+                entry["abandoned"] = True
+                entry["status"] = "failed"
+                entry["error"] = {
+                    "code": "NODE_TIMEOUT",
+                    "message": f"异步任务超时（{entry.get('timeout', 60):g}s）",
+                }
+            status = str(entry.get("status") or "running")
+            rec = run["nodes"].get(entry.get("node_id"))
+            if rec is not None:
+                output = {"task_id": entry.get("task_id"), "status": status}
+                if status == "success":
+                    output["result"] = entry.get("result")
+                    rec["status"] = "success"
+                    rec["logs"].append("异步任务完成")
+                else:
+                    rec["status"] = "failed"
+                    rec["error"] = entry.get("error") or {
+                        "code": "NODE_FAILED", "message": "异步任务失败"}
+                    rec["logs"].append(
+                        f"异步任务失败：{rec['error']['code']} {rec['error']['message']}")
+                    failed = True
+                rec["output"] = output
+                rec["artifacts"] = _archive_node_artifacts(run, rec, output)
+                rec["finished_at"] = _now()
+        if rec is not None:
+            _emit_node(emit, run, rec)
+    return failed
 
 
 _IF_NUM_OPS = {">", ">=", "<", "<="}
 
 
 def _if_operand(raw, variables: dict):
-    """选择器操作数：整段 ${...} 还原为原始类型，其余按 JSON 字面量再退回字符串。"""
+    """选择器操作数：整段 ${...} 还原为原始类型；混合文本先插值再按字面量解析。"""
     s = str(raw if raw is not None else "").strip()
     m = re.fullmatch(r"\$\{([^}]+)\}", s)
     if m:
         return _resolve_raw(m.group(1), variables)
     if not s:
         return ""
+    if "${" in s:
+        s = _interpolate(s, variables)
     try:
         return json.loads(s)
     except Exception:  # noqa: BLE001
@@ -1141,7 +1544,10 @@ def _compare(left, op: str, right) -> bool:
         return not (left == right or str(left) == str(right))
     if op == "contains":
         if isinstance(left, dict):
-            return right in left or str(right) in left
+            keys = [str(k) for k in left.keys()]
+            if isinstance(right, str):
+                return right in left or right in keys
+            return str(right) in keys or str(right) in str(left)
         if isinstance(left, list):
             return right in left or str(right) in [str(x) for x in left]
         return str(right) in str(left)
@@ -1168,7 +1574,7 @@ _CODE_RESULT_MARKER = "__DBRESULT__"
 
 # 代码节点主函数约定（对齐 coze）：JS `async function main()` / Python `def main()`
 _MAIN_JS_RE = re.compile(r"\b(?:async\s+)?function\s+main\s*\(")
-_MAIN_PY_RE = re.compile(r"^[ \t]*(?:async\s+)?def\s+main\s*\(", re.M)
+_MAIN_PY_RE = re.compile(r"^(?:async\s+)?def\s+main\s*\(", re.M)
 
 
 def _coerce_code_value(value, vtype: str):
@@ -1242,6 +1648,8 @@ def _code_main_footer(params: dict, language: str) -> str:
     return (
         "import json as __db_json__\n"
         "import sys as __db_sys__\n"
+        "import inspect as __db_inspect__\n"
+        "import asyncio as __db_asyncio__\n"
         "class __DbParams__(dict):\n"
         "    def __getattr__(self, k):\n"
         "        try:\n"
@@ -1250,6 +1658,8 @@ def _code_main_footer(params: dict, language: str) -> str:
         "            raise AttributeError(k)\n"
         "params = __DbParams__(" + literal + ")\n"
         "__db_ret__ = main()\n"
+        "if __db_inspect__.iscoroutine(__db_ret__):\n"
+        "    __db_ret__ = __db_asyncio__.run(__db_ret__)\n"
         "__db_sys__.stdout.write('\\n" + _CODE_RESULT_MARKER + "' + __db_json__.dumps(__db_ret__, ensure_ascii=False, default=str))\n"
     )
 
@@ -1330,12 +1740,13 @@ def _run_code_node(data: dict, timeout: float, cancel_event) -> dict:
     if language in ("js", "javascript", "node"):
         args = ["node", "-e", code]
     else:
-        args = [sys.executable, "-c", code]
+        args = [_python_exe(), "-c", code]
     try:
         proc = subprocess.Popen(
             args, cwd=str(project_root()),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace",
+            env=_subprocess_env(),
         )
     except OSError as e:
         raise WorkflowError("NODE_CODE_FAILED", f"代码进程启动失败：{e}")
@@ -1419,15 +1830,19 @@ def _execute_node(node: dict, data: dict, run: dict):
     if ntype == "aggregate":
         return _run_aggregate_node(data)
     if ntype == "async_task":
-        return _run_async_node(data, run)
+        return _run_async_node(node, data, run)
     if ntype == "tool":
         return _run_tool_node(data, _node_timeout(ntype, data), cancel_event)
+    if ntype == "plugin":
+        return _run_plugin_node(data, _node_timeout(ntype, data), cancel_event)
     if ntype == "command":
         return _run_command(data, _node_timeout(ntype, data), cancel_event)
     if ntype == "http":
         return _run_http(data, _node_timeout(ntype, data))
     if ntype == "llm":
         return _run_llm_node(data, _node_timeout(ntype, data))
+    if ntype == "agent":
+        return _run_agent_node(node, data, run, _node_timeout(ntype, data), cancel_event)
     if ntype == "image_ai":
         return _run_image_node(data, _node_timeout(ntype, data))
     if ntype == "video_ai":
@@ -1473,9 +1888,63 @@ def _topo_order(workflow: dict) -> list[str]:
     return out
 
 
+def _reachable_from_starts(workflow: dict) -> set[str] | None:
+    """从所有开始节点沿边做可达性分析。
+
+    返回值用于跳过“画布上存在但未接入主流程”的孤立节点；
+    没有开始节点时返回 None，表示不做过滤（保持旧行为）。
+    """
+    nodes = [n for n in (workflow.get("nodes") or [])
+             if isinstance(n, dict) and isinstance(n.get("id"), str)]
+    ids = {n["id"] for n in nodes}
+    starts = [n["id"] for n in nodes if str(n.get("type") or "") == "start"]
+    if not starts:
+        return None
+    adj: dict[str, list[str]] = {nid: [] for nid in ids}
+    for e in workflow.get("edges") or []:
+        if not isinstance(e, dict):
+            continue
+        src, dst = e.get("source"), e.get("target")
+        if src in adj and dst in ids:
+            adj[src].append(dst)
+    seen = set(starts)
+    stack = list(starts)
+    while stack:
+        cur = stack.pop()
+        for nxt in adj.get(cur, []):
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return seen
+
+
 def _execute_run(run: dict, workflow: dict, order: list[str], emit) -> None:
+    """运行入口：异常兜底 + 运行记录淘汰 + 子流程浏览器资源释放。"""
+    try:
+        _execute_run_inner(run, workflow, order, emit)
+    except Exception as e:  # noqa: BLE001 —— 后台线程异常不能留下 running 状态
+        finished_at = _now()
+        with _runs_lock:
+            if run.get("status") == "running":
+                run["status"] = "failed"
+                run["finished_at"] = finished_at
+        _emit_event(emit, "workflow.run.finished", {
+            "run_id": run.get("run_id"),
+            "workflow_id": run.get("workflow_id"),
+            "status": "failed",
+            "finished_at": finished_at,
+            "error": {"code": "NODE_RUN_CRASH", "message": str(e)},
+        })
+    finally:
+        with _runs_lock:
+            _prune_runs_locked()
+        _release_browser_sessions(str(run.get("workflow_id") or ""))
+
+
+def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> None:
     nodes_by_id = {n["id"]: n for n in (workflow.get("nodes") or [])
                    if isinstance(n, dict) and isinstance(n.get("id"), str)}
+    reachable = _reachable_from_starts(workflow)
     preds: dict[str, list[tuple[str, str]]] = {nid: [] for nid in order}
     for e in workflow.get("edges") or []:
         if isinstance(e, dict):
@@ -1514,6 +1983,12 @@ def _execute_run(run: dict, workflow: dict, order: list[str], emit) -> None:
             rec["logs"].append("运行已取消，跳过")
             _emit_node(emit, run, rec)
             continue
+        # 未从任何开始节点可达的孤立节点不执行（画布上未连线）
+        if reachable is not None and nid not in reachable:
+            rec["status"] = "skipped"
+            rec["logs"].append("未连接到开始节点，跳过")
+            _emit_node(emit, run, rec)
+            continue
         incoming = preds.get(nid, [])
         if incoming and not any(_edge_active(src, h) for src, h in incoming):
             rec["status"] = "skipped"
@@ -1535,16 +2010,24 @@ def _execute_run(run: dict, workflow: dict, order: list[str], emit) -> None:
                 data = _interpolate(
                     {k: v for k, v in raw_data.items() if k != "body"}, run["variables"])
                 data["body"] = copy.deepcopy(raw_data["body"])
+            elif ntype in ("code", "browser_js"):
+                # 代码/脚本允许出现 JS 模板 `${name}`：未知变量保持原样，已知变量照常插值
+                data = _interpolate(raw_data, run["variables"], strict=False)
+            elif ntype == "if":
+                # 选择器需要原始类型，交给节点内部解析（支持混合文本插值）
+                data = copy.deepcopy(raw_data)
             else:
                 data = _interpolate(raw_data, run["variables"])
-            rec["input"] = copy.deepcopy(data)
-            # 选择器需要原始类型做比较，保留 ${...} 交给节点内部解析
-            exec_data = copy.deepcopy(raw_data) if str(node.get("type") or "") == "if" else data
-            output = _execute_node(node, exec_data, run)
+            # _debug_input 保留未脱敏的已解析输入，仅供节点级重跑；不进入快照
+            rec["_debug_input"] = copy.deepcopy(data)
+            rec["input"] = _mask_secrets(copy.deepcopy(data))
+            output = _execute_node(node, data, run)
             rec["output"] = output
+            rec["artifacts"] = _archive_node_artifacts(run, rec, output)
             rec["status"] = "success"
             rec["logs"].append("节点执行成功")
-            run["variables"][nid] = output
+            with run["lock"]:
+                run["variables"][nid] = output
         except WorkflowError as e:
             if e.code == "NODE_CANCELLED" or run["cancel_event"].is_set():
                 rec["status"] = "cancelled"
@@ -1576,9 +2059,9 @@ def _execute_run(run: dict, workflow: dict, order: list[str], emit) -> None:
             rec["logs"].append("运行提前结束，跳过")
             _emit_node(emit, run, rec)
 
-    # 异步任务：等待后台分支结束（避免运行结束后仍残留执行线程）
-    for t in list(run.get("async_threads") or []):
-        t.join(timeout=60)
+    # 异步任务：等待后台分支结束并回写结果；失败/超时传播到主运行
+    if _finish_async_tasks(run, emit):
+        failed = True
 
     final_status = "failed" if failed else ("cancelled" if cancelled else "success")
     finished_at = _now()
@@ -1642,13 +2125,17 @@ def run_workflow(workflow_id, emit=None, inputs=None) -> str:
             }
             for nid in order
         },
+        "workflow": wf,
         "variables": {},
         "branches": {},
+        "async_tasks": {},
         "async_threads": [],
+        "lock": threading.RLock(),
         "cancel_event": threading.Event(),
     }
     with _runs_lock:
         _runs[run_id] = run
+        _prune_runs_locked()
     threading.Thread(
         target=_execute_run, args=(run, wf, order, emit),
         name=f"workflow-run-{run_id[:8]}", daemon=True,
@@ -1672,15 +2159,73 @@ def get_run_status(run_id):
         run = _runs.get(str(run_id or ""))
         if run is None:
             return None
-        return {
-            "run_id": run["run_id"],
-            "workflow_id": run["workflow_id"],
-            "status": run["status"],
-            "started_at": run["started_at"],
-            "finished_at": run["finished_at"],
-            "nodes": {nid: _node_snapshot(rec) for nid, rec in run["nodes"].items()},
-            "variables": copy.deepcopy(run["variables"]),
-        }
+        with run["lock"]:
+            return {
+                "run_id": run["run_id"],
+                "workflow_id": run["workflow_id"],
+                "status": run["status"],
+                "started_at": run["started_at"],
+                "finished_at": run["finished_at"],
+                "nodes": {nid: _node_snapshot(rec) for nid, rec in run["nodes"].items()},
+                "variables": copy.deepcopy(run["variables"]),
+            }
+
+
+def debug_node(run_id, node_id) -> dict:
+    """使用运行记录中已解析的输入重跑单个节点（不改变原运行结果）。"""
+    with _runs_lock:
+        run = _runs.get(str(run_id or ""))
+    if run is None:
+        raise WorkflowError("RUN_NOT_FOUND", f"运行 {run_id} 不存在")
+    with run["lock"]:
+        rec = (run.get("nodes") or {}).get(str(node_id or ""))
+        if rec is None:
+            raise WorkflowError("RUN_NODE_NOT_FOUND", f"运行记录中不存在节点：{node_id}")
+        if rec.get("status") == "running":
+            raise WorkflowError("RUN_NODE_RUNNING", "该节点仍在运行，请等待结束后再重跑")
+        data = copy.deepcopy(rec.get("_debug_input"))
+        if not isinstance(data, dict):
+            raise WorkflowError("RUN_NODE_NO_INPUT", "该节点没有可回放的输入（未执行或输入缺失）")
+        workflow = run.get("workflow") or {}
+        node = next((n for n in workflow.get("nodes") or []
+                     if isinstance(n, dict) and n.get("id") == rec.get("id")), None)
+        if node is None:
+            raise WorkflowError("RUN_NODE_NOT_FOUND", "运行记录缺少节点定义")
+        variables = copy.deepcopy(run.get("variables") or {})
+        branches = copy.deepcopy(run.get("branches") or {})
+        workflow_id = str(run.get("workflow_id") or "")
+
+    debug_run = {
+        "run_id": f"{run['run_id']}-debug",
+        "workflow_id": workflow_id,
+        "variables": variables,
+        "branches": branches,
+        "async_tasks": {},
+        "async_threads": [],
+        "lock": threading.RLock(),
+        "cancel_event": threading.Event(),
+    }
+    started_at = _now()
+    started = time.monotonic()
+    output = None
+    error = None
+    try:
+        output = _execute_node(node, data, debug_run)
+    except WorkflowError as e:
+        error = {"code": e.code, "message": e.message}
+    except Exception as e:  # noqa: BLE001 —— 调试重跑失败同样收敛
+        error = {"code": "NODE_FAILED", "message": str(e)}
+    return {
+        "run_id": run["run_id"],
+        "node_id": rec.get("id"),
+        "status": "success" if error is None else "failed",
+        "input": _mask_secrets(copy.deepcopy(data)),
+        "output": output,
+        "error": error,
+        "started_at": started_at,
+        "finished_at": _now(),
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
 
 
 def has_active_run(workflow_id) -> bool:

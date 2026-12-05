@@ -1,6 +1,7 @@
 """tests/test_llm_service.py：AI 模型配置（config/llm.json 原子读写与校验）。"""
 from __future__ import annotations
 
+import base64
 import json
 import sys
 from pathlib import Path
@@ -26,6 +27,25 @@ def test_missing_file_defaults(iso_root):
     assert cfg["model"] == "deepseek-chat"
     assert cfg["enabled"] is False
     assert cfg["temperature"] == 0.7
+
+
+def test_generate_image_saves_all_results(iso_root, monkeypatch):
+    payload = base64.b64encode(b"fake-png-bytes").decode()
+    monkeypatch.setattr(
+        llm_service, "_request_json",
+        lambda *a, **k: {"data": [
+            {"b64_json": payload, "revised_prompt": "r1"},
+            {"b64_json": payload, "revised_prompt": "r2"},
+        ]},
+    )
+    out = llm_service.generate_image(
+        "cat", model="fake-image", n=2,
+        base_url="https://fake.example/v1", api_key="k")
+    assert len(out["images"]) == 2
+    for item in out["images"]:
+        assert item["path"]
+        assert Path(item["path"]).read_bytes() == b"fake-png-bytes"
+        assert Path(item["path"]).parent == iso_root / "data" / "workflow-assets"
 
 
 def test_save_roundtrip(iso_root):
@@ -126,11 +146,124 @@ def test_chat_attachment_only_allowed(tmp_path, monkeypatch):
     assert content[0]["file"]["file_data"].startswith("data:application/pdf;base64,")
 
 
+def test_chat_passes_optional_model_params(monkeypatch):
+    """最大输入与思考等级填写后才写入请求体，最大输出沿用 max_tokens。"""
+    captured = _capture_chat(monkeypatch)
+    llm_service.chat(
+        "你好", model="m", base_url="https://fake.example/v1", api_key="sk-test",
+        max_input_tokens=32768, max_tokens=1024, reasoning_effort="HIGH",
+    )
+    body = captured["body"]
+    assert body["max_input_tokens"] == 32768
+    assert body["max_tokens"] == 1024
+    assert body["reasoning_effort"] == "high"
+
+
+def test_chat_omits_unset_optional_model_params(monkeypatch):
+    """0 / 空值时不发送可选参数，兼容不支持这些字段的接口。"""
+    captured = _capture_chat(monkeypatch)
+    llm_service.chat(
+        "你好", model="m", base_url="https://fake.example/v1", api_key="sk-test",
+        max_input_tokens=0, reasoning_effort="",
+    )
+    assert "max_input_tokens" not in captured["body"]
+    assert "reasoning_effort" not in captured["body"]
+
+
+def test_chat_accepts_extended_reasoning_levels(monkeypatch):
+    captured = _capture_chat(monkeypatch)
+    for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+        llm_service.chat(
+            "你好", model="m", base_url="https://fake.example/v1",
+            api_key="sk-test", reasoning_effort=level,
+        )
+        assert captured["body"]["reasoning_effort"] == level
+
+
+def test_chat_rejects_invalid_optional_model_params(monkeypatch):
+    _capture_chat(monkeypatch)
+    with pytest.raises(llm_service.LLMError) as e1:
+        llm_service.chat(
+            "你好", model="m", base_url="https://fake.example/v1", api_key="sk-test",
+            max_input_tokens=-1,
+        )
+    assert e1.value.code == "LLM_INVALID"
+    with pytest.raises(llm_service.LLMError) as e2:
+        llm_service.chat(
+            "你好", model="m", base_url="https://fake.example/v1", api_key="sk-test",
+            reasoning_effort="最高",
+        )
+    assert e2.value.code == "LLM_INVALID"
+
+
 def test_chat_empty_prompt_and_no_attachment_rejected(monkeypatch):
     _capture_chat(monkeypatch)
     with pytest.raises(llm_service.LLMError) as e:
         llm_service.chat("", model="m", base_url="https://fake.example/v1", api_key="sk-test")
     assert e.value.code == "LLM_EMPTY_PROMPT"
+
+
+def test_chat_completion_tools_and_tool_calls(monkeypatch):
+    """chat_completion 写入 tools/tool_choice，并原样保留 assistant tool_calls。"""
+    captured: dict = {}
+    calls = [{"id": "c1", "type": "function",
+              "function": {"name": "f", "arguments": "{}"}}]
+
+    def fake_request_json(method, url, api_key, timeout, body=None):
+        captured["url"] = url
+        captured["body"] = body or {}
+        return {
+            "choices": [{"message": {"role": "assistant", "content": "",
+                                     "tool_calls": calls},
+                         "finish_reason": "tool_calls"}],
+            "model": "m1",
+            "usage": {"total_tokens": 9},
+        }
+
+    monkeypatch.setattr(llm_service, "_request_json", fake_request_json)
+    out = llm_service.chat_completion(
+        [{"role": "user", "content": "hi"}],
+        model="m", base_url="https://fake.example/v1", api_key="sk-test",
+        tools=[{"type": "function", "function": {"name": "f"}}],
+    )
+
+    body = captured["body"]
+    assert body["stream"] is False
+    assert body["tools"][0]["function"]["name"] == "f"
+    assert body["tool_choice"] == "auto"
+    assert out["tool_calls"] == calls
+    assert out["message"]["role"] == "assistant"
+    assert out["finish_reason"] == "tool_calls"
+    assert out["model"] == "m1"
+    assert out["usage"]["total_tokens"] == 9
+
+
+def test_chat_completion_without_tools_omits_fields(monkeypatch):
+    captured: dict = {}
+
+    def fake_request_json(method, url, api_key, timeout, body=None):
+        captured["body"] = body or {}
+        return {"choices": [{"message": {"content": "ok"},
+                             "finish_reason": "stop"}],
+                "model": "m", "usage": {}}
+
+    monkeypatch.setattr(llm_service, "_request_json", fake_request_json)
+    out = llm_service.chat_completion(
+        [{"role": "user", "content": "hi"}],
+        model="m", base_url="https://fake.example/v1", api_key="sk-test",
+    )
+    assert "tools" not in captured["body"]
+    assert "tool_choice" not in captured["body"]
+    assert out["content"] == "ok"
+    assert out["tool_calls"] == []
+
+
+def test_chat_completion_rejects_empty_messages(monkeypatch):
+    _capture_chat(monkeypatch)
+    with pytest.raises(llm_service.LLMError) as e:
+        llm_service.chat_completion(
+            [], model="m", base_url="https://fake.example/v1", api_key="sk-test")
+    assert e.value.code == "LLM_EMPTY_MESSAGES"
 
 
 def test_chat_video_attachment_unsupported(tmp_path, monkeypatch):

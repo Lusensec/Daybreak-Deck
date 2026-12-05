@@ -6,7 +6,7 @@
 
 ### 把常用工具、脚本与网页入口，收进一个桌面应用
 
-[![版本](https://img.shields.io/badge/version-v3.1.2-orange)](https://github.com/Lusensec/Daybreak-Toolbox/releases)
+[![版本](https://img.shields.io/badge/version-v3.1.3-orange)](https://github.com/Lusensec/Daybreak-Toolbox/releases)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](requirements.txt)
 [![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-green)]()
 [![许可](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

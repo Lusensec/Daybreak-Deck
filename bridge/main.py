@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -55,8 +56,12 @@ from . import mcp_service as _mcp_service
 from .workflow_service import (list_workflows, get_workflow, create_workflow,
                                save_workflow, rename_workflow, delete_workflow,
                                validate_workflow, run_workflow, cancel_run,
-                               get_run_status, list_runs, WorkflowError)
+                               get_run_status, list_runs, debug_node, WorkflowError)
 from . import schedule_service
+from . import plugin_service
+from . import mcp_client
+from . import knowledge_service
+from . import skill_service
 from .tray import start_tray
 
 # ---- 端口探测（8765..8770）----
@@ -350,6 +355,13 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.cancel", _workflow_cancel)
     _bus.register("workflow.status", _workflow_status)
 
+    async def _workflow_node_debug(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _workflow_call, debug_node,
+            str(p.get("run_id", "")), str(p.get("node_id", "")))
+
+    _bus.register("workflow.node_debug", _workflow_node_debug)
+
     # ---- 工作流定时执行（data/schedules.json；仅应用运行期间生效）----
     def _schedule_call(fn, *a, **kw):
         try:
@@ -394,6 +406,158 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.schedule.delete", _schedule_delete)
     _bus.register("workflow.schedule.preview", _schedule_preview)
     _bus.register("workflow.schedule.run_now", _schedule_run_now)
+
+    # ---- 本地插件库（data/plugins；首期只支持本地导入）----
+    def _plugin_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except plugin_service.PluginError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _plugin_list(_p, _ws) -> dict:
+        return {"plugins": await asyncio.to_thread(
+            _plugin_call, plugin_service.list_plugins)}
+
+    async def _plugin_get(p, _ws) -> dict:
+        return {"plugin": await asyncio.to_thread(
+            _plugin_call, plugin_service.get_plugin, str(p.get("id", "")))}
+
+    async def _plugin_import(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _plugin_call, plugin_service.import_plugin, str(p.get("path", "")))
+        await _bus.broadcast("plugin.changed", {})
+        return result
+
+    async def _plugin_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _plugin_call, plugin_service.delete_plugin, str(p.get("id", "")))
+        await _bus.broadcast("plugin.changed", {})
+        return result
+
+    async def _plugin_defaults_save(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _plugin_call, plugin_service.save_defaults,
+            str(p.get("id", "")), p.get("defaults") or {})
+        await _bus.broadcast("plugin.changed", {})
+        return {"defaults": result}
+
+    _bus.register("plugin.list", _plugin_list)
+    _bus.register("plugin.get", _plugin_get)
+    _bus.register("plugin.import", _plugin_import)
+    _bus.register("plugin.delete", _plugin_delete)
+    _bus.register("plugin.defaults.save", _plugin_defaults_save)
+
+    # ---- Agent Skill 库（data/skills）----
+    def _skill_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except skill_service.SkillError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _skill_list(_p, _ws) -> dict:
+        return {"skills": await asyncio.to_thread(
+            _skill_call, skill_service.list_skills)}
+
+    async def _skill_get(p, _ws) -> dict:
+        return {"skill": await asyncio.to_thread(
+            _skill_call, skill_service.get_skill, str(p.get("id", "")))}
+
+    async def _skill_import(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _skill_call, skill_service.import_skill, str(p.get("path", "")))
+        await _bus.broadcast("skill.changed", {})
+        return result
+
+    async def _skill_save(p, _ws) -> dict:
+        draft = p.get("skill") if isinstance(p.get("skill"), dict) else p
+        result = await asyncio.to_thread(
+            _skill_call, skill_service.save_skill, draft)
+        await _bus.broadcast("skill.changed", {})
+        return {"ok": True, "skill": result}
+
+    async def _skill_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _skill_call, skill_service.delete_skill, str(p.get("id", "")))
+        await _bus.broadcast("skill.changed", {})
+        return result
+
+    _bus.register("skill.list", _skill_list)
+    _bus.register("skill.get", _skill_get)
+    _bus.register("skill.import", _skill_import)
+    _bus.register("skill.save", _skill_save)
+    _bus.register("skill.delete", _skill_delete)
+
+    # ---- 外部 MCP 服务（config/mcp_servers.json）----
+    def _mcp_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except mcp_client.McpError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _mcp_list(_p, _ws) -> dict:
+        return {"servers": await asyncio.to_thread(_mcp_call, mcp_client.list_servers)}
+
+    async def _mcp_save(p, _ws) -> dict:
+        server = await asyncio.to_thread(
+            _mcp_call, mcp_client.save_server,
+            p.get("server") if isinstance(p.get("server"), dict) else p)
+        await _bus.broadcast("mcp.changed", {})
+        return {"ok": True, "server": server}
+
+    async def _mcp_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _mcp_call, mcp_client.delete_server, str(p.get("id", "")))
+        await _bus.broadcast("mcp.changed", {})
+        return result
+
+    async def _mcp_tools(p, _ws) -> dict:
+        timeout = p.get("timeout")
+        try:
+            timeout = float(timeout) if timeout not in (None, "") else None
+        except (TypeError, ValueError):
+            timeout = None
+        return await asyncio.to_thread(
+            _mcp_call, mcp_client.test_server, str(p.get("id", "")), timeout)
+
+    async def _mcp_defaults_set(p, _ws) -> dict:
+        server = await asyncio.to_thread(
+            _mcp_call, mcp_client.set_tool_defaults,
+            str(p.get("id", "")), str(p.get("tool", "")), p.get("values") or {})
+        await _bus.broadcast("mcp.changed", {})
+        return {"ok": True, "server": server}
+
+    _bus.register("mcp.list", _mcp_list)
+    _bus.register("mcp.save", _mcp_save)
+    _bus.register("mcp.defaults.set", _mcp_defaults_set)
+    _bus.register("mcp.delete", _mcp_delete)
+    _bus.register("mcp.tools", _mcp_tools)
+
+    # ---- 知识库注册表（config/knowledge_bases.json）----
+    def _knowledge_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except knowledge_service.KnowledgeError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _knowledge_list(_p, _ws) -> dict:
+        return {"bases": await asyncio.to_thread(_knowledge_call, knowledge_service.list_bases)}
+
+    async def _knowledge_save(p, _ws) -> dict:
+        base = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.save_base,
+            p.get("base") if isinstance(p.get("base"), dict) else p)
+        await _bus.broadcast("knowledge.changed", {})
+        return {"ok": True, "base": base}
+
+    async def _knowledge_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.delete_base, str(p.get("id", "")))
+        await _bus.broadcast("knowledge.changed", {})
+        return result
+
+    _bus.register("knowledge.list", _knowledge_list)
+    _bus.register("knowledge.save", _knowledge_save)
+    _bus.register("knowledge.delete", _knowledge_delete)
 
     # ---- AI 模型配置（config/llm.json，独立于 config.json / settings.json）----
     async def _llm_get(_p, _ws):
@@ -759,6 +923,43 @@ def _register_builtin_commands() -> None:
         ok = await asyncio.to_thread(_open)
         return {"ok": bool(ok), "message": "已在外部浏览器打开" if ok else "未找到可用的外部浏览器"}
     _bus.register("shell.open_url", _shell_open_url)
+
+    # ---- 在系统文件管理器中打开目录（Agent 工作区）----
+    async def _shell_open_folder(p, _ws):
+        from pathlib import Path
+        from . import workflow_service
+
+        raw = str(p.get("path", "")).strip()
+        if not raw:
+            raise BridgeError("PATH_INVALID", "目录不能为空")
+        target = Path(raw).expanduser()
+        if not target.is_absolute():
+            target = workflow_service.project_root() / target
+        try:
+            if target.exists() and target.is_file():
+                if os.name == "nt":
+                    os.startfile(str(target))  # noqa: S606 —— 打开用户指定文件
+                else:
+                    subprocess.Popen(["xdg-open", str(target)])
+            else:
+                target.mkdir(parents=True, exist_ok=True)
+                if os.name == "nt":
+                    os.startfile(str(target))  # noqa: S606 —— 打开用户指定目录
+                else:
+                    subprocess.Popen(["xdg-open", str(target)])
+        except OSError as e:
+            raise BridgeError("PATH_OPEN_FAILED", f"打开目录失败：{e}") from None
+        return {"ok": True, "path": str(target)}
+
+    _bus.register("shell.open_folder", _shell_open_folder)
+
+    # ---- 列出 Agent 工作区运行产物 ----
+    async def _workspace_list(p, _ws):
+        from . import agent_service
+
+        return agent_service.list_workspace(str(p.get("path", "")))
+
+    _bus.register("workspace.list", _workspace_list)
     _bus.register("browser.reload", _browser_reload)
     _bus.register("browser.navigate", _browser_navigate)
     _bus.register("browser.back", _browser_back)

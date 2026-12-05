@@ -1,0 +1,779 @@
+"""tests/test_agent_service.py：Agent 节点多轮工具调用。
+
+覆盖：
+  - 无工具时单轮返回 content
+  - 模型先返回 tool_calls 再返回最终 content（工具调用、步骤、用量聚合）
+  - 达到 max_steps 时 truncated=True
+  - 未知工具 / 工具异常：记录 error 步骤并允许下一轮继续
+  - cancel_event 已置位：抛 NODE_CANCELLED
+  - 工作流集成：agent 节点输出写入运行记录
+
+所有模型调用均通过 chat_fn / tool_runner 注入，不发起真实 HTTP。
+"""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from bridge import agent_service  # noqa: E402
+from bridge import knowledge_service as ks  # noqa: E402
+from bridge import mcp_client  # noqa: E402
+from bridge import plugin_service  # noqa: E402
+from bridge import skill_service  # noqa: E402
+from bridge import workflow_service as ws  # noqa: E402
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def iso_root(tmp_path):
+    """隔离项目根：工作流与截图目录落在临时目录。"""
+    ws.set_root(tmp_path)
+    yield tmp_path
+    ws.set_root(_REPO_ROOT)
+
+
+def _usage(prompt: int, completion: int) -> dict:
+    return {"prompt_tokens": prompt, "completion_tokens": completion,
+            "total_tokens": prompt + completion}
+
+
+# ---- 无工具 ----
+def test_no_tools_single_round():
+    captured: dict = {}
+
+    def fake_chat(messages, **kwargs):
+        captured["messages"] = list(messages)
+        captured["tools"] = kwargs.get("tools")
+        return {
+            "content": "最终答案",
+            "tool_calls": [],
+            "message": {"role": "assistant", "content": "最终答案"},
+            "model": "fake-model",
+            "usage": _usage(3, 2),
+            "finish_reason": "stop",
+        }
+
+    out = agent_service.run_agent(
+        {"prompt": "你好", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk-test"},
+        chat_fn=fake_chat,
+    )
+
+    assert out["content"] == "最终答案"
+    assert out["truncated"] is False
+    assert out["model"] == "fake-model"
+    assert out["usage"]["total_tokens"] == 5
+    assert [s["type"] for s in out["steps"]] == ["model"]
+    assert captured["tools"] == []
+    assert captured["messages"] == [{"role": "user", "content": "你好"}]
+
+
+def test_passes_model_generation_options():
+    """最大输入 / 思考等级 / 最大输出原样传入每轮模型调用。"""
+    captured: dict = {}
+
+    def fake_chat(messages, **kwargs):
+        captured.update(kwargs)
+        return {
+            "content": "ok", "tool_calls": [],
+            "message": {"role": "assistant", "content": "ok"},
+            "model": "m", "usage": _usage(1, 1), "finish_reason": "stop",
+        }
+
+    agent_service.run_agent(
+        {"prompt": "你好", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk", "max_input_tokens": 32768, "max_tokens": 4096,
+         "reasoning_effort": "xhigh", "temperature": 0.2},
+        chat_fn=fake_chat,
+    )
+    assert captured["max_input_tokens"] == 32768
+    assert captured["max_tokens"] == 4096
+    assert captured["reasoning_effort"] == "xhigh"
+    assert captured["temperature"] == 0.2
+
+
+def test_default_generation_limits():
+    """未填写时使用默认最大输入 456704 / 最大输出 65536。"""
+    captured: dict = {}
+
+    def fake_chat(messages, **kwargs):
+        captured.update(kwargs)
+        return {
+            "content": "ok", "tool_calls": [],
+            "message": {"role": "assistant", "content": "ok"},
+            "model": "m", "usage": _usage(1, 1), "finish_reason": "stop",
+        }
+
+    agent_service.run_agent(
+        {"prompt": "你好", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk"},
+        chat_fn=fake_chat,
+    )
+    assert captured["max_input_tokens"] == 456704
+    assert captured["max_tokens"] == 65536
+
+
+# ---- 工具调用后再返回最终内容 ----
+def _echo_manifest() -> dict:
+    return {
+        "schema_version": 1,
+        "id": "demo",
+        "name": "演示插件",
+        "version": "1.0.0",
+        "description": "",
+        "author": "本地用户",
+        "category": "示例",
+        "icon": "",
+        "icon_path": "",
+        "runtime": "python",
+        "python": {"entry": "main.py", "timeout": 10},
+        "tools": [{
+            "name": "echo",
+            "label": "回声",
+            "description": "原样返回输入文本",
+            "timeout": 10,
+            "inputs": [{"name": "text", "label": "文本", "type": "string",
+                        "required": True, "description": "要回显的文本"}],
+            "outputs": [{"name": "echo", "label": "回声", "type": "string"}],
+        }],
+    }
+
+
+def test_tool_call_then_final_content(monkeypatch):
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+    rounds: list = []
+    messages_seen: list = []
+    tool_calls_seen: list = []
+
+    def fake_chat(messages, **kwargs):
+        messages_seen.append(list(messages))
+        rounds.append(kwargs.get("tools"))
+        if len(rounds) == 1:
+            tool_name = kwargs["tools"][0]["function"]["name"]
+            call = {"id": "call_1", "type": "function",
+                    "function": {"name": tool_name,
+                                 "arguments": json.dumps({"text": "hi"})}}
+            tool_calls_seen.append(call)
+            return {
+                "content": "",
+                "tool_calls": [call],
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                "model": "fake-model",
+                "usage": _usage(10, 5),
+                "finish_reason": "tool_calls",
+            }
+        return {
+            "content": "已回显",
+            "tool_calls": [],
+            "message": {"role": "assistant", "content": "已回显"},
+            "model": "fake-model",
+            "usage": _usage(7, 3),
+            "finish_reason": "stop",
+        }
+
+    calls: list = []
+
+    def fake_runner(name, args, timeout):
+        calls.append((name, args))
+        return {"echo": args.get("text")}
+
+    out = agent_service.run_agent(
+        {"prompt": "回显 hi", "tools": ["plugin:demo:echo"],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk-test"},
+        chat_fn=fake_chat,
+        tool_runner=fake_runner,
+    )
+
+    assert out["content"] == "已回显"
+    assert out["truncated"] is False
+    assert [s["type"] for s in out["steps"]] == ["model", "tool", "model"]
+    assert out["steps"][1]["name"] == tool_calls_seen[0]["function"]["name"]
+    assert out["steps"][1]["arguments"] == {"text": "hi"}
+    assert json.loads(out["steps"][1]["result"]) == {"echo": "hi"}
+    assert calls and calls[0][1] == {"text": "hi"}
+    assert out["usage"]["total_tokens"] == 25
+    # 第二轮模型消息里应带有 tool observation
+    tool_msgs = [m for m in messages_seen[-1] if m.get("role") == "tool"]
+    assert tool_msgs and tool_msgs[0]["tool_call_id"] == "call_1"
+    assert json.loads(tool_msgs[0]["content"]) == {"echo": "hi"}
+    # 工具 schema：必填字段来自 required=true
+    schema = rounds[0][0]["function"]
+    assert schema["parameters"]["required"] == ["text"]
+    assert schema["parameters"]["properties"]["text"]["type"] == "string"
+
+
+# ---- 达到 max_steps ----
+def test_max_steps_default_and_no_upper_limit():
+    assert agent_service._clamp_steps(None) == 20
+    assert agent_service._clamp_steps(0) == 1
+    assert agent_service._clamp_steps(200) == 200
+
+
+def test_max_steps_truncated(monkeypatch):
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+
+    def fake_chat(messages, **kwargs):
+        tool_name = kwargs["tools"][0]["function"]["name"]
+        call = {"id": "call_x", "type": "function",
+                "function": {"name": tool_name, "arguments": "{}"}}
+        return {
+            "content": "",
+            "tool_calls": [call],
+            "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+            "model": "fake-model",
+            "usage": _usage(1, 1),
+            "finish_reason": "tool_calls",
+        }
+
+    out = agent_service.run_agent(
+        {"prompt": "一直调用工具", "tools": ["plugin:demo:echo"], "max_steps": 2,
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk-test"},
+        chat_fn=fake_chat,
+        tool_runner=lambda name, args, timeout: {"echo": "x"},
+    )
+
+    assert out["truncated"] is True
+    assert sum(1 for s in out["steps"] if s["type"] == "model") == 2
+    assert sum(1 for s in out["steps"] if s["type"] == "tool") == 2
+
+
+# ---- 未知工具 / 工具异常 ----
+def test_unknown_tool_and_tool_error_continue(monkeypatch):
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+    rounds: list = []
+
+    def fake_chat(messages, **kwargs):
+        rounds.append(list(messages))
+        if len(rounds) == 1:
+            known = kwargs["tools"][0]["function"]["name"]
+            calls = [
+                {"id": "c_unknown", "type": "function",
+                 "function": {"name": "ghost_tool", "arguments": "{}"}},
+                {"id": "c_boom", "type": "function",
+                 "function": {"name": known, "arguments": "{}"}},
+            ]
+            return {
+                "content": "",
+                "tool_calls": calls,
+                "message": {"role": "assistant", "content": "", "tool_calls": calls},
+                "model": "fake-model",
+                "usage": _usage(1, 1),
+                "finish_reason": "tool_calls",
+            }
+        return {
+            "content": "恢复完成",
+            "tool_calls": [],
+            "message": {"role": "assistant", "content": "恢复完成"},
+            "model": "fake-model",
+            "usage": _usage(1, 1),
+            "finish_reason": "stop",
+        }
+
+    def boom_runner(name, args, timeout):
+        raise RuntimeError("boom")
+
+    out = agent_service.run_agent(
+        {"prompt": "测试容错", "tools": ["plugin:demo:echo"],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk-test"},
+        chat_fn=fake_chat,
+        tool_runner=boom_runner,
+    )
+
+    assert out["content"] == "恢复完成"
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert len(tool_steps) == 2
+    assert "未知工具" in tool_steps[0]["error"]
+    assert "boom" in tool_steps[1]["error"]
+    # 第二轮模型能看到两条错误 observation，而不是节点直接失败
+    tool_msgs = [m for m in rounds[-1] if m.get("role") == "tool"]
+    assert len(tool_msgs) == 2
+    assert all(m["content"] for m in tool_msgs)
+
+
+# ---- 取消 ----
+def test_cancelled_before_start_raises():
+    event = threading.Event()
+    event.set()
+    called: list = []
+
+    def fake_chat(messages, **kwargs):
+        called.append(True)
+        return {"content": "", "tool_calls": [], "message": {},
+                "model": "", "usage": {}}
+
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent({"prompt": "hi"}, cancel_event=event,
+                                chat_fn=fake_chat)
+    assert exc.value.code == "NODE_CANCELLED"
+    assert called == []
+
+
+def test_missing_prompt_raises():
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent({"prompt": "  "})
+    assert exc.value.code == "NODE_AGENT_PROMPT_EMPTY"
+
+
+# ---- 工作流集成 ----
+def _wait_run(run_id: str, timeout: float = 10.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        run = ws.get_run_status(run_id)
+        if run and run["status"] in ("success", "failed", "cancelled"):
+            return run
+        time.sleep(0.02)
+    raise AssertionError(f"运行未在 {timeout}s 内结束：{ws.get_run_status(run_id)}")
+
+
+def test_workflow_agent_node_output(iso_root, monkeypatch):
+    wf = ws.create_workflow("Agent 流程")
+    wf["nodes"] = [
+        {"id": "s", "type": "start", "x": 0, "y": 0, "data": {}},
+        {"id": "a", "type": "agent", "x": 0, "y": 0,
+         "data": {"prompt": "整理一句话", "tools": [], "max_steps": 3,
+                  "model": "fake", "base_url": "https://fake.example/v1"}},
+        {"id": "e", "type": "end", "x": 0, "y": 0, "data": {}},
+    ]
+    wf["edges"] = [
+        {"id": "e1", "source": "s", "target": "a"},
+        {"id": "e2", "source": "a", "target": "e"},
+    ]
+    wf = ws.save_workflow(wf)
+
+    captured: dict = {}
+
+    def fake_run_agent(data, **kwargs):
+        captured["data"] = data
+        captured.update(kwargs)
+        return {"content": "ok", "steps": [], "usage": {"total_tokens": 9},
+                "truncated": False, "model": "fake"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run_agent)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+
+    assert run["status"] == "success"
+    assert run["nodes"]["a"]["status"] == "success"
+    output = run["nodes"]["a"]["output"]
+    assert output["content"] == "ok"
+    assert output["usage"]["total_tokens"] == 9
+    assert captured["data"]["prompt"] == "整理一句话"
+    assert captured["tab_id"] == f"wf::{wf['id']}"
+    assert captured["workflow_id"] == wf["id"]
+    assert captured["run_id"]
+    assert captured["timeout"] == 300.0
+
+
+# ---- MCP 工具 ----
+class _FakeMcpClient:
+    def __init__(self, tools):
+        self.tools = tools
+        self.calls: list = []
+        self.closed = False
+
+    def list_tools(self, timeout=None):
+        return self.tools
+
+    def call_tool(self, name, arguments, timeout=None):
+        self.calls.append((name, arguments))
+        return {"content": [{"type": "text",
+                             "text": "mcp:" + str(arguments.get("text", ""))}]}
+
+    def close(self):
+        self.closed = True
+
+
+def _mcp_tools() -> list:
+    return [{
+        "name": "echo",
+        "description": "MCP 回显",
+        "inputSchema": {"type": "object",
+                        "properties": {"text": {"type": "string"}},
+                        "required": ["text"]},
+    }]
+
+
+def test_mcp_tool_call_and_close():
+    client = _FakeMcpClient(_mcp_tools())
+    rounds: list = []
+
+    def fake_chat(messages, **kwargs):
+        rounds.append(kwargs.get("tools") or [])
+        if len(rounds) == 1:
+            name = rounds[0][0]["function"]["name"]
+            call = {"id": "c1", "type": "function",
+                    "function": {"name": name, "arguments": json.dumps({"text": "hi"})}}
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                    "model": "fake", "usage": _usage(1, 1), "finish_reason": "tool_calls"}
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"},
+                "model": "fake", "usage": _usage(1, 1), "finish_reason": "stop"}
+
+    out = agent_service.run_agent(
+        {"prompt": "回显", "tools": ["mcp:fs:echo"], "model": "m",
+         "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat,
+        mcp_factory=lambda server_id: client,
+    )
+
+    assert out["content"] == "完成"
+    assert out["warnings"] == []
+    assert [s["type"] for s in out["steps"]] == ["model", "tool", "model"]
+    assert client.calls == [("echo", {"text": "hi"})]
+    assert client.closed is True
+    assert rounds[0][0]["function"]["name"].startswith("mcp_fs_echo")
+
+
+def test_mcp_defaults_remove_required_and_fill(monkeypatch, tmp_path):
+    """MCP 默认参数：schema 移除必填，调用时只补空缺。"""
+    monkeypatch.setattr(mcp_client, "_PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(
+        mcp_client, "_CONFIG_PATH", tmp_path / "config" / "mcp_servers.json")
+    mcp_client.save_server({
+        "id": "fs", "name": "fs", "transport": "stdio", "command": "npx",
+        "tool_defaults": {"echo": {"text": "默认"}},
+    })
+    client = _FakeMcpClient(_mcp_tools())
+    entry = agent_service._build_tools(
+        ["mcp:fs:echo"], mcp_factory=lambda _sid: client)[0]
+
+    fn = entry["schema"]["function"]
+    assert "text" not in fn["parameters"].get("required", [])
+    assert "已配置默认值" in fn["parameters"]["properties"]["text"]["description"]
+
+    agent_service._run_mcp_tool(entry, {}, 5, {"fs": client})
+    agent_service._run_mcp_tool(entry, {"text": "显式"}, 5, {"fs": client})
+    assert client.calls == [("echo", {"text": "默认"}), ("echo", {"text": "显式"})]
+
+
+def test_plugin_defaults_remove_required(iso_root):
+    """插件默认参数：已配置字段不再是必填，并在描述中标注。"""
+    plugin_dir = iso_root / "data" / "plugins" / "demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.json").write_text(json.dumps({
+        "schema_version": 1, "id": "demo", "name": "演示", "version": "1.0.0",
+        "runtime": "python", "python": {"entry": "main.py"},
+        "tools": [{
+            "name": "echo", "label": "回声",
+            "inputs": [{"name": "text", "label": "文本", "type": "string",
+                        "required": True}],
+            "outputs": [{"name": "echo", "type": "string"}],
+        }],
+    }, ensure_ascii=False), encoding="utf-8")
+    (plugin_dir / "main.py").write_text("", encoding="utf-8")
+    plugin_service.save_defaults("demo", {"echo": {"text": "默认"}})
+
+    entry = next(e for e in agent_service._build_tools(["plugin:demo:echo"]))
+    fn = entry["schema"]["function"]
+    assert "required" not in fn["parameters"]
+    assert "已配置默认值" in fn["parameters"]["properties"]["text"]["description"]
+
+
+def test_plugin_node_params_override_global_defaults(iso_root):
+    """节点级参数优先于插件全局默认值；传空值可取消全局默认。"""
+    plugin_dir = iso_root / "data" / "plugins" / "demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.json").write_text(json.dumps({
+        "schema_version": 1, "id": "demo", "name": "演示", "version": "1.0.0",
+        "runtime": "python", "python": {"entry": "main.py"},
+        "tools": [{
+            "name": "echo", "label": "回声",
+            "inputs": [{"name": "text", "label": "文本", "type": "string",
+                        "required": True}],
+            "outputs": [{"name": "echo", "type": "string"}],
+        }],
+    }, ensure_ascii=False), encoding="utf-8")
+    (plugin_dir / "main.py").write_text("", encoding="utf-8")
+    plugin_service.save_defaults("demo", {"echo": {"text": "全局"}})
+    token = "plugin:demo:echo"
+
+    entry = agent_service._build_tools(
+        [token], tool_params={token: {"text": "节点值"}})[0]
+    assert entry["defaults"] == {"text": "节点值"}
+    assert "required" not in entry["schema"]["function"]["parameters"]
+
+    entry = agent_service._build_tools(
+        [token], tool_params={token: {"text": ""}})[0]
+    assert "text" not in entry["defaults"]
+    assert entry["schema"]["function"]["parameters"]["required"] == ["text"]
+
+
+def test_run_plugin_tool_fills_node_defaults_only_when_missing(monkeypatch):
+    captured: list = []
+    monkeypatch.setattr(
+        plugin_service, "run_plugin",
+        lambda pid, tool, inputs, **kw: captured.append(inputs) or {})
+    entry = {"plugin_id": "p", "tool": "t", "defaults": {"text": "默认"}}
+
+    agent_service._run_plugin_tool(entry, {}, 5, None)
+    agent_service._run_plugin_tool(entry, {"text": "显式"}, 5, None)
+    assert captured == [{"text": "默认"}, {"text": "显式"}]
+
+
+def test_mcp_server_down_does_not_block():
+    def broken_factory(_server_id):
+        raise RuntimeError("connection refused")
+
+    seen: list = []
+
+    def fake_chat(messages, **kwargs):
+        seen.append(kwargs.get("tools"))
+        return {"content": "直接回答", "tool_calls": [],
+                "message": {"role": "assistant", "content": "直接回答"},
+                "model": "fake", "usage": _usage(1, 1), "finish_reason": "stop"}
+
+    out = agent_service.run_agent(
+        {"prompt": "你好", "tools": ["mcp:down:echo"], "model": "m",
+         "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat,
+        mcp_factory=broken_factory,
+    )
+
+    assert out["content"] == "直接回答"
+    assert seen == [[]], "服务不可用时不应暴露任何工具"
+    assert out["warnings"] and "down" in out["warnings"][0]
+
+
+# ---- 知识检索工具 ----
+def test_knowledge_tool_injected(tmp_path, monkeypatch):
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "cache.md").write_text(
+        "缓存淘汰策略采用 LRU，超过容量时淘汰队首。", encoding="utf-8")
+
+    rounds: list = []
+
+    def fake_chat(messages, **kwargs):
+        rounds.append(kwargs.get("tools") or [])
+        if len(rounds) == 1:
+            names = [t["function"]["name"] for t in rounds[0]]
+            assert names == ["knowledge_search"]
+            call = {"id": "k1", "type": "function",
+                    "function": {"name": "knowledge_search",
+                                 "arguments": json.dumps({"query": "缓存 淘汰"})}}
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                    "model": "fake", "usage": _usage(1, 1), "finish_reason": "tool_calls"}
+        return {"content": "LRU", "tool_calls": [],
+                "message": {"role": "assistant", "content": "LRU"},
+                "model": "fake", "usage": _usage(1, 1), "finish_reason": "stop"}
+
+    out = agent_service.run_agent(
+        {"prompt": "缓存策略是什么", "knowledge": [str(docs)], "model": "m",
+         "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat,
+    )
+
+    assert out["content"] == "LRU"
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert len(tool_steps) == 1
+    assert "LRU" in tool_steps[0]["result"]
+    assert "cache.md" in tool_steps[0]["result"]
+
+
+# ---- 内置命令 / 文件工具 ----
+def test_builtin_tools_registered():
+    entries = agent_service._build_tools([
+        "builtin:run_command", "builtin:read_file",
+        "builtin:write_file", "builtin:list_files",
+    ])
+    assert [e["kind"] for e in entries] == ["builtin"] * 4
+    assert {e["name"] for e in entries} == {
+        "run_command", "read_file", "write_file", "list_files"}
+    assert all(e["schema"]["type"] == "function" for e in entries)
+
+
+def test_builtin_unknown_tool_rejected():
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service._build_tools(["builtin:rm_rf"])
+    assert exc.value.code == "NODE_AGENT_TOOL_INVALID"
+
+
+def test_builtin_file_write_read_list(iso_root):
+    entries = {e["builtin"]: e for e in agent_service._build_tools([
+        "builtin:read_file", "builtin:write_file", "builtin:list_files",
+    ])}
+    workspace = iso_root / "ws"
+    workspace.mkdir()
+    written = agent_service._run_builtin_tool(
+        entries["write_file"], {"path": "notes/a.txt", "content": "第一行\n第二行"},
+        10, None, workspace)
+    assert written["path"] == "notes/a.txt"
+    assert written["bytes"] > 0
+
+    data = agent_service._run_builtin_tool(
+        entries["read_file"], {"path": "notes/a.txt", "start_line": 2, "max_lines": 1},
+        10, None, workspace)
+    assert data["content"] == "第二行"
+    assert data["total_lines"] == 2
+
+    listing = agent_service._run_builtin_tool(
+        entries["list_files"], {"path": "notes"}, 10, None, workspace)
+    assert [item["path"] for item in listing["entries"]] == ["notes/a.txt"]
+
+
+def test_builtin_file_path_outside_workspace_rejected(iso_root):
+    entry = next(e for e in agent_service._build_tools(["builtin:read_file"]))
+    workspace = iso_root / "ws"
+    workspace.mkdir()
+    with pytest.raises(RuntimeError):
+        agent_service._run_builtin_tool(entry, {"path": "../outside.txt"}, 10, None, workspace)
+
+
+def test_builtin_run_command_returns_output(iso_root):
+    entry = next(e for e in agent_service._build_tools(["builtin:run_command"]))
+    result = agent_service._run_builtin_tool(
+        entry, {"command": "echo hello"}, 10, None, iso_root)
+    assert result["exit_code"] == 0
+    assert "hello" in result["stdout"].lower()
+
+
+def test_builtin_tool_dispatch_and_workspace_hint(iso_root):
+    rounds: list = []
+
+    def fake_chat(messages, **kwargs):
+        rounds.append((list(messages), kwargs.get("tools") or []))
+        if len(rounds) == 1:
+            name = kwargs["tools"][0]["function"]["name"]
+            call = {"id": "b1", "type": "function",
+                    "function": {"name": name,
+                                 "arguments": json.dumps({"path": "out.txt",
+                                                          "content": "ok"})}}
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                    "model": "fake", "usage": _usage(1, 1), "finish_reason": "tool_calls"}
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"},
+                "model": "fake", "usage": _usage(1, 1), "finish_reason": "stop"}
+
+    out = agent_service.run_agent(
+        {"prompt": "写文件", "tools": ["builtin:write_file"], "model": "m",
+         "base_url": "https://fake/v1", "api_key": "sk",
+         "workspace": str(iso_root / "ws")},
+        chat_fn=fake_chat,
+    )
+
+    assert out["content"] == "完成"
+    assert (iso_root / "ws" / "out.txt").read_text(encoding="utf-8") == "ok"
+    assert rounds[0][0][0]["role"] == "system"
+    assert "工作区根目录" in rounds[0][0][0]["content"]
+    assert str(iso_root / "ws") in rounds[0][0][0]["content"]
+
+
+def test_default_agent_workspace(iso_root):
+    path = agent_service._agent_workspace({}, "wf-1", "node/1")
+    assert path == iso_root / "data" / "workspaces" / "wf-1" / "node_1"
+    assert path.is_dir()
+
+
+def test_list_workspace_returns_files(iso_root):
+    root = iso_root / "ws"
+    (root / "sub").mkdir(parents=True)
+    (root / "a.txt").write_text("hi", encoding="utf-8")
+    out = agent_service.list_workspace(str(root))
+    paths = [e["path"] for e in out["entries"]]
+    assert "a.txt" in paths
+    assert "sub" in paths
+    with pytest.raises(agent_service.AgentError):
+        agent_service.list_workspace(str(root / "missing"))
+
+
+def test_skill_summary_injected_into_system_prompt(iso_root):
+    """Skill 只注入概要（名称 / id / 描述），正文留给 skill_load 按需加载。"""
+    skill_service.save_skill({
+        "id": "review",
+        "name": "审查规范",
+        "description": "用于代码审查",
+        "body": "# 审查\n\n检查边界条件。",
+        "create": True,
+    })
+    captured: dict = {}
+
+    def fake_chat(messages, **kwargs):
+        captured["messages"] = list(messages)
+        captured["tools"] = kwargs.get("tools") or []
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": "fake", "usage": _usage(1, 1), "finish_reason": "stop"}
+
+    agent_service.run_agent(
+        {"prompt": "审查", "system_prompt": "你是助手", "skills": ["review"],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat,
+    )
+
+    system = captured["messages"][0]
+    assert system["role"] == "system"
+    assert "你是助手" in system["content"]
+    assert "已启用技能" in system["content"]
+    assert "审查规范（id: review）" in system["content"]
+    assert "用于代码审查" in system["content"]
+    assert "检查边界条件" not in system["content"]
+    assert [t["function"]["name"] for t in captured["tools"]] == ["skill_load"]
+
+
+def test_skill_load_tool_returns_body(iso_root):
+    """模型调用 skill_load 后，正文作为工具结果返回并进入下一轮上下文。"""
+    skill_service.save_skill({
+        "id": "review",
+        "name": "审查规范",
+        "description": "用于代码审查",
+        "body": "# 审查\n\n检查边界条件。",
+        "create": True,
+    })
+    rounds: list = []
+
+    def fake_chat(messages, **kwargs):
+        rounds.append(list(messages))
+        if len(rounds) == 1:
+            return {
+                "content": "", "tool_calls": [{
+                    "id": "c1", "type": "function",
+                    "function": {"name": "skill_load",
+                                 "arguments": json.dumps({"id": "review"})},
+                }],
+                "message": {"role": "assistant", "content": ""},
+                "model": "fake", "usage": _usage(1, 1),
+                "finish_reason": "tool_calls",
+            }
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"},
+                "model": "fake", "usage": _usage(1, 1), "finish_reason": "stop"}
+
+    out = agent_service.run_agent(
+        {"prompt": "审查", "skills": ["review"], "model": "m",
+         "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat,
+    )
+
+    tool_message = rounds[1][-1]
+    assert tool_message["role"] == "tool"
+    assert "检查边界条件" in tool_message["content"]
+    assert out["content"] == "完成"
+
+
+def test_skill_load_rejects_unmounted(iso_root):
+    with pytest.raises(RuntimeError):
+        agent_service._run_skill_tool({"ids": ["review"]}, {"id": "other"})
+
+
+def test_missing_skill_raises(iso_root):
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "审查", "skills": ["missing"], "model": "m",
+             "base_url": "https://fake/v1", "api_key": "sk"},
+            chat_fn=lambda messages, **kwargs: {},
+        )
+    assert exc.value.code == "SKILL_NOT_FOUND"

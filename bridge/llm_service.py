@@ -358,6 +358,34 @@ def _attachment_parts(att: dict, timeout: float) -> list[dict]:
     return [{"type": "file", "file": {"filename": name, "file_data": f"data:{mime};base64,{b64}"}}]
 
 
+def _optional_positive_int(key: str, value) -> int | None:
+    """可选的整数参数：空值返回 None，0 视为不限制，负数报错。"""
+    if value in (None, ""):
+        return None
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        raise LLMError("LLM_INVALID", f"{key} 必须为整数") from None
+    if number < 0:
+        raise LLMError("LLM_INVALID", f"{key} 不能小于 0")
+    return number or None
+
+
+_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _reasoning_effort(value) -> str:
+    """思考等级：留空表示不发送，由模型默认策略决定。"""
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    if text not in _REASONING_EFFORTS:
+        raise LLMError("LLM_INVALID",
+                       "reasoning_effort 必须是 none / minimal / low / medium / "
+                       "high / xhigh / max 之一")
+    return text
+
+
 def chat(
     prompt: str,
     system_prompt: str = "",
@@ -366,6 +394,8 @@ def chat(
     api_key: str = "",
     temperature: float | None = None,
     max_tokens: int | None = None,
+    max_input_tokens: int | None = None,
+    reasoning_effort: str = "",
     timeout: float = 60.0,
     attachments: list[dict] | None = None,
 ) -> dict:
@@ -373,6 +403,7 @@ def chat(
 
     attachments 支持图片（URL / 本地路径 / data URL）、文本类文件、PDF/Office、
     wav/mp3 音频；多个附件按声明顺序加入同一条 user 消息。
+    max_input_tokens / reasoning_effort 仅在填写时写入请求体。
     """
     text_prompt = str(prompt or "").strip()
     atts = [a for a in (attachments or [])
@@ -382,6 +413,8 @@ def chat(
     root, key, model_name = _resolve_remote(base_url, api_key, model)
     temp = 0.7 if temperature is None else _coerce("temperature", temperature)
     tokens = 4096 if max_tokens is None else _coerce("max_tokens", max_tokens)
+    input_tokens = _optional_positive_int("max_input_tokens", max_input_tokens)
+    effort = _reasoning_effort(reasoning_effort)
     sys_text = str(system_prompt or "").strip()
     messages = []
     if sys_text:
@@ -395,13 +428,18 @@ def chat(
         for att in atts:
             parts.extend(_attachment_parts(att, timeout))
         messages.append({"role": "user", "content": parts})
-    parsed = _request_json("POST", f"{root}/chat/completions", key, timeout, {
+    body = {
         "model": model_name,
         "messages": messages,
         "temperature": temp,
         "max_tokens": tokens,
         "stream": False,
-    })
+    }
+    if input_tokens:
+        body["max_input_tokens"] = input_tokens
+    if effort:
+        body["reasoning_effort"] = effort
+    parsed = _request_json("POST", f"{root}/chat/completions", key, timeout, body)
     choices = parsed.get("choices")
     if not isinstance(choices, list) or not choices:
         err = parsed.get("error")
@@ -414,6 +452,69 @@ def chat(
         "content": content,
         "model": str(parsed.get("model") or model_name),
         "usage": usage if isinstance(usage, dict) else {},
+    }
+
+
+def chat_completion(
+    messages: list[dict],
+    *,
+    model: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    max_input_tokens: int | None = None,
+    reasoning_effort: str = "",
+    tools: list[dict] | None = None,
+    tool_choice: str = "auto",
+    timeout: float = 60.0,
+) -> dict:
+    """多轮对话（支持工具调用）：POST /chat/completions，不启用流式。
+
+    返回 {content, tool_calls, message, model, usage, finish_reason}；
+    message 原样保留，便于把 assistant 的 tool_calls 放回 messages 继续对话。
+    仅在传入 tools 时写入 tools / tool_choice。
+    """
+    if not isinstance(messages, list) or not messages:
+        raise LLMError("LLM_EMPTY_MESSAGES", "messages 不能为空")
+    root, key, model_name = _resolve_remote(base_url, api_key, model)
+    temp = 0.7 if temperature is None else _coerce("temperature", temperature)
+    tokens = 2048 if max_tokens is None else _coerce("max_tokens", max_tokens)
+    input_tokens = _optional_positive_int("max_input_tokens", max_input_tokens)
+    effort = _reasoning_effort(reasoning_effort)
+    body = {
+        "model": model_name,
+        "messages": messages,
+        "temperature": temp,
+        "max_tokens": tokens,
+        "stream": False,
+    }
+    if input_tokens:
+        body["max_input_tokens"] = input_tokens
+    if effort:
+        body["reasoning_effort"] = effort
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = tool_choice or "auto"
+    parsed = _request_json("POST", f"{root}/chat/completions", key, timeout, body)
+    choices = parsed.get("choices")
+    if not isinstance(choices, list) or not choices:
+        err = parsed.get("error")
+        detail = err.get("message") if isinstance(err, dict) else str(parsed)[:300]
+        raise LLMError("LLM_BAD_RESPONSE", f"模型返回异常：{detail}")
+    choice = choices[0] if isinstance(choices[0], dict) else {}
+    raw_message = choice.get("message")
+    message = raw_message if isinstance(raw_message, dict) else {}
+    content = str(message.get("content") or "")
+    raw_calls = message.get("tool_calls")
+    usage = parsed.get("usage")
+    return {
+        "content": content,
+        "tool_calls": raw_calls if isinstance(raw_calls, list) else [],
+        "message": message,
+        "model": str(parsed.get("model") or model_name),
+        "usage": usage if isinstance(usage, dict) else {},
+        "finish_reason": str(choice.get("finish_reason") or ""),
     }
 
 
@@ -511,15 +612,54 @@ def generate_image(
         "size": str(size or "1024x1024"),
     })
     items = data.get("data")
-    first = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
-    if not first:
+    if not isinstance(items, list) or not any(isinstance(x, dict) for x in items):
         err = data.get("error")
         detail = err.get("message") if isinstance(err, dict) else str(data)[:300]
         raise LLMError("LLM_BAD_RESPONSE", f"图片模型未返回结果：{detail}")
+
+    assets = _PROJECT_ROOT / "data" / "workflow-assets"
+    images = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "")
+        b64 = str(item.get("b64_json") or "")
+        path = ""
+        raw = b""
+        if b64:
+            try:
+                raw = base64.b64decode(b64, validate=False)
+            except Exception:  # noqa: BLE001
+                raw = b""
+        elif url.startswith(("http://", "https://")):
+            try:
+                with urllib.request.urlopen(url, timeout=min(float(timeout), 60.0)) as resp:
+                    raw = resp.read()
+            except Exception:  # noqa: BLE001 —— 下载失败仍保留远程 URL
+                raw = b""
+        if raw:
+            try:
+                assets.mkdir(parents=True, exist_ok=True)
+                target = assets / f"image-{uuid.uuid4().hex}.png"
+                target.write_bytes(raw)
+                path = str(target)
+            except OSError:
+                path = ""
+        images.append({
+            "url": url,
+            "b64_json": b64,
+            "path": path,
+            "revised_prompt": str(item.get("revised_prompt") or ""),
+        })
+    if not images:
+        raise LLMError("LLM_BAD_RESPONSE", "图片模型未返回有效结果")
+    first = images[0]
     return {
-        "url": str(first.get("url") or ""),
-        "b64_json": str(first.get("b64_json") or ""),
-        "revised_prompt": str(first.get("revised_prompt") or ""),
+        "url": first["url"],
+        "b64_json": first["b64_json"],
+        "path": first["path"],
+        "revised_prompt": first["revised_prompt"],
+        "images": images,
     }
 
 
@@ -537,7 +677,9 @@ def generate_audio(
     if not content:
         raise LLMError("LLM_EMPTY_TEXT", "音频文本不能为空")
     root, key, name = _resolve_remote(base_url, api_key, model)
-    suffix = str(fmt or "mp3").strip().lstrip(".") or "mp3"
+    suffix = str(fmt or "mp3").strip().lstrip(".").lower() or "mp3"
+    if suffix not in {"mp3", "wav", "opus", "aac", "flac", "pcm"}:
+        raise LLMError("LLM_BAD_RESPONSE", f"不支持的音频格式：{suffix}")
     raw, _ = _request("POST", f"{root}/audio/speech", key, timeout, {
         "model": name,
         "input": content,
@@ -554,12 +696,12 @@ def generate_audio(
         with os.fdopen(fd, "wb") as f:
             f.write(raw)
         os.replace(tmp, target)
-    except Exception:
+    except OSError as e:
         try:
             os.unlink(tmp)
         except OSError:
             pass
-        raise
+        raise LLMError("LLM_BAD_RESPONSE", f"保存音频失败：{e}") from None
     return {"path": str(target), "format": suffix, "model": name}
 
 
@@ -596,6 +738,7 @@ def generate_video(
         duration = max(1, int(seconds))
     except (TypeError, ValueError):
         duration = 4
+    deadline = time.monotonic() + max(10.0, float(timeout))
     data = _request_json("POST", f"{root}/videos", key, min(float(timeout), 120.0), {
         "model": name,
         "prompt": text,
@@ -605,20 +748,23 @@ def generate_video(
     task_id = str(data.get("id") or data.get("task_id") or "")
     status = str(data.get("status") or "").lower()
     url = _video_url(data)
-    deadline = time.monotonic() + max(10.0, float(timeout))
     while (
         task_id and not url
         and status not in ("failed", "error", "cancelled", "canceled")
         and time.monotonic() < deadline
     ):
         time.sleep(2)
-        data = _request_json("GET", f"{root}/videos/{task_id}", key, min(60.0, float(timeout)))
+        remaining = max(1.0, deadline - time.monotonic())
+        data = _request_json("GET", f"{root}/videos/{task_id}", key, min(60.0, remaining))
         status = str(data.get("status") or "").lower()
         url = _video_url(data)
     if status in ("failed", "error", "cancelled", "canceled"):
         err = data.get("error")
         detail = err.get("message") if isinstance(err, dict) else str(data)[:300]
         raise LLMError("LLM_BAD_RESPONSE", f"视频生成失败：{detail}")
-    if not url and not task_id:
+    if not url:
+        if task_id:
+            raise LLMError(
+                "LLM_TIMEOUT", f"视频生成超时（{float(timeout):g}s），任务仍在处理中：{task_id}")
         raise LLMError("LLM_BAD_RESPONSE", "视频模型未返回任务或结果地址")
     return {"url": url, "task_id": task_id, "status": status or "completed"}

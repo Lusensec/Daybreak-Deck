@@ -348,6 +348,12 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/token":
             self._send_json({"token": self.token_getter()})
             return
+        if path == "/api/plugin-template.zip":
+            self._serve_plugin_template()
+            return
+        if path == "/api/skill-template.zip":
+            self._serve_skill_template()
+            return
         if path.startswith("/api/tool-icon/"):
             self._serve_tool_icon(unquote(path[len("/api/tool-icon/"):]))
             return
@@ -358,6 +364,42 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return
         self._serve_static(path)
+
+    def _serve_plugin_template(self) -> None:
+        """直接下载本地生成的插件模板 zip（根目录含 SKILL.md）。"""
+        try:
+            from . import plugin_service
+
+            body = plugin_service.template_zip_bytes()
+        except Exception:
+            self._send_json({"ok": False, "code": "PLUGIN_TEMPLATE_FAILED"}, status=500)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header(
+            "Content-Disposition", 'attachment; filename="daybreak-plugin-template.zip"')
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_skill_template(self) -> None:
+        """下载 Skill 模板 zip（根目录含 SKILL.md）。"""
+        try:
+            from . import skill_service
+
+            body = skill_service.template_zip_bytes()
+        except Exception:
+            self._send_json({"ok": False, "code": "SKILL_TEMPLATE_FAILED"}, status=500)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header(
+            "Content-Disposition", 'attachment; filename="daybreak-skill-template.zip"')
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _serve_tool_icon(self, name: str) -> None:
         """工具级图标图片：只读 data/tool-icons 下的白名单文件名。
@@ -410,7 +452,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return
         try:
-            target = Path(raw).expanduser().resolve()
+            target = Path(raw).expanduser()
+            if not target.is_absolute():
+                from . import workflow_service
+
+                target = workflow_service.project_root() / target
+            target = target.resolve()
         except (OSError, RuntimeError, ValueError):
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return

@@ -44,6 +44,12 @@ def _native_error(err: Exception) -> BrowserAutomationError:
     )
 
 
+def _is_fatal_browser_error(err: BrowserAutomationError) -> bool:
+    """会话/参数类错误重试没有意义，直接向上抛出。"""
+    code = str(getattr(err, "code", "") or "")
+    return code in ("BROWSER_NO_TAB", "BROWSER_UNSUPPORTED") or code.startswith("BAD_")
+
+
 def _ms(timeout: float) -> int:
     """秒 → 毫秒；非法超时统一抛 BAD_TIMEOUT。"""
     try:
@@ -308,7 +314,9 @@ def navigate(tab_id: str, url: str, timeout: float = 30, cancel_event=None,
         state = None
         try:
             state = eval_js(tab_id, "document.readyState", timeout=max(0.2, min(5.0, remaining)))
-        except BrowserAutomationError:
+        except BrowserAutomationError as e:
+            if _is_fatal_browser_error(e):
+                raise
             state = None
         holder: dict = {}
         try:
@@ -355,7 +363,9 @@ def wait_element(
         try:
             remaining = max(0.2, min(5.0, deadline - time.monotonic()))
             result = eval_js(tab_id, script, timeout=remaining)
-        except BrowserAutomationError:
+        except BrowserAutomationError as e:
+            if _is_fatal_browser_error(e):
+                raise
             result = None
         if isinstance(result, dict) and result.get("found"):
             if not visible or result.get("visible"):
@@ -379,6 +389,11 @@ def click(
     """点击元素：默认 JS element.click()；use_cdp=True 用真实鼠标事件。"""
     _require_supported()
     _ms(timeout)
+    deadline = time.monotonic() + float(timeout)
+
+    def _left() -> float:
+        return max(0.2, deadline - time.monotonic())
+
     wait_element(tab_id, selector, timeout=timeout, visible=True,
                  cancel_event=cancel_event)
     sel = _js_literal(selector)
@@ -387,7 +402,7 @@ def click(
             "(() => { const el = document.querySelector(%s); if (!el) return false; "
             "el.click(); return true; })()" % sel
         )
-        if not eval_js(tab_id, script, timeout=timeout):
+        if not eval_js(tab_id, script, timeout=_left()):
             raise BrowserAutomationError(
                 "CLICK_FAILED", f"点击失败 (tab={tab_id}, selector={selector})"
             )
@@ -399,7 +414,7 @@ def click(
         "const r = el.getBoundingClientRect(); "
         "return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()" % sel
     )
-    rect = eval_js(tab_id, rect_script, timeout=timeout)
+    rect = eval_js(tab_id, rect_script, timeout=_left())
     if not isinstance(rect, dict):
         raise BrowserAutomationError(
             "CLICK_FAILED", f"未取得元素坐标 (tab={tab_id}, selector={selector})"
@@ -416,7 +431,7 @@ def click(
                 "button": "left",
                 "clickCount": 1,
             },
-            timeout=timeout,
+            timeout=_left(),
         )
     return {"clicked": True, "mode": "cdp", "x": x, "y": y}
 
@@ -427,6 +442,11 @@ def type_text(
     """聚焦并清空元素后输入文本；优先 CDP insertText，失败降级为 JS 赋值。"""
     _require_supported()
     _ms(timeout)
+    deadline = time.monotonic() + float(timeout)
+
+    def _left() -> float:
+        return max(0.2, deadline - time.monotonic())
+
     wait_element(tab_id, selector, timeout=timeout, visible=True,
                  cancel_event=cancel_event)
     sel = _js_literal(selector)
@@ -436,13 +456,13 @@ def type_text(
         "try { el.dispatchEvent(new Event('input', {bubbles: true})); } catch (e) {} "
         "return true; })()" % sel
     )
-    if not eval_js(tab_id, focus_script, timeout=timeout):
+    if not eval_js(tab_id, focus_script, timeout=_left()):
         raise BrowserAutomationError(
             "TYPE_FAILED", f"无法聚焦输入元素 (tab={tab_id}, selector={selector})"
         )
     value = text if isinstance(text, str) else str(text)
     try:
-        call_cdp(tab_id, "Input.insertText", {"text": value}, timeout=timeout)
+        call_cdp(tab_id, "Input.insertText", {"text": value}, timeout=_left())
         return {"typed": True, "mode": "cdp", "length": len(value)}
     except BrowserAutomationError:
         # 降级：部分页面 insertText 无效，直接设置 value 并派发事件
@@ -453,7 +473,7 @@ def type_text(
             "el.dispatchEvent(new Event('change', {bubbles: true})); "
             "return true; })()" % (sel, _js_literal(value))
         )
-        if not eval_js(tab_id, fallback, timeout=timeout):
+        if not eval_js(tab_id, fallback, timeout=_left()):
             raise BrowserAutomationError(
                 "TYPE_FAILED", f"输入失败 (tab={tab_id}, selector={selector})"
             ) from None
@@ -474,6 +494,7 @@ def extract(
             "BAD_ATTR", f"属性提取需要指定属性名 (tab={tab_id}, selector={selector})"
         )
     _ms(timeout)
+    deadline = time.monotonic() + float(timeout)
     wait_element(tab_id, selector, timeout=timeout, visible=False)
     sel = _js_literal(selector)
     if mode == "html":
@@ -486,7 +507,8 @@ def extract(
         "(() => { const el = document.querySelector(%s); if (!el) return null; "
         "return %s; })()" % (sel, expr)
     )
-    return {"value": eval_js(tab_id, script, timeout=timeout)}
+    return {"value": eval_js(
+        tab_id, script, timeout=max(0.2, deadline - time.monotonic()))}
 
 
 def screenshot(
