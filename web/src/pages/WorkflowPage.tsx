@@ -569,6 +569,23 @@ function parseStartVars(data?: Record<string, unknown>): StartVarDef[] {
     .filter((v) => v.name);
 }
 
+/** 汇总多个开始节点声明的运行参数（同名去重） */
+function collectStartVars(nodes: { type?: string | null; data?: unknown }[]): StartVarDef[] {
+  const out: StartVarDef[] = [];
+  const seen = new Set<string>();
+  for (const n of nodes) {
+    if (n.type !== "start") continue;
+    const data = (n.data && typeof n.data === "object" ? n.data : undefined) as
+      Record<string, unknown> | undefined;
+    for (const v of parseStartVars(data)) {
+      if (!v.name || seen.has(v.name)) continue;
+      seen.add(v.name);
+      out.push(v);
+    }
+  }
+  return out;
+}
+
 /** 在光标处插入变量 token（无焦点时追加到末尾） */
 function insertAtCursor(
   el: HTMLInputElement | HTMLTextAreaElement | null,
@@ -605,13 +622,34 @@ export function WorkflowListPage() {
   const [newName, setNewName] = useState("未命名工作流");
   const [busy, setBusy] = useState(false);
   const [delTarget, setDelTarget] = useState<WorkflowSummary | null>(null);
+  const [schedules, setSchedules] = useState<Record<string, ScheduleEntry>>({});
+  const [scheduleTarget, setScheduleTarget] = useState<{
+    item: WorkflowSummary;
+    startVars: StartVarDef[];
+  } | null>(null);
+
+  const loadSchedules = useCallback(async () => {
+    try {
+      const r = await sendCommand("workflow.schedule.list", {});
+      const map: Record<string, ScheduleEntry> = {};
+      for (const s of Array.isArray(r.schedules) ? r.schedules : []) {
+        if (!s || typeof s !== "object") continue;
+        const entry = s as ScheduleEntry;
+        if (entry.workflow_id) map[String(entry.workflow_id)] = entry;
+      }
+      setSchedules(map);
+    } catch {
+      // 定时信息读取失败不影响工作流列表本身
+    }
+  }, []);
 
   useEffect(() => {
     void loadList();
+    void loadSchedules();
     // 停在「全部工作流」页 = 没有激活标签，顶栏/侧栏「工作流」入口据此回到列表页
     useWorkflowTabs.getState().setActive("");
     return bindWorkflowEvents();
-  }, [loadList]);
+  }, [loadList, loadSchedules]);
 
   async function openWorkflow(id: string, name?: string) {
     const state = useWorkflowStore.getState();
@@ -657,13 +695,27 @@ export function WorkflowListPage() {
     }
   }
 
+  async function openSchedule(item: WorkflowSummary) {
+    try {
+      const r = await sendCommand("workflow.get", { id: item.id });
+      const wf = (r.workflow ?? {}) as { nodes?: { type?: string; data?: unknown }[] };
+      setScheduleTarget({ item, startVars: collectStartVars(wf.nodes ?? []) });
+    } catch (e) {
+      toast.err(`读取工作流失败：${errText(e)}`);
+    }
+  }
+
   async function submitDelete() {
     if (!delTarget) return;
     const ok = await remove(delTarget.id);
     if (ok) useWorkflowTabs.getState().close(delTarget.id);
     setDelTarget(null);
-    if (ok) toast.ok(`已删除工作流「${delTarget.name || "未命名工作流"}」`);
-    else toast.err("删除失败");
+    if (ok) {
+      toast.ok(`已删除工作流「${delTarget.name || "未命名工作流"}」`);
+      void loadSchedules();
+    } else {
+      toast.err("删除失败");
+    }
   }
 
   return (
@@ -695,27 +747,41 @@ export function WorkflowListPage() {
             <div className="wf-empty__hint">点击右上角「新建工作流」，用节点画布编排跨步骤流程</div>
           </div>
         ) : (
-          list.map((item) => (
-            <div className="wf-card" key={item.id}>
-              <button className="wf-card__main" onClick={() => void openWorkflow(item.id, item.name)} title="打开画布">
-                <span className="wf-card__name">{item.name || "未命名工作流"}</span>
-                <span className="wf-card__meta">
-                  {item.node_count} 个节点 · 更新于 {formatTime(item.updated_at)}
-                </span>
-              </button>
-              <div className="wf-card__actions">
-                <button className="wf-btn" onClick={() => void openWorkflow(item.id, item.name)}>
-                  <GitBranch size={13} /> 打开
+          list.map((item) => {
+            const sched = schedules[item.id];
+            return (
+              <div className="wf-card" key={item.id}>
+                <button className="wf-card__main" onClick={() => void openWorkflow(item.id, item.name)} title="打开画布">
+                  <span className="wf-card__name">{item.name || "未命名工作流"}</span>
+                  <span className="wf-card__meta">
+                    {item.node_count} 个节点 · 更新于 {formatTime(item.updated_at)}
+                  </span>
+                  {sched ? (
+                    <span className={`wf-card__schedule${sched.enabled ? " is-on" : ""}`}>
+                      <Clock size={11} />
+                      定时：{sched.cron ? cronLabel(sched.cron) : "未设置"}
+                      {sched.enabled ? " · 已启用" : " · 已关闭"}
+                      {sched.last_fired_at ? ` · 上次 ${formatTime(sched.last_fired_at)}` : ""}
+                    </span>
+                  ) : null}
                 </button>
-                <button className="wf-btn" onClick={() => void handleRename(item)}>
-                  <Pencil size={13} /> 重命名
-                </button>
-                <button className="wf-btn danger" onClick={() => setDelTarget(item)}>
-                  <Trash2 size={13} /> 删除
-                </button>
+                <div className="wf-card__actions">
+                  <button className="wf-btn" onClick={() => void openWorkflow(item.id, item.name)}>
+                    <GitBranch size={13} /> 打开
+                  </button>
+                  <button className="wf-btn" onClick={() => void handleRename(item)}>
+                    <Pencil size={13} /> 重命名
+                  </button>
+                  <button className="wf-btn" onClick={() => void openSchedule(item)}>
+                    <Clock size={13} /> 定时设置
+                  </button>
+                  <button className="wf-btn danger" onClick={() => setDelTarget(item)}>
+                    <Trash2 size={13} /> 删除
+                  </button>
+                </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
 
@@ -844,6 +910,17 @@ export function WorkflowListPage() {
           </div>
         </div>
       ) : null}
+
+      {scheduleTarget ? (
+        <ScheduleDialog
+          workflowId={scheduleTarget.item.id}
+          startVars={scheduleTarget.startVars}
+          onClose={() => {
+            setScheduleTarget(null);
+            void loadSchedules();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -955,19 +1032,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const nodeStates = useWorkflowStore((s) => s.nodeStates);
 
   /** 全部开始节点声明的运行参数（同名去重；运行弹窗与定时配置共用） */
-  const startVarFields = useMemo(() => {
-    const out: StartVarDef[] = [];
-    const seen = new Set<string>();
-    for (const n of nodes) {
-      if (n.type !== "start") continue;
-      for (const v of parseStartVars(n.data)) {
-        if (!v.name || seen.has(v.name)) continue;
-        seen.add(v.name);
-        out.push(v);
-      }
-    }
-    return out;
-  }, [nodes]);
+  const startVarFields = useMemo(() => collectStartVars(nodes), [nodes]);
 
   const loadPlugins = usePluginStore((s) => s.load);
   useEffect(() => { void loadPlugins(); }, [loadPlugins]);
@@ -1829,6 +1894,17 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         <ScheduleDialog
           workflowId={workflow.id}
           startVars={startVarFields}
+          onSaveWorkflow={async () => {
+            const base = useWorkflowStore.getState().current;
+            if (!base) return false;
+            const wf = buildWorkflow(base);
+            return saveCurrent({
+              name: wf.name,
+              nodes: wf.nodes,
+              edges: wf.edges,
+              viewport: wf.viewport,
+            });
+          }}
           onClose={() => setScheduleOpen(false)}
         />
       ) : null}
@@ -7149,13 +7225,20 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
   { label: "每 30 分钟", cron: "*/30 * * * *" },
 ];
 
+function cronLabel(cron: string): string {
+  const expr = String(cron || "").trim();
+  return CRON_PRESETS.find((p) => p.cron === expr)?.label ?? expr;
+}
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-function ScheduleDialog({ workflowId, startVars, onClose }: {
+function ScheduleDialog({ workflowId, startVars, onSaveWorkflow, onClose }: {
   workflowId: string;
   startVars: StartVarDef[];
+  /** 保存定时前先保存当前画布（列表页无画布时传空） */
+  onSaveWorkflow?: () => Promise<boolean>;
   onClose: () => void;
 }) {
   const toast = useToast();
@@ -7237,6 +7320,14 @@ function ScheduleDialog({ workflowId, startVars, onClose }: {
     }
     setSaving(true);
     try {
+      // 定时执行读取的是已保存的工作流版本，先保存画布再写入定时配置
+      if (onSaveWorkflow) {
+        const saved = await onSaveWorkflow();
+        if (!saved) {
+          toast.err("保存工作流失败，定时配置未保存");
+          return;
+        }
+      }
       const r = await sendCommand("workflow.schedule.save", {
         id: workflowId, enabled, cron: expr, inputs,
       });
@@ -7244,6 +7335,7 @@ function ScheduleDialog({ workflowId, startVars, onClose }: {
       setLastFiredAt(s.last_fired_at ?? lastFiredAt);
       setLastError(s.last_error ?? "");
       toast.ok(enabled ? "定时已保存，将在应用运行期间按计划执行" : "定时配置已保存（当前未启用）");
+      onClose();
     } catch (e) {
       toast.err(`保存定时失败：${errText(e)}`);
     } finally {

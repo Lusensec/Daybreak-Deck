@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.8"
+APP_VERSION = "3.1.9"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.9":
+"""
+工作流定时执行体验优化：
+1、定时执行弹框点击保存后会先保存当前工作流，再写入定时配置，保存成功后自动关闭弹框
+2、全部工作流列表新增「定时设置」入口，可直接为任意工作流配置定时执行
+3、工作流列表行内展示定时表达式、启用状态与上次触发时间，保存或删除后自动刷新
+""",
     "v3.1.8":
 """
 节点交互与校验体验优化：

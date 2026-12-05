@@ -347,6 +347,14 @@
 .wf-card__main:hover .wf-card__name { color: var(--accent); }
 .wf-card__name { font-size: 14px; font-weight: 650; }
 .wf-card__meta { font-size: 11.5px; color: var(--muted); }
+.wf-card__schedule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.wf-card__schedule.is-on { color: var(--success); }
 .wf-card__actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
 .wf-empty {
