@@ -8,7 +8,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Braces, Check, ChevronDown, ChevronRight, Clock, Copy, Download, FileArchive, FileText, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Package, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Braces, Check, ChevronDown, ChevronRight, Clock, Copy, Download, FileArchive, FileText, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Package, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -1241,6 +1241,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     if (!base) return;
     const errs = await validateCurrent(buildWorkflow(base));
     if (errs.length === 0) toast.ok("校验通过");
+    else toast.err(errs[0] || "校验未通过");
   }
 
   async function handleRun() {
@@ -1282,7 +1283,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         return;
       }
       const ok = await startRun(base.id);
-      if (!ok) toast.err("启动运行失败，请查看错误信息");
+      if (!ok) toast.err(useWorkflowStore.getState().errors[0] || "启动运行失败，请查看错误信息");
     } finally {
       setRunBusy(false);
     }
@@ -1292,7 +1293,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     const base = useWorkflowStore.getState().current;
     if (!base) return;
     const ok = await startRun(base.id, inputs);
-    if (!ok) toast.err("启动运行失败，请查看错误信息");
+    if (!ok) toast.err(useWorkflowStore.getState().errors[0] || "启动运行失败，请查看错误信息");
   }
 
   async function handleStop() {
@@ -1343,6 +1344,17 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     };
     setNodes((ns) => [...ns, node]);
     setSelectedId(node.id);
+    markDirty();
+  }
+
+  /** 取消节点与画布中所有其它节点的连线 */
+  function unlinkNodes(ids: string[]) {
+    const del = new Set(ids);
+    if (!edges.some((e) => del.has(e.source) || del.has(e.target))) {
+      toast.info(ids.length > 1 ? "所选节点没有连线" : "该节点没有连线");
+      return;
+    }
+    setEdges((es) => es.filter((e) => !del.has(e.source) && !del.has(e.target)));
     markDirty();
   }
 
@@ -1734,6 +1746,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             ? () => { duplicateNode(nodeMenu.ids[0]); setNodeMenu(null); }
             : null}
           deletable={nodeMenu.ids.length > 0}
+          onUnlink={() => { unlinkNodes(nodeMenu.ids); setNodeMenu(null); }}
           onDelete={() => { deleteNodes(nodeMenu.ids); setNodeMenu(null); }}
           onClear={clearSelection}
           onClose={() => setNodeMenu(null)}
@@ -2066,12 +2079,13 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
 }
 
 /** ============ 节点右键菜单 ============ */
-function NodeContextMenu({ x, y, count, onDuplicate, deletable, onDelete, onClear, onClose }: {
+function NodeContextMenu({ x, y, count, onDuplicate, deletable, onUnlink, onDelete, onClear, onClose }: {
   x: number;
   y: number;
   count: number;
   onDuplicate: (() => void) | null;
   deletable: boolean;
+  onUnlink: () => void;
   onDelete: () => void;
   onClear: () => void;
   onClose: () => void;
@@ -2079,7 +2093,7 @@ function NodeContextMenu({ x, y, count, onDuplicate, deletable, onDelete, onClea
   const ref = useRef<HTMLDivElement | null>(null);
   useDismiss(ref, onClose);
   const left = Math.max(8, Math.min(x, window.innerWidth - 236));
-  const top = Math.max(8, Math.min(y, window.innerHeight - 220));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 250));
   return (
     <div className="wf-ctxmenu" ref={ref} style={{ left, top }} role="menu">
       <div className="wf-ctxmenu__title">
@@ -2090,6 +2104,9 @@ function NodeContextMenu({ x, y, count, onDuplicate, deletable, onDelete, onClea
           <Copy size={13} /> 复制节点
         </button>
       ) : null}
+      <button className="wf-ctxmenu__item" onClick={onUnlink}>
+        <Unlink size={13} /> 取消链接
+      </button>
       {deletable ? (
         <button className="wf-ctxmenu__item danger" onClick={onDelete}>
           <Trash2 size={13} /> 删除{count > 1 ? ` ${count} 个节点` : "节点"}
@@ -2305,6 +2322,11 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
     setSelectedId(node.id);
   }
 
+  /** 取消该节点与子画布中所有其它节点的连线 */
+  function unlinkNode(nodeId: string) {
+    setEdges((es) => es.filter((e) => e.source !== nodeId && e.target !== nodeId));
+  }
+
   function startDrag(e: React.PointerEvent<HTMLElement>) {
     if ((e.target as HTMLElement).closest("button, input, textarea, select")) return;
     e.preventDefault();
@@ -2427,6 +2449,7 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
             count={1}
             onDuplicate={() => { duplicateNode(nodeMenu.id); setNodeMenu(null); }}
             deletable
+            onUnlink={() => { unlinkNode(nodeMenu.id); setNodeMenu(null); }}
             onDelete={() => { removeNode(nodeMenu.id); setNodeMenu(null); }}
             onClear={() => { setSelectedId(null); setNodeMenu(null); }}
             onClose={() => setNodeMenu(null)}

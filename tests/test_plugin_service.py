@@ -226,3 +226,30 @@ def test_workflow_validate_and_execute_plugin_node(iso_root):
         {"plugin_id": "echo-plugin", "tool": "echo", "inputs": {"text": "直接调用"}},
         run)
     assert out["echo"] == "直接调用"
+
+
+def test_workflow_validate_skips_unreachable_plugin(iso_root):
+    """未接入开始节点的插件不会执行，缺少必填输入不应阻断运行。"""
+    _write_python_plugin(iso_root / "src-plugin")
+    ps.import_plugin(iso_root / "src-plugin")
+    wf = {
+        "version": 1,
+        "id": "wfplugin002",
+        "name": "孤立插件",
+        "nodes": [
+            {"id": "s", "type": "start", "x": 0, "y": 0, "data": {"variables": []}},
+            {"id": "p", "type": "plugin", "x": 0, "y": 0, "data": {
+                "plugin_id": "echo-plugin", "tool": "echo", "inputs": {}}},
+            {"id": "e", "type": "end", "x": 0, "y": 0, "data": {
+                "return_mode": "vars", "return_items": []}},
+        ],
+        "edges": [],
+    }
+    assert ws.validate_workflow(wf, check_tools=True) == []
+
+    # 接入主流程后，必填输入缺失必须被拦截
+    wf["edges"] = [
+        {"id": "e1", "source": "s", "target": "p"},
+        {"id": "e2", "source": "p", "target": "e"},
+    ]
+    assert any("缺少必填输入" in e for e in ws.validate_workflow(wf, check_tools=True))

@@ -357,9 +357,19 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
     if visited < len(known):
         errors.append("工作流存在环，无法按拓扑顺序执行")
 
+    # 运行前校验只针对从开始节点可达的节点：画布上未连线的孤立节点不会执行，
+    # 其必填项缺失不应阻断整条流程（与 _execute_run 的跳过逻辑保持一致）。
+    reachable = _reachable_from_starts(workflow) if check_tools else None
+
+    def _active(node: dict) -> bool:
+        nid = node.get("id")
+        return reachable is None or not isinstance(nid, str) or nid in reachable
+
     # 工具节点：data.menu/data.name 必填，可选校验工具真实存在
     for n in raw_nodes:
         if not isinstance(n, dict) or n.get("type") != "tool":
+            continue
+        if not _active(n):
             continue
         nid = n.get("id")
         data = n.get("data") if isinstance(n.get("data"), dict) else {}
@@ -376,6 +386,8 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
         from . import plugin_service
         for n in raw_nodes:
             if not isinstance(n, dict) or n.get("type") != "plugin":
+                continue
+            if not _active(n):
                 continue
             nid = n.get("id")
             data = n.get("data") if isinstance(n.get("data"), dict) else {}
@@ -423,6 +435,8 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
     }
     for n in raw_nodes:
         if not isinstance(n, dict):
+            continue
+        if not _active(n):
             continue
         ntype = str(n.get("type") or "")
         data = n.get("data") if isinstance(n.get("data"), dict) else {}

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.7"
+APP_VERSION = "3.1.8"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.8":
+"""
+节点交互与校验体验优化：
+1、节点右键菜单新增「取消链接」，可一键断开该节点与画布中所有其它节点的连线（支持多选与容器子画布）
+2、运行前必填校验只针对从开始节点可达的节点，未接入主流程的孤立节点不再因必填项缺失阻断运行
+3、校验失败与运行启动失败的具体错误现在会同步在右上角 Toast 提示
+""",
     "v3.1.7":
 """
 插件/代码/MCP 子进程黑框修复：
