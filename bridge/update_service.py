@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.3"
+APP_VERSION = "3.1.4"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.4":
+"""
+Skill 社区与模板：
+1、Skill 库新增「社区」页：接入 SkillHub 榜单（热门 / 趋势 / 精选 / 最新）与关键词搜索，详情展示作者、安装量、星标和主页
+2、支持社区 Skill 一键安装、覆盖安装与更新；已安装项显示「社区」来源与「已安装 / 可更新」状态
+3、社区 Skill 需要 API Key 时给出明确提示，安装记录来源、命名空间与版本，便于后续更新
+4、新增 Skill 模板下载，快速生成包含 SKILL.md 的标准包
+5、社区安装复用本地 Skill 的安全解压、路径校验与体积限制，并由后端代理请求以规避浏览器跨域限制
+""",
     "v3.1.3":
 """
 Agent 节点与扩展能力：

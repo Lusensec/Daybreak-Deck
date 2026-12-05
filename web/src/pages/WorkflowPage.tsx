@@ -25,7 +25,10 @@ import {
   type PluginMeta, type PluginTool,
 } from "../features/workflow/plugins";
 import { useKnowledgeStore, type KnowledgeBase } from "../features/workflow/knowledge";
-import { useSkillStore, type SkillDetail, type SkillMeta } from "../features/workflow/skills";
+import {
+  installSkillMarket, listSkillMarket, searchSkillMarket, useSkillStore,
+  type MarketSkill, type MarketTab, type SkillDetail, type SkillMeta,
+} from "../features/workflow/skills";
 import { useDraggable } from "../hooks/useDraggable";
 import { useMcpStore, type McpServer } from "../features/workflow/mcp";
 import "./WorkflowPage.css";
@@ -6260,7 +6263,17 @@ function PluginForm({ data, onChange }: {
   );
 }
 
-/** Skill 库：导入 / 新建 / 编辑 / 删除本地 Skill */
+const MARKET_TABS: Array<[MarketTab, string]> = [
+  ["hot", "热门"], ["trending", "趋势"], ["featured", "精选"], ["newest", "最新"],
+];
+
+function formatCount(value: number): string {
+  if (!value) return "0";
+  if (value >= 10000) return `${(value / 10000).toFixed(1)}万`;
+  return String(value);
+}
+
+/** Skill 库：本地 Skill 编辑 + SkillHub 社区安装 */
 function SkillLibraryModal({ onClose }: { onClose: () => void }) {
   const toast = useToast();
   const skills = useSkillStore((s) => s.skills);
@@ -6286,16 +6299,56 @@ function SkillLibraryModal({ onClose }: { onClose: () => void }) {
     create: false,
   });
 
+  const [view, setView] = useState<"local" | "market">("local");
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState<"zip" | "folder" | null>(null);
+
+  const [marketTab, setMarketTab] = useState<MarketTab>("hot");
+  const [marketQuery, setMarketQuery] = useState("");
+  const [marketSkills, setMarketSkills] = useState<MarketSkill[]>([]);
+  const [marketLoading, setMarketLoading] = useState(false);
+  const [marketError, setMarketError] = useState("");
+  const [marketSelected, setMarketSelected] = useState<MarketSkill | null>(null);
+  const [installing, setInstalling] = useState(false);
 
   const panelRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
   const { handleProps } = useDraggable(panelRef, headRef);
 
   useEffect(() => { void load(true); }, [load]);
+
+  useEffect(() => {
+    if (view !== "market") return;
+    let cancelled = false;
+    const keyword = marketQuery.trim();
+    const run = async () => {
+      setMarketLoading(true);
+      setMarketError("");
+      try {
+        const list = keyword
+          ? await searchSkillMarket(keyword, 40)
+          : await listSkillMarket(marketTab);
+        if (cancelled) return;
+        setMarketSkills(list);
+        setMarketSelected((cur) => {
+          if (!cur) return list[0] ?? null;
+          return list.find((s) => s.slug === cur.slug && s.namespace === cur.namespace)
+            ?? list[0] ?? null;
+        });
+      } catch (e) {
+        if (cancelled) return;
+        setMarketSkills([]);
+        setMarketSelected(null);
+        setMarketError(`加载社区失败：${errText(e)}`);
+      } finally {
+        if (!cancelled) setMarketLoading(false);
+      }
+    };
+    const timer = setTimeout(() => void run(), keyword ? 300 : 0);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [view, marketTab, marketQuery]);
 
   const patch = (value: Partial<Draft>) => setDraft((cur) => (cur ? { ...cur, ...value } : cur));
 
@@ -6390,113 +6443,275 @@ function SkillLibraryModal({ onClose }: { onClose: () => void }) {
     }
   }
 
+  async function installFromMarket(item: MarketSkill) {
+    const existing = skills.find((s) => s.id === item.id);
+    if (existing) {
+      const updating = existing.version !== item.version;
+      const ok = await confirmOpen({
+        title: updating ? "更新 Skill？" : "重新安装 Skill？",
+        message: `本地已存在「${existing.name}」v${existing.version}，将下载 v${item.version || "-"} 并覆盖。`,
+        confirmText: updating ? "更新" : "覆盖安装",
+      });
+      if (!ok) return;
+    }
+    setInstalling(true);
+    try {
+      const detail = await installSkillMarket({
+        slug: item.slug,
+        namespace: item.namespace,
+        version: item.version,
+        force: Boolean(existing),
+        name: item.name,
+        summary: item.description,
+        author: item.author,
+        homepage: item.homepage,
+        requires_api_key: item.requires_api_key,
+      });
+      toast.ok(`已安装：${detail?.name || item.name}`);
+      await load(true);
+    } catch (e) {
+      toast.err(`安装 Skill 失败：${errText(e)}`);
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  const installedEntry = marketSelected
+    ? skills.find((s) => s.id === marketSelected.id)
+    : undefined;
+
   return (
     <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={panelRef} className="wf-pluginlib wf-mcplib" role="dialog" aria-modal="true">
         <div ref={headRef} className="wf-pluginlib__head" {...handleProps}>
           <div className="wf-pluginlib__heading"><Sparkles size={16} /> Skill 库</div>
+          <div className="wf-pluginlib__headtabs">
+            <button className={`wf-pluginlib__headtab${view === "local" ? " is-active" : ""}`}
+              onClick={() => setView("local")}>已配置</button>
+            <button className={`wf-pluginlib__headtab${view === "market" ? " is-active" : ""}`}
+              onClick={() => setView("market")}>社区</button>
+          </div>
           <button className="prompt-dialog__close" title="关闭" onClick={onClose}><X size={14} /></button>
         </div>
         <div className="wf-pluginlib__body">
-          <aside className="wf-pluginlib__side">
-            <div className="wf-pluginlib__search">
-              <Search size={13} />
-              <input value={query} placeholder="搜索 Skill…" spellCheck={false}
-                onChange={(e) => setQuery(e.target.value)} />
-            </div>
-            <button className="wf-pluginlib__import" disabled={busy} onClick={() => setDraft(emptyDraft())}>
-              <Plus size={13} /> 新建 Skill
-            </button>
-            <button className="wf-pluginlib__import" disabled={importing !== null} onClick={() => void doImport("zip")}>
-              {importing === "zip" ? <Loader2 size={13} className="spin" /> : <FileArchive size={13} />} 导入 zip 包
-            </button>
-            <button className="wf-pluginlib__import" disabled={importing !== null} onClick={() => void doImport("folder")}>
-              {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />} 导入文件夹
-            </button>
-            <a className="wf-pluginlib__import" href={apiUrl("/api/skill-template.zip")}
-              download="daybreak-skill-template.zip" title="下载包含 SKILL.md 的 Skill 模板">
-              <Download size={13} /> 下载模板
-            </a>
-            <div className="wf-pluginlib__navtitle">已配置</div>
-            {visible.length === 0 ? (
-              <div className="wf-pluginlib__empty">
-                {loading ? <><Loader2 size={14} className="spin" /> 读取中…</> : (skills.length === 0 ? "暂无 Skill" : "没有匹配的 Skill")}
-              </div>
-            ) : visible.map((skill) => (
-              <button
-                key={skill.id}
-                className={`wf-pluginlib__nav${!draft?.create && draft?.id === skill.id ? " is-active" : ""}`}
-                onClick={() => void selectSkill(skill)}
-              >
-                <span>{skill.name}</span>
-                <em>{skill.category}</em>
-              </button>
-            ))}
-          </aside>
-          <section className="wf-pluginlib__main">
-            {!draft ? (
-              <div className="wf-pluginlib__empty">选择左侧 Skill 进行编辑，或点击「新建 Skill」。</div>
-            ) : (
-              <div className="wf-mcpform">
-                <div className="wf-mcpform__grid">
-                  <label>
-                    <span>名称</span>
-                    <input className="wf-input wf-input--sm" value={draft.name}
-                      placeholder="例如 代码审查规范"
-                      onChange={(e) => patch({ name: e.target.value })} />
-                  </label>
-                  <label>
-                    <span>ID</span>
-                    <input className="wf-input wf-input--sm" value={draft.id} spellCheck={false}
-                      placeholder="例如 code-review" disabled={!draft.create}
-                      onChange={(e) => patch({ id: e.target.value })} />
-                  </label>
+          {view === "local" ? (
+            <>
+              <aside className="wf-pluginlib__side">
+                <div className="wf-pluginlib__search">
+                  <Search size={13} />
+                  <input value={query} placeholder="搜索 Skill…" spellCheck={false}
+                    onChange={(e) => setQuery(e.target.value)} />
                 </div>
-                <div className="wf-mcpform__grid">
-                  <label>
-                    <span>分类</span>
-                    <input className="wf-input wf-input--sm" value={draft.category}
-                      onChange={(e) => patch({ category: e.target.value })} />
-                  </label>
-                  <label>
-                    <span>版本</span>
-                    <input className="wf-input wf-input--sm" value={draft.version}
-                      onChange={(e) => patch({ version: e.target.value })} />
-                  </label>
-                </div>
-                <label className="wf-mcpform__full">
-                  <span>描述</span>
-                  <input className="wf-input wf-input--sm" value={draft.description}
-                    placeholder="说明该 Skill 适用的场景与触发条件"
-                    onChange={(e) => patch({ description: e.target.value })} />
-                </label>
-                <label className="wf-mcpform__full">
-                  <span>作者</span>
-                  <input className="wf-input wf-input--sm" value={draft.author}
-                    onChange={(e) => patch({ author: e.target.value })} />
-                </label>
-                <label className="wf-mcpform__full">
-                  <span>指令正文（Markdown）</span>
-                  <textarea className="wf-input" rows={14} value={draft.body} spellCheck={false}
-                    placeholder="写下给 Agent 的领域知识、操作规程或输出要求"
-                    onChange={(e) => patch({ body: e.target.value })} />
-                </label>
-                <div className="wf-mcpform__actions">
-                  <button className="wf-btn primary" disabled={busy} onClick={() => void save()}>
-                    保存
+                <button className="wf-pluginlib__import" disabled={busy} onClick={() => setDraft(emptyDraft())}>
+                  <Plus size={13} /> 新建 Skill
+                </button>
+                <button className="wf-pluginlib__import" disabled={importing !== null} onClick={() => void doImport("zip")}>
+                  {importing === "zip" ? <Loader2 size={13} className="spin" /> : <FileArchive size={13} />} 导入 zip 包
+                </button>
+                <button className="wf-pluginlib__import" disabled={importing !== null} onClick={() => void doImport("folder")}>
+                  {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />} 导入文件夹
+                </button>
+                <a className="wf-pluginlib__import" href={apiUrl("/api/skill-template.zip")}
+                  download="daybreak-skill-template.zip" title="下载包含 SKILL.md 的 Skill 模板">
+                  <Download size={13} /> 下载模板
+                </a>
+                <div className="wf-pluginlib__navtitle">已配置</div>
+                {visible.length === 0 ? (
+                  <div className="wf-pluginlib__empty">
+                    {loading ? <><Loader2 size={14} className="spin" /> 读取中…</> : (skills.length === 0 ? "暂无 Skill" : "没有匹配的 Skill")}
+                  </div>
+                ) : visible.map((skill) => (
+                  <button
+                    key={skill.id}
+                    className={`wf-pluginlib__nav${!draft?.create && draft?.id === skill.id ? " is-active" : ""}`}
+                    onClick={() => void selectSkill(skill)}
+                  >
+                    <span>{skill.name}</span>
+                    <em>{skill.market ? "社区" : skill.category}</em>
                   </button>
-                  {!draft.create ? (
-                    <button className="wf-btn danger" disabled={busy} onClick={() => void remove()}>
-                      删除
+                ))}
+              </aside>
+              <section className="wf-pluginlib__main">
+                {!draft ? (
+                  <div className="wf-pluginlib__empty">选择左侧 Skill 进行编辑，或点击「新建 Skill」。</div>
+                ) : (
+                  <div className="wf-mcpform">
+                    <div className="wf-mcpform__grid">
+                      <label>
+                        <span>名称</span>
+                        <input className="wf-input wf-input--sm" value={draft.name}
+                          placeholder="例如 代码审查规范"
+                          onChange={(e) => patch({ name: e.target.value })} />
+                      </label>
+                      <label>
+                        <span>ID</span>
+                        <input className="wf-input wf-input--sm" value={draft.id} spellCheck={false}
+                          placeholder="例如 code-review" disabled={!draft.create}
+                          onChange={(e) => patch({ id: e.target.value })} />
+                      </label>
+                    </div>
+                    <div className="wf-mcpform__grid">
+                      <label>
+                        <span>分类</span>
+                        <input className="wf-input wf-input--sm" value={draft.category}
+                          onChange={(e) => patch({ category: e.target.value })} />
+                      </label>
+                      <label>
+                        <span>版本</span>
+                        <input className="wf-input wf-input--sm" value={draft.version}
+                          onChange={(e) => patch({ version: e.target.value })} />
+                      </label>
+                    </div>
+                    <label className="wf-mcpform__full">
+                      <span>描述</span>
+                      <input className="wf-input wf-input--sm" value={draft.description}
+                        placeholder="说明该 Skill 适用的场景与触发条件"
+                        onChange={(e) => patch({ description: e.target.value })} />
+                    </label>
+                    <label className="wf-mcpform__full">
+                      <span>作者</span>
+                      <input className="wf-input wf-input--sm" value={draft.author}
+                        onChange={(e) => patch({ author: e.target.value })} />
+                    </label>
+                    <label className="wf-mcpform__full">
+                      <span>指令正文（Markdown）</span>
+                      <textarea className="wf-input" rows={14} value={draft.body} spellCheck={false}
+                        placeholder="写下给 Agent 的领域知识、操作规程或输出要求"
+                        onChange={(e) => patch({ body: e.target.value })} />
+                    </label>
+                    <div className="wf-mcpform__actions">
+                      <button className="wf-btn primary" disabled={busy} onClick={() => void save()}>
+                        保存
+                      </button>
+                      {!draft.create ? (
+                        <button className="wf-btn danger" disabled={busy} onClick={() => void remove()}>
+                          删除
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="wf-pluginlib__hint">
+                      Skill 仅作为提示词注入 Agent，不会执行目录中的脚本；ZIP 包根目录需包含 SKILL.md。
+                      {draft && !draft.create && skills.find((s) => s.id === draft.id)?.market ? " 该 Skill 来自 SkillHub 社区。" : ""}
+                    </div>
+                  </div>
+                )}
+              </section>
+            </>
+          ) : (
+            <>
+              <aside className="wf-pluginlib__side wf-pluginlib__side--market">
+                <div className="wf-pluginlib__search">
+                  <Search size={13} />
+                  <input value={marketQuery} placeholder="搜索社区 Skill…" spellCheck={false}
+                    onChange={(e) => setMarketQuery(e.target.value)} />
+                </div>
+                <div className="wf-pluginlib__navtitle">榜单</div>
+                <div className="wf-market-tabs">
+                  {MARKET_TABS.map(([key, label]) => (
+                    <button
+                      key={key}
+                      className={`wf-market-tab${!marketQuery.trim() && marketTab === key ? " is-active" : ""}`}
+                      onClick={() => { setMarketQuery(""); setMarketTab(key); }}
+                    >{label}</button>
+                  ))}
+                </div>
+                <div className="wf-pluginlib__navtitle">
+                  {marketQuery.trim() ? "搜索结果" : "推荐"}
+                </div>
+                {marketLoading ? (
+                  <div className="wf-pluginlib__empty"><Loader2 size={14} className="spin" /> 加载中…</div>
+                ) : marketError ? (
+                  <div className="wf-pluginlib__empty">{marketError}</div>
+                ) : marketSkills.length === 0 ? (
+                  <div className="wf-pluginlib__empty">暂无 Skill</div>
+                ) : marketSkills.map((item) => {
+                  const installed = skills.find((s) => s.id === item.id);
+                  const active = marketSelected?.slug === item.slug
+                    && marketSelected?.namespace === item.namespace;
+                  return (
+                    <button
+                      key={`${item.namespace}/${item.slug}`}
+                      className={`wf-market-card${active ? " is-active" : ""}`}
+                      onClick={() => setMarketSelected(item)}
+                    >
+                      <div className="wf-market-card__top">
+                        <span className="wf-market-card__name">{item.name}</span>
+                        {installed ? (
+                          <span className="wf-market-badge wf-market-badge--tag">
+                            {installed.version === item.version ? "已安装" : "可更新"}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="wf-market-card__desc">{item.description || "暂无简介"}</div>
+                      <div className="wf-market-card__meta">
+                        <span>{item.author || "未知作者"}</span>
+                        <span>{formatCount(item.installs)} 安装</span>
+                        <span>v{item.version || "-"}</span>
+                      </div>
                     </button>
-                  ) : null}
-                </div>
-                <div className="wf-pluginlib__hint">
-                  Skill 仅作为提示词注入 Agent，不会执行目录中的脚本；ZIP 包根目录需包含 SKILL.md。
-                </div>
-              </div>
-            )}
-          </section>
+                  );
+                })}
+              </aside>
+              <section className="wf-pluginlib__main">
+                {!marketSelected ? (
+                  <div className="wf-pluginlib__empty">选择左侧社区 Skill 查看详情。</div>
+                ) : (
+                  <div className="wf-market-detail">
+                    <div className="wf-market-detail__top">
+                      <div className="wf-market-detail__icon">
+                        {marketSelected.icon ? (
+                          <img src={marketSelected.icon} alt=""
+                            onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                        ) : <Sparkles size={22} />}
+                      </div>
+                      <div>
+                        <div className="wf-market-detail__title">{marketSelected.name}</div>
+                        <div className="wf-market-detail__sub">
+                          <span>{marketSelected.namespace_label || marketSelected.namespace || "SkillHub"}</span>
+                          <span>v{marketSelected.version || "-"}</span>
+                          {marketSelected.category ? (
+                            <span className="wf-market-badge">{marketSelected.category}</span>
+                          ) : null}
+                          {marketSelected.requires_api_key ? (
+                            <span className="wf-market-badge wf-market-badge--warn">需 API Key</span>
+                          ) : null}
+                          {marketSelected.source ? (
+                            <span className="wf-market-badge">{marketSelected.source}</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="wf-market-detail__stats">
+                      <span>{marketSelected.author || "未知作者"}</span>
+                      <span>{formatCount(marketSelected.installs)} 次安装</span>
+                      <span>{formatCount(marketSelected.stars)} 星</span>
+                    </div>
+                    <div className="wf-market-detail__desc">
+                      {marketSelected.description || "暂无简介"}
+                    </div>
+                    {marketSelected.homepage ? (
+                      <a className="wf-market-detail__link" href={marketSelected.homepage}
+                        target="_blank" rel="noreferrer">查看主页</a>
+                    ) : null}
+                    <div className="wf-market-detail__actions">
+                      <button className="wf-btn primary" disabled={installing}
+                        onClick={() => void installFromMarket(marketSelected)}>
+                        {installing ? "安装中…" : (installedEntry
+                          ? (installedEntry.version === marketSelected.version
+                            ? "重新安装" : `更新到 v${marketSelected.version || "-"}`)
+                          : "安装")}
+                      </button>
+                      {installedEntry ? (
+                        <span className="wf-market-badge wf-market-badge--tag">
+                          已安装 v{installedEntry.version}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
         </div>
       </div>
     </div>

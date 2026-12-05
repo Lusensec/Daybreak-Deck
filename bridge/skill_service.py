@@ -21,6 +21,7 @@ Skill 只作为提示词内容注入 Agent，不会执行目录中的脚本。
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import shutil
@@ -114,6 +115,18 @@ def _render_skill_md(meta: dict, body: str) -> str:
 
 # ============================ 读取 / 查询 ============================
 
+def _read_market_meta(folder: Path) -> dict:
+    """读取社区安装写入的 _market.json（本地 Skill 没有该文件）。"""
+    path = folder / "_market.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _read_skill(folder: Path, *, detail: bool = False) -> dict:
     md = folder / "SKILL.md"
     if not md.is_file():
@@ -123,27 +136,45 @@ def _read_skill(folder: Path, *, detail: bool = False) -> dict:
     except OSError as e:
         raise SkillError("SKILL_INVALID", f"读取 SKILL.md 失败：{e}") from None
     meta, body = _parse_frontmatter(text)
+    market = _read_market_meta(folder)
     files: list[str] = []
     if detail:
         for item in sorted(folder.rglob("*")):
             if item.is_file():
                 rel = item.relative_to(folder).as_posix()
-                if rel != "SKILL.md":
+                if rel not in ("SKILL.md", "_market.json", "_meta.json"):
                     files.append(rel)
     stamp = ""
     try:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(md.stat().st_mtime))
     except OSError:
         pass
+    # 社区来源：displayName / summary / 版本以 _market.json 为准（SkillHub frontmatter 中 name 是英文）
+    name = str(market.get("displayName") or "").strip() or str(meta.get("name") or "").strip()
+    description = (str(market.get("summary") or "").strip()
+                   or str(meta.get("description") or "").strip())
+    version = (str(market.get("version") or "").strip()
+               or str(meta.get("version") or "").strip() or "1.0.0")
+    author = str(market.get("publisher") or "").strip() or str(meta.get("author") or "").strip()
     data = {
         "id": folder.name,
-        "name": str(meta.get("name") or "").strip() or folder.name,
-        "description": str(meta.get("description") or "").strip(),
-        "version": str(meta.get("version") or "").strip() or "1.0.0",
+        "name": name or folder.name,
+        "description": description,
+        "version": version,
         "category": str(meta.get("category") or "").strip() or "未分类",
-        "author": str(meta.get("author") or "").strip() or "本地用户",
+        "author": author or "本地用户",
         "updated_at": stamp,
         "file_count": len(files),
+        "market": ({
+            "slug": str(market.get("slug") or ""),
+            "namespace": str(market.get("namespace") or ""),
+            "version": str(market.get("version") or ""),
+            "source": str(market.get("source") or "skillhub"),
+            "homepage": str(market.get("homepage") or ""),
+            "publisher": str(market.get("publisher") or ""),
+            "requires_api_key": bool(market.get("requires_api_key")),
+            "installed_at": str(market.get("installed_at") or ""),
+        } if market else None),
     }
     if detail:
         data["content"] = body.strip()

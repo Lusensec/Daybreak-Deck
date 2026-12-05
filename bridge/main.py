@@ -62,6 +62,7 @@ from . import plugin_service
 from . import mcp_client
 from . import knowledge_service
 from . import skill_service
+from . import skill_market
 from .tray import start_tray
 
 # ---- 端口探测（8765..8770）----
@@ -486,6 +487,36 @@ def _register_builtin_commands() -> None:
     _bus.register("skill.import", _skill_import)
     _bus.register("skill.save", _skill_save)
     _bus.register("skill.delete", _skill_delete)
+
+    # ---- Skill 社区（SkillHub 代理：榜单 / 搜索 / 安装）----
+    async def _skill_market_list(p, _ws) -> dict:
+        return {"skills": await asyncio.to_thread(
+            _skill_call, skill_market.list_market, str(p.get("tab", "hot")))}
+
+    async def _skill_market_search(p, _ws) -> dict:
+        try:
+            limit = int(p.get("limit") or 30)
+        except (TypeError, ValueError):
+            limit = 30
+        return {"skills": await asyncio.to_thread(
+            _skill_call, skill_market.search_market, str(p.get("q", "")), limit)}
+
+    async def _skill_market_install(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _skill_call, skill_market.install_market,
+            str(p.get("slug", "")), str(p.get("namespace", "")),
+            str(p.get("version", "")), bool(p.get("force")),
+            display_name=str(p.get("name", "")),
+            summary=str(p.get("summary", "")),
+            author=str(p.get("author", "")),
+            homepage=str(p.get("homepage", "")),
+            requires_api_key=bool(p.get("requires_api_key")))
+        await _bus.broadcast("skill.changed", {})
+        return result
+
+    _bus.register("skill.market.list", _skill_market_list)
+    _bus.register("skill.market.search", _skill_market_search)
+    _bus.register("skill.market.install", _skill_market_install)
 
     # ---- 外部 MCP 服务（config/mcp_servers.json）----
     def _mcp_call(fn, *a, **kw):
