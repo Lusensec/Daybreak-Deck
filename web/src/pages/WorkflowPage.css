@@ -172,6 +172,72 @@
 .wf-picker__new input { flex: 1 1 auto; }
 .wf-picker__new .wf-btn { flex: 0 0 auto; height: 34px; }
 
+/* ---- 工作流节点：目标选择器（高于添加节点菜单，避免被遮挡） ---- */
+.wf-workflowpick-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 4100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(12, 18, 28, 0.48);
+  backdrop-filter: blur(2px);
+  animation: wf-fade 0.14s ease-out;
+}
+.wf-workflowpick { width: min(560px, calc(100vw - 40px)); }
+.wf-workflowpick .wf-picker__item .wf-picker__meta { white-space: nowrap; }
+
+/* ---- 工作流节点属性表单 ---- */
+.wf-wftarget {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+}
+.wf-wftarget__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12px;
+}
+.wf-wftarget__warn {
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, var(--error) 45%, var(--border));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--error) 10%, transparent);
+  color: var(--error);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.wf-wfmap__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 11.5px;
+}
+.wf-wfmap__type {
+  color: var(--muted);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-wfmap__req {
+  color: var(--muted);
+  font-size: 10.5px;
+  text-align: center;
+  white-space: nowrap;
+}
+
 /* ---- 顶部信息条（仅展示名称/状态，操作统一放画布底部工具栏） ---- */
 .wf-topbar {
   display: flex;
@@ -588,6 +654,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-props__empty { color: var(--muted); font-size: 12px; line-height: 1.7; padding: 6px 2px; }
 .wf-props__hint {
+  flex: 0 0 auto;
   padding: 7px 9px;
   border: 1px dashed var(--border);
   border-radius: 7px;
@@ -603,6 +670,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   border-radius: 9px;
   background: var(--bg);
   overflow: hidden;
+  flex: 0 0 auto;
 }
 .wf-iosummary__head {
   padding: 7px 10px;
@@ -615,10 +683,29 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-iosummary__block + .wf-iosummary__block { border-top: 1px solid var(--border); }
 .wf-iosummary__label {
-  padding: 6px 10px 2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: 10px;
   font-weight: 700;
   color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.wf-iosummary__label:hover { color: var(--text); }
+.wf-iosummary__count {
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  font-size: 9.5px;
+  font-family: var(--font-mono);
 }
 .wf-iosummary__list { display: flex; flex-direction: column; padding: 0 6px 6px; }
 .wf-iosummary__item {
@@ -629,7 +716,15 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   border-radius: 5px;
 }
 .wf-iosummary__item:hover { background: var(--entry-bg); }
-.wf-iosummary__name { color: var(--text); font-size: 11.5px; font-family: var(--font-mono); }
+.wf-iosummary__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+}
 .wf-iosummary__type {
   margin-left: auto;
   padding: 0 5px;
@@ -2128,6 +2223,142 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   color: var(--muted);
   font-size: 10px;
   line-height: 1.7;
+}
+/* 变量选择菜单：作用域分组与上游节点之间的横实线 */
+.wf-gemenu__sep {
+  height: 0;
+  margin: 5px 4px;
+  border-top: 1px solid var(--border);
+}
+.wf-gemenu__subhead {
+  padding: 5px 8px 3px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+/* 二级列表首项「配置变量」入口 */
+.wf-gemenu__config { color: var(--accent); }
+.wf-gemenu__config:hover {
+  background: var(--accent-lo);
+  color: var(--accent);
+}
+
+/* ============ 变量配置模态框（全局 / 局部） ============ */
+.wf-varmodal-mask {
+  position: fixed;
+  inset: 0;
+  /* 高于变量菜单（.wf-gemenu 为 4500），确保配置入口的弹出层在菜单之上 */
+  z-index: 6000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.42);
+}
+.wf-varmodal {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, 94vw);
+  max-height: min(700px, 88vh);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+  animation: wf-pop 0.14s ease-out;
+}
+.wf-varmodal__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  height: 46px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+}
+.wf-varmodal__head svg { color: var(--accent); }
+.wf-varmodal__head strong { flex: 1; }
+.wf-varmodal__head .prompt-dialog__close {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.wf-varmodal__head .prompt-dialog__close:hover { background: var(--heading-active); color: var(--text); }
+.wf-varmodal__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px;
+}
+.wf-varmodal__hint {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.wf-varmodal__table {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wf-varmodal__row {
+  display: grid;
+  grid-template-columns: 1.1fr 128px 1.6fr 1.1fr 30px;
+  gap: 8px;
+  align-items: start;
+}
+.wf-varmodal__row--head {
+  align-items: center;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.wf-varmodal__json {
+  min-height: 54px;
+  resize: vertical;
+  font-family: var(--font-mono);
+  line-height: 1.5;
+}
+.wf-varmodal__del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s;
+}
+.wf-varmodal__del:hover { border-color: var(--error); color: var(--error); }
+.wf-varmodal__add { align-self: flex-start; }
+.wf-varmodal__errors {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, #f04438 40%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, #f04438 8%, transparent);
+  color: var(--error);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.wf-varmodal__errors ul { margin: 0; padding-left: 16px; }
+.wf-varmodal__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
 }
 
 /* ============ AI 模型节点 ============ */

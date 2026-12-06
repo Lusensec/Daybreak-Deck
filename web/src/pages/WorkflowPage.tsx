@@ -9,7 +9,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { Braces, Check, ChevronDown, ChevronRight, Clock, Copy, Download, FileArchive, FileText, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Package, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
-import { sendCommand, apiUrl, bridgeToken } from "../services/ws";
+import { sendCommand, apiUrl, bridgeToken, subscribeEvent } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
 import { promptOpen } from "../components/PromptDialog";
@@ -17,11 +17,12 @@ import { confirmOpen } from "../components/ConfirmDialog";
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
 import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
-import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowViewport } from "../features/workflow/store";
+import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport } from "../features/workflow/store";
+import { useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
 import { useWorkflowTabs } from "../features/workflow/tabs";
 import {
-  mergedInputsOf, outputTypesOf, savedDefaultsOf, usePluginStore,
+  inputTypesOf, mergedInputsOf, outputTypesOf, savedDefaultsOf, usePluginStore,
   type PluginMeta, type PluginTool,
 } from "../features/workflow/plugins";
 import { useKnowledgeStore, type KnowledgeBase } from "../features/workflow/knowledge";
@@ -32,7 +33,7 @@ import {
 import { useDraggable } from "../hooks/useDraggable";
 import { useMcpStore, type McpServer } from "../features/workflow/mcp";
 import { useSubagentStore, type SubagentConfig } from "../features/workflow/subagents";
-import { readWorkflowUiPrefs, writeWorkflowUiPrefs } from "../features/workflow/uiPrefs";
+import { clampPropsWidth, readWorkflowUiPrefs, updateWorkflowUiPrefs } from "../features/workflow/uiPrefs";
 import "./WorkflowPage.css";
 
 type FlowEdge = Edge;
@@ -140,6 +141,8 @@ interface VarGroup {
 const NODE_OUTPUT_FIELDS: Record<string, string[]> = {
   start: [],
   end: [],
+  // 工作流节点输出由目标工作流结束节点决定，运行前读取 data.output_types
+  workflow: [],
   code: ["stdout", "stderr", "exit_code"],
   if: ["result", "branch"],
   loop: ["count", "results", "last"],
@@ -207,6 +210,22 @@ function inputFieldType(type: string, field: string, data: Record<string, unknow
     }
     return "string";
   }
+  if (type === "workflow") {
+    for (const row of Array.isArray(data.inputs) ? data.inputs : []) {
+      if (row && typeof row === "object") {
+        const o = row as Record<string, unknown>;
+        if (String(o.name ?? "").trim() === field) return normalizeVarType(String(o.type ?? "string"));
+      }
+    }
+    return "string";
+  }
+  if (type === "plugin") {
+    const types = data.input_types && typeof data.input_types === "object"
+      ? data.input_types as Record<string, unknown>
+      : {};
+    const raw = types[field];
+    return raw == null ? undefined : normalizeVarType(String(raw));
+  }
   const defaults = AI_INPUT_DEFAULTS[type];
   if (!defaults) return undefined;
   const overrides = data.input_types;
@@ -235,10 +254,25 @@ const RESERVED_DATA_KEYS = new Set([
   "plugin_description", "icon_path", "workspace", "tool_params",
 ]);
 
-/** 节点「输入变量」：start 为声明的运行参数，其余为参与运行的参数字段名 */
+/** 节点「输入变量」：start 为声明的运行参数，workflow 为目标工作流输入，其余为参与运行的参数字段名 */
 function nodeInputFields(type: string, data: Record<string, unknown>): string[] {
   if (type === "start") {
     return parseStartVars(data).map((v) => v.name).filter(Boolean);
+  }
+  if (type === "workflow") {
+    const out = new Set<string>();
+    for (const row of Array.isArray(data.inputs) ? data.inputs : []) {
+      if (!row || typeof row !== "object") continue;
+      const name = String((row as Record<string, unknown>).name ?? "").trim();
+      if (name) out.add(name);
+    }
+    return [...out];
+  }
+  if (type === "plugin") {
+    const inputs = data.inputs && typeof data.inputs === "object" && !Array.isArray(data.inputs)
+      ? data.inputs as Record<string, unknown>
+      : {};
+    return Object.keys(inputs);
   }
   return Object.keys(data).filter((k) => !k.startsWith("__") && !RESERVED_DATA_KEYS.has(k));
 }
@@ -313,6 +347,11 @@ function nodeOutputFields(type: string, data: Record<string, unknown>): string[]
   }
   if (type === "code") {
     for (const p of collectCodeOutputRows(data.output_vars).keys()) fields.add(p);
+  }
+  if (data.output_types && typeof data.output_types === "object") {
+    for (const name of Object.keys(data.output_types as Record<string, unknown>)) {
+      if (name) fields.add(name);
+    }
   }
   return [...fields];
 }
@@ -454,7 +493,9 @@ function collectUpstreamVars(
       const type = String(n.type ?? "");
       const label = type === "plugin"
         ? (str(n.data.plugin_name) || "插件")
-        : (NODE_META[type as WorkflowNodeType]?.label ?? (type || "节点"));
+        : type === "workflow"
+          ? (str(n.data.workflow_name) || "工作流")
+          : (NODE_META[type as WorkflowNodeType]?.label ?? (type || "节点"));
       // 开始节点：声明变量即已注册变量，直接列出（含类型）
       if (type === "start") {
         const vars = parseStartVars(n.data);
@@ -489,6 +530,16 @@ function collectUpstreamVars(
         for (const [p, t] of collectCodeOutputRows(n.data.output_vars)) {
           fields.add(p);
           typeMap.set(p, t);
+        }
+      }
+      // 工作流节点：读取目标工作流结束节点生成的输出类型，运行前即可引用
+      if (type === "workflow") {
+        const outputs = n.data.output_types;
+        if (outputs && typeof outputs === "object") {
+          for (const [f, t] of Object.entries(outputs as Record<string, unknown>)) {
+            fields.add(f);
+            typeMap.set(f, normalizeVarType(String(t ?? "string")));
+          }
         }
       }
       // 插件节点：优先使用保存的输出类型；缺失时从插件清单实时回填
@@ -554,6 +605,19 @@ function collectUpstreamVars(
 
 const VarContext = createContext<VarGroup[]>([]);
 
+/** 作用域变量上下文：全局变量跨工作流共享，局部变量属于当前画布 */
+interface ScopeVarsValue {
+  globals: WorkflowVariable[];
+  locals: WorkflowVariable[];
+  onConfigure: (scope: "global" | "local") => void;
+}
+
+const ScopeVarsContext = createContext<ScopeVarsValue>({
+  globals: [],
+  locals: [],
+  onConfigure: () => {},
+});
+
 /** 开始节点输入变量定义 */
 export type StartVarDef = { name: string; type?: string; required?: boolean; value?: string };
 
@@ -586,6 +650,51 @@ function collectStartVars(nodes: { type?: string | null; data?: unknown }[]): St
     }
   }
   return out;
+}
+
+/** 工作流节点的输入映射项 */
+interface WorkflowInputDef {
+  name: string;
+  type: string;
+  value: string;
+  required?: boolean;
+}
+
+/** 从目标工作流所有开始节点生成输入映射（同名去重，值留空） */
+function workflowInputDefs(wf: Workflow): WorkflowInputDef[] {
+  const out: WorkflowInputDef[] = [];
+  const seen = new Set<string>();
+  for (const n of Array.isArray(wf.nodes) ? wf.nodes : []) {
+    if (n.type !== "start") continue;
+    for (const v of parseStartVars(n.data)) {
+      if (!v.name || seen.has(v.name)) continue;
+      seen.add(v.name);
+      out.push({ name: v.name, type: normalizeVarType(v.type || "string"), value: "", required: !!v.required });
+    }
+  }
+  return out;
+}
+
+/** 从目标工作流所有结束节点生成输出预览（同名后者覆盖） */
+function workflowOutputTypes(wf: Workflow): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const n of Array.isArray(wf.nodes) ? wf.nodes : []) {
+    if (n.type !== "end") continue;
+    for (const [name, type] of endOutputTypeMap(n.data)) out[name] = type;
+  }
+  return out;
+}
+
+/** 合并目标输入与已有映射：按名称保留已填写的值 */
+function mergeWorkflowInputs(target: WorkflowInputDef[], current: unknown): WorkflowInputDef[] {
+  const rows = (Array.isArray(current) ? current : []) as Record<string, unknown>[];
+  const values = new Map<string, string>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const name = String(row.name ?? "").trim();
+    if (name) values.set(name, typeof row.value === "string" ? row.value : String(row.value ?? ""));
+  }
+  return target.map((item) => ({ ...item, value: values.get(item.name) ?? "" }));
 }
 
 /** 在光标处插入变量 token（无焦点时追加到末尾） */
@@ -1032,7 +1141,15 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   } | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
   const [pluginLib, setPluginLib] = useState<typeof picker>(null);
+  /** 工作流选择器：记住添加节点面板位置，选中目标后在该位置落节点 */
+  const [workflowPicker, setWorkflowPicker] = useState<typeof picker>(null);
   const [subflow, setSubflow] = useState<{ nodeId: string } | null>(null);
+  /** 画布局部变量（随工作流 JSON 顶层 variables 保存） */
+  const [localVars, setLocalVars] = useState<WorkflowVariable[]>(() => workflow.variables ?? []);
+  /** 变量配置模态框作用域：null 表示未打开 */
+  const [varModal, setVarModal] = useState<"global" | "local" | null>(null);
+  const globalVars = useGlobalVarStore((s) => s.variables);
+  const loadGlobalVars = useGlobalVarStore((s) => s.load);
   const instRef = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<WorkflowViewport>(workflow.viewport);
@@ -1041,22 +1158,32 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const nodeDragRef = useRef(false);
   const moveRafRef = useRef<number>(0);
 
-  /** 恢复的工具栏位置可能来自更大的窗口，挂载/窗口变化时重新夹取到画布内 */
+  /** 恢复的工具栏位置可能来自更大的窗口；挂载、窗口或画布/工具栏尺寸变化时重新夹取到画布内 */
   useEffect(() => {
+    let raf = 0;
     const apply = () => {
-      const cur = uiPrefsRef.current.toolbarOffset;
-      const next = clampToolbarOffset(cur);
-      if (next.x === cur.x && next.y === cur.y) return;
-      toolbarOffsetRef.current = next;
-      uiPrefsRef.current = { ...uiPrefsRef.current, toolbarOffset: next };
-      setToolbarOffset(next);
-      writeWorkflowUiPrefs(uiPrefsRef.current);
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => {
+        const cur = uiPrefsRef.current.toolbarOffset;
+        const next = clampToolbarOffset(cur);
+        if (next.x === cur.x && next.y === cur.y) return;
+        toolbarOffsetRef.current = next;
+        uiPrefsRef.current = { ...uiPrefsRef.current, toolbarOffset: next };
+        setToolbarOffset(next);
+        updateWorkflowUiPrefs({ toolbarOffset: next });
+      });
     };
-    const raf = window.requestAnimationFrame(apply);
+    apply();
     window.addEventListener("resize", apply);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
+    if (observer) {
+      if (canvasRef.current) observer.observe(canvasRef.current);
+      if (toolbarRef.current) observer.observe(toolbarRef.current);
+    }
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener("resize", apply);
+      observer?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1073,12 +1200,25 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const running = useWorkflowStore((s) => s.running);
   const runId = useWorkflowStore((s) => s.runId);
   const nodeStates = useWorkflowStore((s) => s.nodeStates);
+  /** 工作流列表：工作流节点选择目标与目标失效提示共用 */
+  const workflowList = useWorkflowStore((s) => s.list);
+  const loadWorkflowList = useWorkflowStore((s) => s.loadList);
+  useEffect(() => {
+    if (workflowList.length === 0) void loadWorkflowList();
+  }, [workflowList.length, loadWorkflowList]);
 
   /** 全部开始节点声明的运行参数（同名去重；运行弹窗与定时配置共用） */
   const startVarFields = useMemo(() => collectStartVars(nodes), [nodes]);
 
   const loadPlugins = usePluginStore((s) => s.load);
   useEffect(() => { void loadPlugins(); }, [loadPlugins]);
+
+  // 全局变量：挂载时加载，后端写入后广播 workflow.globals.changed 再刷新
+  useEffect(() => {
+    void loadGlobalVars();
+    const off = subscribeEvent("workflow.globals.changed", () => { void loadGlobalVars(); });
+    return off;
+  }, [loadGlobalVars]);
 
   // 运行事件 → 画布节点 data.__status（仅展示用，保存时剔除）
   useEffect(() => {
@@ -1120,6 +1260,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         nodes: wf.nodes,
         edges: wf.edges,
         viewport: wf.viewport,
+        variables: wf.variables,
       });
       if (ok) toast.ok("工作流已保存");
       return ok;
@@ -1151,6 +1292,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       nodes: wf.nodes,
       edges: wf.edges,
       viewport: wf.viewport,
+      variables: wf.variables,
     });
   }, []);
 
@@ -1416,6 +1558,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         targetHandle: e.targetHandle ?? undefined,
       })),
       viewport,
+      variables: localVars,
     };
   }
 
@@ -1435,6 +1578,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     const wf = buildWorkflow(base);
     const ok = await saveCurrent({
       name: wf.name, nodes: wf.nodes, edges: wf.edges, viewport: wf.viewport,
+      variables: wf.variables,
     });
     if (ok) toast.ok("工作流已保存");
     // 失败详情由 errors → 右上角 toast 统一提示；仅无错误对象时兜底
@@ -1611,8 +1755,17 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     const bar = toolbarRef.current;
     const canvas = canvasRef.current;
     if (!bar || !canvas) return offset;
-    const maxX = Math.max(0, canvas.clientWidth / 2 - bar.offsetWidth / 2 - 8);
+    const canvasW = canvas.clientWidth;
+    const barW = bar.offsetWidth;
     const maxY = Math.max(0, canvas.clientHeight - bar.offsetHeight - 22);
+    // 工具栏比画布还宽时无法完整放下：左对齐到 8px，保证左侧拖动把手始终可见
+    if (barW >= canvasW - 16) {
+      return {
+        x: barW / 2 - canvasW / 2 + 8,
+        y: Math.min(0, Math.max(-maxY, offset.y)),
+      };
+    }
+    const maxX = Math.max(0, canvasW / 2 - barW / 2 - 8);
     return {
       x: Math.max(-maxX, Math.min(maxX, offset.x)),
       y: Math.min(0, Math.max(-maxY, offset.y)),
@@ -1656,20 +1809,20 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     // 拖拽结束后再落盘，避免 pointermove 高频写入
-    writeWorkflowUiPrefs(uiPrefsRef.current);
+    updateWorkflowUiPrefs({ toolbarOffset: uiPrefsRef.current.toolbarOffset });
   };
 
   const toggleMiniMap = () => {
     const next = !showMiniMap;
     setShowMiniMap(next);
     uiPrefsRef.current = { ...uiPrefsRef.current, showMiniMap: next };
-    writeWorkflowUiPrefs(uiPrefsRef.current);
+    updateWorkflowUiPrefs({ showMiniMap: next });
   };
   const toggleSnap = () => {
     const next = !snap;
     setSnap(next);
     uiPrefsRef.current = { ...uiPrefsRef.current, snap: next };
-    writeWorkflowUiPrefs(uiPrefsRef.current);
+    updateWorkflowUiPrefs({ snap: next });
   };
 
   /** 整理画布：按拓扑层级重排节点，再适配视图 */
@@ -1735,6 +1888,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       plugin_id: plugin.id,
       tool: tool.name,
       inputs: mergedInputsOf(plugin, tool),
+      input_types: inputTypesOf(tool),
       output_types: outputTypesOf(tool),
       plugin_name: plugin.name,
       tool_label: tool.label || tool.name,
@@ -1752,6 +1906,43 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     }
     setPluginLib(null);
     markDirty();
+  }
+
+  /** 打开工作流选择器：保存当前添加节点面板的位置 */
+  function openWorkflowPicker() {
+    if (!picker) return;
+    setWorkflowPicker(picker);
+    setPicker(null);
+  }
+
+  /** 选中目标工作流后拉取完整定义，生成输入映射与输出预览并落节点 */
+  async function addWorkflowFromPicker(target: WorkflowSummary) {
+    const base = workflowPicker;
+    if (!base) return;
+    try {
+      const r = await sendCommand("workflow.get", { id: target.id });
+      const wf = r.workflow as Workflow;
+      const node = addNode("workflow", { x: base.flowX, y: base.flowY }, {
+        workflow_id: wf.id || target.id,
+        workflow_name: wf.name || target.name,
+        inputs: workflowInputDefs(wf),
+        output_types: workflowOutputTypes(wf),
+        timeout: 600,
+      });
+      if (node && base.connect && base.connect.source) {
+        setEdges((es) => addEdge<FlowEdge>({
+          id: newId(),
+          source: base.connect!.source,
+          sourceHandle: base.connect!.sourceHandle ?? undefined,
+          target: node.id,
+          markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+        }, es));
+      }
+      setWorkflowPicker(null);
+      markDirty();
+    } catch (e) {
+      toast.err(`添加工作流节点失败：${errText(e)}`);
+    }
   }
 
   function addFromPicker(type: WorkflowNodeType, data?: Record<string, unknown>) {
@@ -1794,7 +1985,28 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     [subflowNode, nodes, edges, nodeStates],
   );
 
+  const scopeVars = useMemo<ScopeVarsValue>(
+    () => ({ globals: globalVars, locals: localVars, onConfigure: (scope) => setVarModal(scope) }),
+    [globalVars, localVars],
+  );
+
+  /** 变量配置模态框保存：全局走 RPC，局部只更新画布并依赖自动保存落盘 */
+  async function handleSaveVars(next: WorkflowVariable[]): Promise<boolean> {
+    if (varModal === "global") {
+      try {
+        await useGlobalVarStore.getState().save(next);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    setLocalVars(next);
+    markDirty();
+    return true;
+  }
+
   return (
+    <ScopeVarsContext.Provider value={scopeVars}>
     <div className="wf-page">
       <WorkflowTabBar />
 
@@ -1873,7 +2085,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
                 toolbarOffsetRef.current = next;
                 uiPrefsRef.current = { ...uiPrefsRef.current, toolbarOffset: next };
                 setToolbarOffset(next);
-                writeWorkflowUiPrefs(uiPrefsRef.current);
+                updateWorkflowUiPrefs({ toolbarOffset: next });
               }}
             >
               <Menu size={14} />
@@ -1932,25 +2144,25 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
                 <Monitor size={15} />
               </button>
             ) : null}
-            <button
-              className="wf-tbtn wf-tbtn--run"
-              onClick={() => void handleRun()}
-              disabled={running || runBusy || saving}
-              title="校验并运行当前工作流"
-            >
-              {running || runBusy ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
-              {running ? "运行中" : "运行"}
-            </button>
-            {running || runId ? (
+            {running && runId ? (
               <button
                 className="wf-tbtn wf-tbtn--stop"
                 onClick={() => void handleStop()}
-                disabled={!running || !runId}
-                title={running && runId ? "停止当前运行" : "当前没有运行中的任务"}
+                title="停止当前运行"
               >
                 <Square size={11} /> 停止
               </button>
-            ) : null}
+            ) : (
+              <button
+                className="wf-tbtn wf-tbtn--run"
+                onClick={() => void handleRun()}
+                disabled={running || runBusy || saving}
+                title="校验并运行当前工作流"
+              >
+                {running || runBusy ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
+                {running ? "运行中" : "运行"}
+              </button>
+            )}
           </div>
 
           {showPreview && nativeBrowser === true ? (
@@ -1978,6 +2190,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           anchor={picker.anchor}
           nativeBrowser={nativeBrowser}
           onOpenPlugins={openPluginLibrary}
+          onOpenWorkflows={openWorkflowPicker}
           onPick={addFromPicker}
           onClose={() => setPicker(null)}
         />
@@ -1987,6 +2200,15 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         <PluginLibraryModal
           onUse={addPluginFromLibrary}
           onClose={() => setPluginLib(null)}
+        />
+      ) : null}
+
+      {workflowPicker ? (
+        <WorkflowPickerModal
+          workflows={workflowList}
+          currentId={workflow.id}
+          onSelect={(target) => void addWorkflowFromPicker(target)}
+          onClose={() => setWorkflowPicker(null)}
         />
       ) : null}
 
@@ -2091,12 +2313,23 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               nodes: wf.nodes,
               edges: wf.edges,
               viewport: wf.viewport,
+              variables: wf.variables,
             });
           }}
           onClose={() => setScheduleOpen(false)}
         />
       ) : null}
+
+      {varModal ? (
+        <WorkflowVarModal
+          scope={varModal}
+          variables={varModal === "global" ? globalVars : localVars}
+          onSave={handleSaveVars}
+          onClose={() => setVarModal(null)}
+        />
+      ) : null}
     </div>
+    </ScopeVarsContext.Provider>
   );
 }
 
@@ -2236,7 +2469,7 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
   }, [sync]);
 
   useEffect(() => {
-    const selector = ".settings-mask, .confirm-mask, .prompt-mask, .wf-picker-mask, .wf-subflow-mask";
+    const selector = ".settings-mask, .confirm-mask, .prompt-mask, .wf-picker-mask, .wf-workflowpick-mask, .wf-subflow-mask, .wf-varmodal-mask";
     let raf = 0;
     const update = () => {
       if (raf) return;
@@ -2452,7 +2685,7 @@ function useAnchorFollow(
 }
 
 /** ============ 添加节点浮层（画布右键 / 底部工具栏面板） ============ */
-function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick, onOpenPlugins, onClose }: {
+function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick, onOpenPlugins, onOpenWorkflows, onClose }: {
   x: number;
   y: number;
   anchor: "cursor" | "panel";
@@ -2461,6 +2694,8 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
   excludeTypes?: WorkflowNodeType[];
   onPick: (type: WorkflowNodeType, data?: Record<string, unknown>) => void;
   onOpenPlugins?: () => void;
+  /** 工作流节点：先打开工作流选择器，选中目标后再落节点 */
+  onOpenWorkflows?: () => void;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -2524,11 +2759,16 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
                     disabled={disabled}
                     title={disabled ? "浏览器节点仅 Windows 可用"
                       : t === "plugin" ? "打开插件库，导入或使用插件"
-                        : `添加「${meta.label}」`}
+                        : t === "workflow" ? "选择要调用的工作流"
+                          : `添加「${meta.label}」`}
                     onClick={() => {
                       if (disabled) return;
                       if (t === "plugin" && onOpenPlugins) {
                         onOpenPlugins();
+                        return;
+                      }
+                      if (t === "workflow" && onOpenWorkflows) {
+                        onOpenWorkflows();
                         return;
                       }
                       onPick(t);
@@ -2537,6 +2777,7 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
                     <Icon size={13} />
                     <span>{meta.label}</span>
                     {t === "plugin" ? <span className="wf-addmenu__note">插件库</span> : null}
+                    {t === "workflow" ? <span className="wf-addmenu__note">选择目标</span> : null}
                     {disabled ? <span className="wf-addmenu__note">仅 Windows</span> : null}
                   </button>
                 );
@@ -2654,6 +2895,7 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
   onChange: (next: SubflowBody) => void;
   onClose: () => void;
 }) {
+  const toast = useToast();
   const initial = useMemo(() => toSubflowBody(body), []);  // 仅在挂载时读取一次
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(
     initial.nodes.map((n) => ({
@@ -2675,7 +2917,16 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [picker, setPicker] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
   const [pluginLib, setPluginLib] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
+  /** 工作流选择器：与主画布一致，选中目标后落节点 */
+  const [workflowPicker, setWorkflowPicker] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; id: string } | null>(null);
+  /** 工作流列表：选择器与目标失效提示共用（子画布内不依赖主画布状态） */
+  const workflowList = useWorkflowStore((s) => s.list);
+  const loadWorkflowList = useWorkflowStore((s) => s.loadList);
+  const currentWorkflowId = useWorkflowStore((s) => s.current?.id ?? "");
+  useEffect(() => {
+    if (workflowList.length === 0) void loadWorkflowList();
+  }, [workflowList.length, loadWorkflowList]);
   const [nested, setNested] = useState<string | null>(null);
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{ sx: number; sy: number; bx: number; by: number } | null>(null);
@@ -2760,6 +3011,7 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
         plugin_id: plugin.id,
         tool: tool.name,
         inputs: mergedInputsOf(plugin, tool),
+        input_types: inputTypesOf(tool),
         output_types: outputTypesOf(tool),
         plugin_name: plugin.name,
         tool_label: tool.label || tool.name,
@@ -2770,6 +3022,39 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
     setNodes((ns) => [...ns, node]);
     setSelectedId(node.id);
     setPluginLib(null);
+  }
+
+  function openWorkflowPicker() {
+    if (!picker) return;
+    setWorkflowPicker(picker);
+    setPicker(null);
+  }
+
+  async function addWorkflowFromPicker(target: WorkflowSummary) {
+    const base = workflowPicker;
+    if (!base) return;
+    try {
+      const r = await sendCommand("workflow.get", { id: target.id });
+      const wf = r.workflow as Workflow;
+      const node: FlowNode = {
+        id: newId(),
+        type: "workflow",
+        position: { x: base.flowX, y: base.flowY },
+        data: {
+          ...NODE_META.workflow.defaultData,
+          workflow_id: wf.id || target.id,
+          workflow_name: wf.name || target.name,
+          inputs: workflowInputDefs(wf),
+          output_types: workflowOutputTypes(wf),
+          timeout: 600,
+        },
+      };
+      setNodes((ns) => [...ns, node]);
+      setSelectedId(node.id);
+      setWorkflowPicker(null);
+    } catch (e) {
+      toast.err(`添加工作流节点失败：${errText(e)}`);
+    }
   }
 
   const nestedNode = nested ? (nodes.find((n) => n.id === nested) ?? null) : null;
@@ -2903,6 +3188,7 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
             anchor="cursor"
             nativeBrowser={nativeBrowser}
             onOpenPlugins={openPluginLibrary}
+            onOpenWorkflows={openWorkflowPicker}
             onPick={addFromPicker}
             onClose={() => setPicker(null)}
           />
@@ -2911,6 +3197,14 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
           <PluginLibraryModal
             onUse={addPluginFromLibrary}
             onClose={() => setPluginLib(null)}
+          />
+        ) : null}
+        {workflowPicker ? (
+          <WorkflowPickerModal
+            workflows={workflowList}
+            currentId={currentWorkflowId}
+            onSelect={(target) => void addWorkflowFromPicker(target)}
+            onClose={() => setWorkflowPicker(null)}
           />
         ) : null}
         {nodeMenu ? createPortal(
@@ -2962,7 +3256,7 @@ function PropertyPanel({ node, nativeBrowser, vars, inSubflow = false, onChange,
   const meta = NODE_META[type];
   const Icon = meta?.icon ?? Wrench;
   const browserDisabled = meta?.category === "browser" && nativeBrowser === false;
-  const [width, setWidth] = useState(320);
+  const [width, setWidth] = useState(() => readWorkflowUiPrefs().propsWidth);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
 
   /** 拖拽左侧边界调宽：向右拖变窄，向左拖变宽 */
@@ -2970,13 +3264,16 @@ function PropertyPanel({ node, nativeBrowser, vars, inSubflow = false, onChange,
     e.preventDefault();
     const startX = e.clientX;
     const startW = width;
+    let finalW = startW;
     const onMove = (ev: PointerEvent) => {
-      setWidth(Math.min(620, Math.max(268, startW + (startX - ev.clientX))));
+      finalW = clampPropsWidth(startW + (startX - ev.clientX));
+      setWidth(finalW);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       document.body.classList.remove("wf-resizing");
+      if (finalW !== startW) updateWorkflowUiPrefs({ propsWidth: finalW });
     };
     document.body.classList.add("wf-resizing");
     window.addEventListener("pointermove", onMove);
@@ -6056,6 +6353,9 @@ function NodeForm({ type, data, inSubflow, onChange, onEditSubflow }: {
     case "agent":
       return <AgentForm data={data} onChange={onChange} />;
 
+    case "workflow":
+      return <WorkflowForm data={data} onChange={onChange} />;
+
     case "code": {
       const inputVars = (Array.isArray(data.input_vars) ? data.input_vars : []) as Record<string, unknown>[];
       const outputVars = (Array.isArray(data.output_vars) ? data.output_vars : []) as Record<string, unknown>[];
@@ -6961,6 +7261,8 @@ function AggregateForm({ data, onChange }: {
 function NodeIOSummary({ type, data }: { type: string; data: Record<string, unknown> }) {
   const inputs = nodeInputFields(type, data);
   const outputs = nodeOutputFields(type, data);
+  const [openIn, setOpenIn] = useState(true);
+  const [openOut, setOpenOut] = useState(true);
   // 代码节点：用户声明的输出变量打「自定义」标，区别于内置的 stdout/stderr/exit_code
   const custom = new Set<string>();
   if (type === "code" && Array.isArray(data.output_vars)) {
@@ -6975,38 +7277,60 @@ function NodeIOSummary({ type, data }: { type: string; data: Record<string, unkn
     <div className="wf-iosummary">
       <div className="wf-iosummary__head">输入 / 输出变量</div>
       <div className="wf-iosummary__block">
-        <div className="wf-iosummary__label">输入</div>
-        {inputs.length ? (
-          <div className="wf-iosummary__list">
-            {inputs.map((f) => {
-              const t = inputFieldType(type, f, data);
-              return (
-                <div className="wf-iosummary__item" key={f}>
-                  <span className="wf-iosummary__name">{f}</span>
-                  {t ? <span className="wf-iosummary__type">{varTypeMeta(t).label}</span> : null}
-                </div>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="wf-iosummary__empty">（无输入变量）</div>
-        )}
+        <button
+          type="button"
+          className="wf-iosummary__label"
+          aria-expanded={openIn}
+          onClick={() => setOpenIn((v) => !v)}
+        >
+          {openIn ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          <span>输入</span>
+          <span className="wf-iosummary__count">{inputs.length}</span>
+        </button>
+        {openIn ? (
+          inputs.length ? (
+            <div className="wf-iosummary__list">
+              {inputs.map((f) => {
+                const t = inputFieldType(type, f, data);
+                return (
+                  <div className="wf-iosummary__item" key={f}>
+                    <span className="wf-iosummary__name" title={f}>{f}</span>
+                    {t ? <span className="wf-iosummary__type">{varTypeMeta(t).label}</span> : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="wf-iosummary__empty">（无输入变量）</div>
+          )
+        ) : null}
       </div>
       <div className="wf-iosummary__block">
-        <div className="wf-iosummary__label">输出</div>
-        {outputs.length ? (
-          <div className="wf-iosummary__list">
-            {outputs.map((f) => (
-              <div className="wf-iosummary__item" key={f}>
-                <span className="wf-iosummary__name">{f}</span>
-                <span className="wf-iosummary__type">{varTypeMeta(outputFieldType(type, f, data)).label}</span>
-                {custom.has(f) ? <span className="wf-iosummary__tag">自定义</span> : null}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="wf-iosummary__empty">（无输出变量）</div>
-        )}
+        <button
+          type="button"
+          className="wf-iosummary__label"
+          aria-expanded={openOut}
+          onClick={() => setOpenOut((v) => !v)}
+        >
+          {openOut ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          <span>输出</span>
+          <span className="wf-iosummary__count">{outputs.length}</span>
+        </button>
+        {openOut ? (
+          outputs.length ? (
+            <div className="wf-iosummary__list">
+              {outputs.map((f) => (
+                <div className="wf-iosummary__item" key={f}>
+                  <span className="wf-iosummary__name" title={f}>{f}</span>
+                  <span className="wf-iosummary__type">{varTypeMeta(outputFieldType(type, f, data)).label}</span>
+                  {custom.has(f) ? <span className="wf-iosummary__tag">自定义</span> : null}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="wf-iosummary__empty">（无输出变量）</div>
+          )
+        ) : null}
       </div>
     </div>
   );
@@ -7074,17 +7398,195 @@ function Field({ label, hint, action, children }: {
   );
 }
 
-/** 变量选择菜单正文：先列上游节点，悬停/点击节点后展开其输出变量（两级结构） */
-function VarPickerBody({ groups, onPick }: {
+/** 变量配置模态框：全局与局部作用域共用，保存前做整表校验 */
+function WorkflowVarModal({ scope, variables, onSave, onClose }: {
+  scope: "global" | "local";
+  variables: WorkflowVariable[];
+  onSave: (next: WorkflowVariable[]) => Promise<boolean>;
+  onClose: () => void;
+}) {
+  const [draft, setDraft] = useState<WorkflowVariable[]>(() => {
+    const copy = variables.map((v) => ({
+      name: v.name,
+      type: v.type || "string",
+      value: v.value,
+      description: v.description ?? "",
+    }));
+    // 没有变量时保留一行可编辑空行，方便直接录入
+    return copy.length > 0 ? copy : [{ name: "", type: "string", value: "", description: "" }];
+  });
+  const [errors, setErrors] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const scopeLabel = scope === "global" ? "全局变量" : "局部变量";
+
+  function patchRow(index: number, patch: Partial<WorkflowVariable>) {
+    setDraft((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  }
+
+  async function save() {
+    const errs = validateVariables(draft);
+    if (errs.length > 0) {
+      setErrors(errs);
+      return;
+    }
+    setErrors([]);
+    setSaving(true);
+    const ok = await onSave(draft.map((v) => ({
+      name: v.name,
+      type: v.type,
+      value: v.value,
+      description: v.description ?? "",
+    })));
+    setSaving(false);
+    if (!ok) {
+      // 全局保存失败：复用 store 中记录的后端错误，保持模态框打开
+      setErrors([useGlobalVarStore.getState().error || "保存失败，请稍后重试"]);
+      return;
+    }
+    onClose();
+  }
+
+  return (
+    <div
+      className="wf-varmodal-mask"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="wf-varmodal" role="dialog" aria-modal="true">
+        <div className="wf-varmodal__head">
+          <Settings size={15} />
+          <strong>{scopeLabel}</strong>
+          <button className="prompt-dialog__close" title="关闭" onClick={onClose}><X size={14} /></button>
+        </div>
+        <div className="wf-varmodal__body">
+          <div className="wf-varmodal__hint">
+            {scope === "global"
+              ? "全局变量对所有工作流生效，保存在 config/global_variables.json。"
+              : "局部变量仅当前工作流可用，随工作流一起保存。"}
+            引用方式：{"${" + scope + ".变量名}"}；object / array 类型需填写合法 JSON。
+          </div>
+          <div className="wf-varmodal__table">
+            <div className="wf-varmodal__row wf-varmodal__row--head">
+              <span>变量名</span>
+              <span>类型</span>
+              <span>值</span>
+              <span>描述</span>
+              <span />
+            </div>
+            {draft.map((row, i) => {
+              const type = String(row.type || "string");
+              const json = type === "object" || type.startsWith("array");
+              return (
+                <div className="wf-varmodal__row" key={i}>
+                  <input
+                    className="wf-input wf-input--sm"
+                    value={row.name}
+                    placeholder="变量名"
+                    spellCheck={false}
+                    onChange={(e) => patchRow(i, { name: e.target.value })}
+                  />
+                  <TypeSelect compact value={type} onChange={(t) => patchRow(i, { type: t })} />
+                  {json ? (
+                    <textarea
+                      className="wf-input wf-input--sm wf-varmodal__json"
+                      value={row.value}
+                      placeholder='JSON 文本，如 {"k": 1} 或 [1, 2]'
+                      spellCheck={false}
+                      onChange={(e) => patchRow(i, { value: e.target.value })}
+                    />
+                  ) : (
+                    <input
+                      className="wf-input wf-input--sm"
+                      value={row.value}
+                      placeholder="变量值"
+                      spellCheck={false}
+                      onChange={(e) => patchRow(i, { value: e.target.value })}
+                    />
+                  )}
+                  <input
+                    className="wf-input wf-input--sm"
+                    value={row.description ?? ""}
+                    placeholder="可选"
+                    spellCheck={false}
+                    onChange={(e) => patchRow(i, { description: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    className="wf-varmodal__del"
+                    title="删除该变量"
+                    onClick={() => setDraft((rows) => rows.filter((_, ri) => ri !== i))}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            className="wf-btn wf-varmodal__add"
+            onClick={() => setDraft((rows) => [
+              ...rows, { name: "", type: "string", value: "", description: "" },
+            ])}
+          >
+            <Plus size={13} /> 添加变量
+          </button>
+          {errors.length > 0 ? (
+            <div className="wf-varmodal__errors">
+              <ul>
+                {errors.map((err, i) => <li key={i}>{err}</li>)}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+        <div className="wf-varmodal__foot">
+          <button className="wf-btn" onClick={onClose}>取消</button>
+          <button className="wf-btn primary" disabled={saving} onClick={() => { void save(); }}>
+            {saving ? "保存中…" : "保存"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 变量选择菜单正文：全局变量 / 局部变量 → 分隔线 → 上游节点变量（两级结构） */
+function VarPickerBody({ groups, onPick, onClose }: {
   groups: VarGroup[];
   onPick: (token: string) => void;
+  onClose: () => void;
 }) {
+  const scopeCtx = useContext(ScopeVarsContext);
   const [active, setActive] = useState("");
+  const activeScope: "global" | "local" | null =
+    active === "scope:global" ? "global" : active === "scope:local" ? "local" : null;
   const activeGroup = groups.find((g) => g.id === active);
+  const scopeVars = activeScope === "global"
+    ? scopeCtx.globals
+    : activeScope === "local"
+      ? scopeCtx.locals
+      : [];
+  const scopeLabel = activeScope === "global" ? "全局变量" : "局部变量";
+
+  const scopeRow = (scope: "global" | "local", label: string) => (
+    <div
+      className={"wf-gemenu__row" + (active === `scope:${scope}` ? " is-active" : "")}
+      onMouseEnter={() => setActive(`scope:${scope}`)}
+      onClick={() => setActive(`scope:${scope}`)}
+    >
+      <span className="wf-gemenu__dot" />
+      <span className="wf-gemenu__label">{label}</span>
+      <ChevronRight size={12} className="wf-gemenu__chev" />
+    </div>
+  );
+
   return (
     <>
-      <div className="wf-gemenu__title">选择上游节点输出</div>
+      <div className="wf-gemenu__title">选择变量</div>
       <div className="wf-gemenu__list">
+        {scopeRow("global", "全局变量")}
+        {scopeRow("local", "局部变量")}
+        <div className="wf-gemenu__sep" />
+        <div className="wf-gemenu__subhead">上游节点变量</div>
         {groups.length === 0 ? (
           <div className="wf-gemenu__empty">当前节点没有可引用的上游输出</div>
         ) : null}
@@ -7101,7 +7603,34 @@ function VarPickerBody({ groups, onPick }: {
           </div>
         ))}
       </div>
-      {activeGroup ? (
+      {activeScope ? (
+        <div className="wf-gemenu__flyout">
+          <div className="wf-gemenu__flyhead">{scopeLabel}</div>
+          <button
+            type="button"
+            className="wf-gemenu__field wf-gemenu__config"
+            onClick={() => { scopeCtx.onConfigure(activeScope); onClose(); }}
+          >
+            <Settings size={12} />
+            <span className="wf-gemenu__fname">配置变量</span>
+          </button>
+          <div className="wf-gemenu__sep" />
+          {scopeVars.length === 0 ? (
+            <div className="wf-gemenu__empty">尚未配置{scopeLabel}</div>
+          ) : scopeVars.map((v) => (
+            <button
+              key={v.name}
+              type="button"
+              className="wf-gemenu__field"
+              title={variableToken(activeScope, v.name)}
+              onClick={() => { onPick(variableToken(activeScope, v.name)); onClose(); }}
+            >
+              <span className="wf-gemenu__fname">{v.name}</span>
+              <span className="wf-gemenu__ftype">{varTypeMeta(v.type || "string").label}</span>
+            </button>
+          ))}
+        </div>
+      ) : activeGroup ? (
         <div className="wf-gemenu__flyout">
           <div className="wf-gemenu__flyhead">{activeGroup.label}</div>
           {activeGroup.fields.length === 0 ? (
@@ -7185,7 +7714,7 @@ function VarMenu({ onPick }: { onPick: (token: string) => void }) {
 
   const menu = (
     <div ref={menuRef} className="wf-varmenu" style={{ left: pos.left, top: pos.top }} role="menu">
-      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} />
+      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} onClose={() => setOpen(false)} />
     </div>
   );
 
@@ -7228,7 +7757,7 @@ function VarGearMenu({ onPick }: { onPick: (token: string) => void }) {
 
   const menu = (
     <div ref={menuRef} className="wf-gemenu" style={{ left: pos.left, top: pos.top }} role="menu">
-      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} />
+      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} onClose={() => setOpen(false)} />
     </div>
   );
 
@@ -7715,6 +8244,244 @@ function OutputVarRow({ item, depth, onChange, onDelete }: {
   );
 }
 
+/** ============ 工作流调用节点 ============ */
+function WorkflowForm({ data, onChange }: {
+  data: Record<string, unknown>;
+  onChange: (patch: Record<string, unknown>) => void;
+}) {
+  const toast = useToast();
+  const workflows = useWorkflowStore((s) => s.list);
+  const loadWorkflows = useWorkflowStore((s) => s.loadList);
+  const currentId = useWorkflowStore((s) => s.current?.id ?? "");
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [missing, setMissing] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const workflowId = str(data.workflow_id);
+  /** 已从后端刷新的目标 id：避免 onChange 引起的重复拉取 */
+  const loadedRef = useRef("");
+
+  useEffect(() => {
+    if (workflows.length === 0) void loadWorkflows();
+  }, [workflows.length, loadWorkflows]);
+
+  // 表单打开时若已有目标，拉取目标刷新输出预览与失效状态；输入值按名称保留
+  useEffect(() => {
+    if (!workflowId) return;
+    if (loadedRef.current === workflowId) return;
+    loadedRef.current = workflowId;
+    let cancelled = false;
+    setLoading(true);
+    void sendCommand("workflow.get", { id: workflowId })
+      .then((r) => {
+        if (cancelled) return;
+        const wf = r.workflow as Workflow;
+        setMissing(false);
+        // 仅在输入/输出确有变化时回写，避免单纯打开表单就把工作流标脏
+        const nextInputs = mergeWorkflowInputs(workflowInputDefs(wf), data.inputs);
+        const nextOutputs = workflowOutputTypes(wf);
+        const changed = JSON.stringify(nextInputs) !== JSON.stringify(Array.isArray(data.inputs) ? data.inputs : [])
+          || JSON.stringify(nextOutputs) !== JSON.stringify(data.output_types ?? {})
+          || (!data.workflow_name && !!wf.name);
+        if (changed) {
+          onChange({
+            workflow_name: wf.name || str(data.workflow_name),
+            inputs: nextInputs,
+            output_types: nextOutputs,
+          });
+        }
+      })
+      .catch(() => { if (!cancelled) setMissing(true); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+    // 仅在目标变化时拉取：data 取触发变化当次渲染的快照，避免 onChange 身份变化导致重复请求
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workflowId]);
+
+  const inputs = (Array.isArray(data.inputs) ? data.inputs : []) as Record<string, unknown>[];
+  const outputTypes = (data.output_types && typeof data.output_types === "object"
+    ? data.output_types
+    : {}) as Record<string, unknown>;
+  // 列表中已无该目标：目标被删除或重命名后提示重新选择
+  const targetMissing = !!workflowId && (missing
+    || (workflows.length > 0 && !workflows.some((w) => w.id === workflowId)));
+
+  function setInputValue(index: number, value: string) {
+    onChange({ inputs: inputs.map((row, i) => (i === index ? { ...row, value } : row)) });
+  }
+
+  async function selectTarget(target: WorkflowSummary) {
+    setPickerOpen(false);
+    try {
+      const r = await sendCommand("workflow.get", { id: target.id });
+      const wf = r.workflow as Workflow;
+      loadedRef.current = wf.id || target.id;
+      setMissing(false);
+      onChange({
+        workflow_id: wf.id || target.id,
+        workflow_name: wf.name || target.name,
+        inputs: mergeWorkflowInputs(workflowInputDefs(wf), data.inputs),
+        output_types: workflowOutputTypes(wf),
+      });
+    } catch (e) {
+      toast.err(`读取工作流失败：${errText(e)}`);
+    }
+  }
+
+  return (
+    <>
+      {/* 目标工作流 */}
+      <div className="wf-field">
+        <span className="wf-field__label">目标工作流</span>
+        <div className="wf-wftarget">
+          <span className="wf-wftarget__name" title={str(data.workflow_name) || workflowId}>
+            {str(data.workflow_name) || "请选择目标工作流"}
+          </span>
+          <button type="button" className="wf-btn wf-btn--sm" onClick={() => setPickerOpen(true)}>
+            {workflowId ? "更换" : "选择"}
+          </button>
+        </div>
+        {targetMissing ? (
+          <div className="wf-wftarget__warn">
+            目标工作流不存在或已被删除，请重新选择。
+          </div>
+        ) : null}
+        {loading ? <div className="wf-field__hint">正在读取目标工作流…</div> : null}
+      </div>
+
+      {!workflowId ? (
+        <div className="wf-props__empty">请选择目标工作流后配置输入映射。</div>
+      ) : (
+        <>
+          {/* 输入映射：名称 / 类型 / 必填只读，值支持变量选择 */}
+          <div className="wf-formhead">
+            <span className="wf-formhead__title">输入映射</span>
+          </div>
+          {inputs.length === 0 ? (
+            <div className="wf-props__empty">目标工作流没有开始变量。</div>
+          ) : (
+            <div className="wf-varlist wf-varlist--substart">
+              <div className="wf-varlist__headers">
+                <span>变量名</span>
+                <span>类型</span>
+                <span>变量值</span>
+                <span>必填</span>
+              </div>
+              {inputs.map((row, i) => (
+                <div className="wf-varrow" key={str(row.name) || i}>
+                  <span className="wf-wfmap__name" title={str(row.name)}>{str(row.name)}</span>
+                  <span className="wf-wfmap__type">{varTypeMeta(str(row.type, "string")).label}</span>
+                  <ValueInput
+                    value={str(row.value)}
+                    placeholder={"${节点id.字段} 或文本"}
+                    onChange={(v) => setInputValue(i, v)}
+                  />
+                  <span className="wf-wfmap__req">{row.required ? "是" : "否"}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 输出预览：运行前展示目标结束节点输出字段 */}
+          <div className="wf-formhead">
+            <span className="wf-formhead__title">输出预览</span>
+          </div>
+          {Object.keys(outputTypes).length === 0 ? (
+            <div className="wf-props__empty">目标工作流未声明结束输出。</div>
+          ) : (
+            <div className="wf-varlist wf-varlist--pairs">
+              <div className="wf-varlist__headers">
+                <span>变量名</span>
+                <span>变量类型</span>
+                <span />
+                <span />
+              </div>
+              {Object.entries(outputTypes).map(([name, type]) => (
+                <div className="wf-varrow" key={name}>
+                  <span className="wf-wfmap__name" title={name}>{name}</span>
+                  <span className="wf-wfmap__type">{varTypeMeta(String(type ?? "string")).label}</span>
+                  <span />
+                  <span />
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      <NumberField label="超时（秒）" value={num(data.timeout, 600)} onChange={(v) => onChange({ timeout: v })} />
+
+      {pickerOpen ? (
+        <WorkflowPickerModal
+          workflows={workflows}
+          currentId={currentId}
+          onSelect={(target) => void selectTarget(target)}
+          onClose={() => setPickerOpen(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** 工作流选择器：排除当前工作流，展示节点数与更新时间 */
+function WorkflowPickerModal({ workflows, currentId, onSelect, onClose }: {
+  workflows: WorkflowSummary[];
+  currentId?: string;
+  onSelect: (workflow: WorkflowSummary) => void;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  // 直接打开画布 URL 时列表可能尚未加载，选择器自行补齐
+  useEffect(() => {
+    if (workflows.length === 0) void useWorkflowStore.getState().loadList();
+  }, [workflows.length]);
+  const visible = useMemo(() => workflows
+    .filter((w) => w.id !== currentId)
+    .filter((w) => !q || w.name.toLowerCase().includes(q))
+    .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || ""))), [workflows, currentId, q]);
+
+  return createPortal(
+    <div
+      className="wf-workflowpick-mask"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div className="wf-picker wf-workflowpick" role="dialog" aria-modal="true">
+        <div className="wf-picker__head">
+          <strong>选择工作流</strong>
+          <button className="wf-picker__close" title="关闭" onClick={onClose}><X size={14} /></button>
+        </div>
+        <input
+          className="wf-picker__search"
+          autoFocus
+          value={query}
+          placeholder="搜索工作流…"
+          spellCheck={false}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <div className="wf-picker__list">
+          {visible.length === 0 ? (
+            <div className="wf-picker__empty">
+              {workflows.length <= 1 ? "还没有可调用的工作流。" : "没有匹配的工作流。"}
+            </div>
+          ) : visible.map((w) => (
+            <button
+              key={w.id}
+              type="button"
+              className="wf-picker__item"
+              onClick={() => onSelect(w)}
+            >
+              <span className="wf-picker__name">{w.name}</span>
+              <span className="wf-picker__meta">{Number(w.node_count) || 0} 个节点 · {formatTime(w.updated_at)}</span>
+            </button>
+          ))}
+        </div>
+        <div className="wf-field__hint">当前工作流不会出现在列表中，避免自调用。</div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 /** ============ 本地插件库 ============ */
 function pluginIconUrl(path: string): string {
   return apiUrl(`/api/local-file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(bridgeToken())}`);
@@ -7737,16 +8504,20 @@ function PluginForm({ data, onChange }: {
     ? data.inputs
     : {}) as Record<string, unknown>;
 
-  // 旧插件节点 / 插件清单更新后，自动回填工具输出字段，保证下游变量可选
+  // 旧插件节点 / 插件清单更新后，自动回填工具输入输出类型，保证详情展示与下游变量可选
   useEffect(() => {
     if (!tool) return;
-    const expected = outputTypesOf(tool);
-    const current = data.output_types && typeof data.output_types === "object"
+    const expectedIn = inputTypesOf(tool);
+    const expectedOut = outputTypesOf(tool);
+    const currentIn = data.input_types && typeof data.input_types === "object"
+      ? data.input_types : {};
+    const currentOut = data.output_types && typeof data.output_types === "object"
       ? data.output_types : {};
-    if (JSON.stringify(current) !== JSON.stringify(expected)) {
-      onChange({ output_types: expected });
-    }
-  }, [pid, data.tool, data.output_types, onChange, tool]);
+    const patch: Record<string, unknown> = {};
+    if (JSON.stringify(currentIn) !== JSON.stringify(expectedIn)) patch.input_types = expectedIn;
+    if (JSON.stringify(currentOut) !== JSON.stringify(expectedOut)) patch.output_types = expectedOut;
+    if (Object.keys(patch).length) onChange(patch);
+  }, [pid, data.tool, data.input_types, data.output_types, onChange, tool]);
 
   if (!pid) {
     return <div className="wf-plugin-empty">未选择插件，请从「添加节点 → 首选节点 → 插件」打开插件库。</div>;
@@ -7765,6 +8536,7 @@ function PluginForm({ data, onChange }: {
     onChange({
       tool: next.name,
       inputs: mergedInputsOf(plugin!, next),
+      input_types: inputTypesOf(next),
       output_types: outputTypesOf(next),
       tool_label: next.label || next.name,
       plugin_description: plugin!.description || "",

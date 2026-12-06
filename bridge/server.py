@@ -159,7 +159,7 @@ class BridgeBus:
 # ---------------------------------------------------------------------------
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "DaybreakDeck/3.1.13"
+    server_version = "DaybreakDeck/3.1.14"
     protocol_version = "HTTP/1.1"
 
     # 由 factory 注入

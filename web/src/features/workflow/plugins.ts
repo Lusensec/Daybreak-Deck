@@ -83,6 +83,15 @@ export function outputTypesOf(tool?: PluginTool): Record<string, string> {
   return out;
 }
 
+/** 插件工具的输入类型表：{ 字段名: 类型 }，供节点详情展示 */
+export function inputTypesOf(tool?: PluginTool): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const item of tool?.inputs ?? []) {
+    if (item?.name) out[item.name] = item.type || "string";
+  }
+  return out;
+}
+
 /** 插件工具的默认输入值：{ 字段名: 默认值 } */
 export function defaultInputsOf(tool?: PluginTool): Record<string, unknown> {
   const out: Record<string, unknown> = {};

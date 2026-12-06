@@ -47,7 +47,10 @@ def _native_error(err: Exception) -> BrowserAutomationError:
 def _is_fatal_browser_error(err: BrowserAutomationError) -> bool:
     """会话/参数类错误重试没有意义，直接向上抛出。"""
     code = str(getattr(err, "code", "") or "")
-    return code in ("BROWSER_NO_TAB", "BROWSER_UNSUPPORTED") or code.startswith("BAD_")
+    return code in (
+        "BROWSER_NO_TAB", "BROWSER_UNSUPPORTED",
+        "BROWSER_UI_TIMEOUT", "BROWSER_UI_INVOKE_FAILED",
+    ) or code.startswith("BAD_")
 
 
 def _ms(timeout: float) -> int:
@@ -114,17 +117,40 @@ def _task_result(task) -> Any:
             ) from awaiter_error
 
 
-def _invoke_and_wait(form, start_fn: Callable[[], Any], timeout_ms: int) -> Any:
+def _wait_task_cancellable(task, timeout_ms: int, cancel_event, tab_id: str) -> bool:
+    """带取消检查的 Task 等待：取消时立即抛 NODE_CANCELLED。"""
+    deadline = time.monotonic() + max(0, int(timeout_ms)) / 1000.0
+    while True:
+        _cancelled(cancel_event, tab_id)
+        try:
+            if bool(task.IsCompleted):
+                return True
+        except Exception:
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def _invoke_and_wait(form, start_fn: Callable[[], Any], timeout_ms: int,
+                     cancel_event=None, tab_id: str = "") -> Any:
     """在 UI 线程调用 start_fn 取得 Task，再到调用线程等待结果（禁止在 fn 内等待）。"""
+    _cancelled(cancel_event, tab_id)
     holder: dict = {}
     try:
         native_browser._ui(form, lambda: holder.__setitem__("task", start_fn()))
+    except native_browser.NativeBrowserError as e:
+        raise _native_error(e) from e
     except Exception as e:
         raise BrowserAutomationError("BROWSER_INVOKE_FAILED", f"浏览器调用失败：{e}") from e
     task = holder.get("task")
     if task is None:
         raise BrowserAutomationError("BROWSER_INVOKE_FAILED", "未取得浏览器异步任务")
-    if not _wait_task(task, timeout_ms):
+    if cancel_event is None:
+        completed = _wait_task(task, timeout_ms)
+    else:
+        completed = _wait_task_cancellable(task, timeout_ms, cancel_event, tab_id)
+    if not completed:
         raise BrowserAutomationError("TIMEOUT", f"浏览器操作超时（{timeout_ms} ms）")
     return _task_result(task)
 
@@ -149,7 +175,11 @@ def _wait_core(tab_id: str, timeout: float = 30.0):
         try:
             return native_browser.core_for(tab_id)
         except native_browser.NativeBrowserError as e:
-            if e.code == "BROWSER_UNSUPPORTED":
+            if e.code in (
+                "BROWSER_UNSUPPORTED",
+                "BROWSER_UI_TIMEOUT",
+                "BROWSER_UI_INVOKE_FAILED",
+            ):
                 raise _native_error(e) from None
             if time.monotonic() >= deadline:
                 raise BrowserAutomationError(
@@ -225,10 +255,12 @@ def eval_js(tab_id: str, script: str, timeout: float = 30) -> Any:
     return _parse_js_result(raw)
 
 
-def call_cdp(tab_id: str, method: str, params: Optional[dict] = None, timeout: float = 30) -> Any:
+def call_cdp(tab_id: str, method: str, params: Optional[dict] = None,
+             timeout: float = 30, cancel_event=None) -> Any:
     """调用 DevTools Protocol 方法，返回解析后的 JSON 结果。"""
     _require_supported()
     _ms(timeout)
+    _cancelled(cancel_event, tab_id)
     if not method or not str(method).strip():
         raise BrowserAutomationError("BAD_CDP_METHOD", f"CDP 方法名为空 (tab={tab_id})")
     try:
@@ -240,6 +272,8 @@ def call_cdp(tab_id: str, method: str, params: Optional[dict] = None, timeout: f
         form,
         lambda: core.CallDevToolsProtocolMethodAsync(str(method), payload),
         _ms(timeout),
+        cancel_event=cancel_event,
+        tab_id=tab_id,
     )
     if raw is None:
         return None
@@ -512,10 +546,12 @@ def extract(
 
 
 def screenshot(
-    tab_id: str, path: str, timeout: float = 30, full_page: bool = True
+    tab_id: str, path: str, timeout: float = 30, full_page: bool = True,
+    cancel_event=None,
 ) -> dict:
     """截图并写入 PNG 文件，父目录自动创建；full_page 控制是否捕获视口外内容。"""
     _require_supported()
+    _cancelled(cancel_event, tab_id)
     if not path or not str(path).strip():
         raise BrowserAutomationError("BAD_PATH", f"截图路径为空 (tab={tab_id})")
     _ms(timeout)
@@ -524,7 +560,9 @@ def screenshot(
         "Page.captureScreenshot",
         {"format": "png", "captureBeyondViewport": bool(full_page)},
         timeout=timeout,
+        cancel_event=cancel_event,
     )
+    _cancelled(cancel_event, tab_id)
     data = result.get("data") if isinstance(result, dict) else None
     if not data:
         raise BrowserAutomationError(

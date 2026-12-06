@@ -6,6 +6,7 @@ import { confirmChoice } from "../../components/ConfirmDialog";
 export type WorkflowNodeType =
   | "plugin"
   | "agent"
+  | "workflow"
   | "start" | "end" | "tool" | "command" | "http" | "delay"
   | "llm" | "image_ai" | "video_ai" | "audio_ai"
   | "code" | "if" | "loop" | "batch" | "aggregate" | "async_task"
@@ -34,6 +35,14 @@ export interface WorkflowViewport {
   zoom: number;
 }
 
+/** 工作流变量：全局变量与画布局部变量共用结构 */
+export interface WorkflowVariable {
+  name: string;
+  type: string;
+  value: string;
+  description?: string;
+}
+
 export interface Workflow {
   version: number;
   id: string;
@@ -41,6 +50,8 @@ export interface Workflow {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   viewport: WorkflowViewport;
+  /** 画布局部变量（旧工作流缺省时按空数组处理） */
+  variables?: WorkflowVariable[];
   created_at?: string;
   updated_at?: string;
 }
@@ -363,10 +374,10 @@ interface WorkflowStore {
   create: (name: string) => Promise<Workflow | null>;
   rename: (id: string, name: string) => Promise<boolean>;
   remove: (id: string) => Promise<boolean>;
-  /** 保存当前工作流（可合并画布最新 nodes/edges/viewport/name） */
-  saveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport">>) => Promise<boolean>;
+  /** 保存当前工作流（可合并画布最新 nodes/edges/viewport/name/variables） */
+  saveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport" | "variables">>) => Promise<boolean>;
   /** 静默自动保存：不广播、不刷新列表，允许编辑中间态 */
-  autoSaveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport">>) => Promise<boolean>;
+  autoSaveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport" | "variables">>) => Promise<boolean>;
   /** 等待排队中的保存全部完成（不发起新保存） */
   waitForSaveIdle: () => Promise<void>;
   /** 调用后端图校验（check_tools=true；工具引用失效也会被指出） */
@@ -417,6 +428,14 @@ export function normalizeWorkflow(raw: Workflow): Workflow {
       y: Number(raw?.viewport?.y ?? 0),
       zoom: Number(raw?.viewport?.zoom ?? 1),
     },
+    variables: (Array.isArray(raw?.variables) ? raw.variables : [])
+      .filter((v): v is WorkflowVariable => !!v && typeof v === "object")
+      .map((v) => ({
+        name: String(v.name ?? ""),
+        type: String(v.type ?? "string") || "string",
+        value: String(v.value ?? ""),
+        description: String(v.description ?? ""),
+      })),
     created_at: raw?.created_at,
     updated_at: raw?.updated_at,
   };

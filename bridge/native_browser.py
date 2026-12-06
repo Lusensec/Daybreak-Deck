@@ -26,6 +26,8 @@ from typing import Optional
 _LOCK = threading.RLock()
 _HOSTS: dict[str, "_Host"] = {}
 _SUSPENDED = False
+# UI 线程调度超时：Invoke 本身没有超时，UI 线程不抽消息时会永久阻塞调用线程
+_UI_TIMEOUT = 30.0
 
 
 class NativeBrowserError(Exception):
@@ -65,14 +67,46 @@ def _active_form():
         return None
 
 
-def _ui(form, fn):
-    """在主窗体 UI 线程同步执行 fn（RPC 在 asyncio 线程里跑）。"""
+def _ui(form, fn, timeout: float | None = _UI_TIMEOUT):
+    """在主窗体 UI 线程同步执行 fn（RPC 在 asyncio 线程里跑）。
+
+    `form.Invoke` 没有超时：UI 线程一旦不再抽消息（窗口最小化到托盘、
+    WebView2 合成暂停或同步 UI 操作卡住），调用线程会永久阻塞。这里改用
+    BeginInvoke + Event 等待，超时抛 BROWSER_UI_TIMEOUT，让上层按普通浏览器
+    错误结束节点，而不是把工作流线程挂死。
+    """
     from System import Action
 
-    if form.InvokeRequired:
-        form.Invoke(Action(fn))
-    else:
+    if not form.InvokeRequired:
         fn()
+        return
+
+    done = threading.Event()
+    holder: dict = {}
+
+    def _run() -> None:
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 —— 回传给调用线程统一处理
+            holder["error"] = e
+        finally:
+            done.set()
+
+    try:
+        form.BeginInvoke(Action(_run))
+    except Exception as e:
+        raise NativeBrowserError(
+            "BROWSER_UI_INVOKE_FAILED", f"浏览器 UI 调度失败：{e}") from e
+    if timeout is None:
+        done.wait()
+    elif not done.wait(float(timeout)):
+        raise NativeBrowserError(
+            "BROWSER_UI_TIMEOUT", f"浏览器 UI 线程无响应（{float(timeout):g}s）")
+    error = holder.get("error")
+    if error is not None:
+        if isinstance(error, BaseException):
+            raise error
+        raise NativeBrowserError("BROWSER_UI_CALLBACK_FAILED", str(error))
 
 
 def _dpi_scale(form) -> float:

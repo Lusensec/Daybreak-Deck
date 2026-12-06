@@ -61,6 +61,7 @@ from . import schedule_service
 from . import plugin_service
 from . import mcp_client
 from . import subagent_service
+from . import global_variable_service
 from . import knowledge_service
 from . import skill_service
 from . import skill_market
@@ -370,6 +371,28 @@ def _register_builtin_commands() -> None:
             str(p.get("run_id", "")), str(p.get("node_id", "")))
 
     _bus.register("workflow.node_debug", _workflow_node_debug)
+
+    # ---- 工作流全局变量（config/global_variables.json）----
+    def _globals_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except global_variable_service.GlobalVariableError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _workflow_globals_list(_p, _ws) -> dict:
+        return {"variables": await asyncio.to_thread(
+            _globals_call, global_variable_service.list_variables)}
+
+    async def _workflow_globals_save(p, _ws) -> dict:
+        # 兼容 {"variables": [...]} 与直接传数组两种 payload
+        raw = p.get("variables") if isinstance(p, dict) else p
+        items = await asyncio.to_thread(
+            _globals_call, global_variable_service.save_variables, raw)
+        await _bus.broadcast("workflow.globals.changed", {})
+        return {"ok": True, "variables": items}
+
+    _bus.register("workflow.globals.list", _workflow_globals_list)
+    _bus.register("workflow.globals.save", _workflow_globals_save)
 
     # ---- 工作流定时执行（data/schedules.json；仅应用运行期间生效）----
     def _schedule_call(fn, *a, **kw):

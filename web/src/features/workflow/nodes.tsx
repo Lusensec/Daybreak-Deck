@@ -4,7 +4,7 @@ import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import {
   AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, Flag,
   FolderOpen, GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
-  ScanText, Send, Sparkles, Terminal, Video, Wrench, XCircle, Zap,
+  ScanText, Send, Sparkles, Terminal, Video, Workflow as WorkflowIcon, Wrench, XCircle, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useMenuStore } from "../menu/store";
@@ -67,6 +67,12 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
         "browser:browser_screenshot",
       ],
       knowledge: [], knowledge_bases: [], skills: [], workspace: "",
+    },
+  },
+  workflow: {
+    type: "workflow", label: "工作流", category: "preferred", icon: WorkflowIcon,
+    defaultData: {
+      workflow_id: "", workflow_name: "", inputs: [], output_types: {}, timeout: 600,
     },
   },
   start: { type: "start", label: "开始", category: "system", icon: Play, defaultData: { variables: [] } },
@@ -198,6 +204,7 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
 export const NODE_ORDER: WorkflowNodeType[] = [
   "plugin",
   "agent",
+  "workflow",
   "start", "end",
   "code", "if", "loop", "batch", "aggregate", "async_task",
   "tool", "command", "http", "delay",
@@ -227,6 +234,10 @@ export function nodeSummary(type: string, data: Record<string, unknown>): string
       if (model) return model;
       const tools = Array.isArray(data.tools) ? data.tools : [];
       return tools.length ? `${tools.length} 个工具` : "Agent";
+    }
+    case "workflow": {
+      const inputs = Array.isArray(data.inputs) ? data.inputs.length : 0;
+      return text(data.workflow_name) ? `${inputs} 个输入` : "未选择目标工作流";
     }
     case "start": return "流程入口";
     case "end": return "流程出口";
@@ -871,6 +882,10 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
     refMissing = !pid || (plugins.length > 0 && !pluginRef);
   }
   const pluginLabel = type === "plugin" ? (pluginRef?.name || text(data.plugin_name) || "插件") : label;
+  // 工作流节点优先显示目标工作流名称，未选择目标时回退为「工作流」
+  const cardLabel = type === "workflow"
+    ? (text(data.workflow_name) || "工作流")
+    : pluginLabel;
   const iconPath = type === "plugin"
     ? (text(data.icon_path) || pluginRef?.icon_path || "")
     : "";
@@ -880,7 +895,7 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
     <div className="wf-nodewrap">
       <div
         className={`wf-node wf-node--${category} wf-node--status-${status}`}
-        title={`${pluginLabel} · ${STATUS_LABEL[status] ?? status}\n${summary}`}
+        title={`${cardLabel} · ${STATUS_LABEL[status] ?? status}\n${summary}`}
       >
         {type !== "start" ? <Handle type="target" position={Position.Left} /> : null}
         <div className="wf-node__head">
@@ -892,7 +907,7 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
               onError={() => setIconFailed(true)}
             />
           ) : <Icon size={13} />}
-          <span className="wf-node__label">{pluginLabel}</span>
+          <span className="wf-node__label">{cardLabel}</span>
           {refMissing ? (
             <span className="wf-node__badge">{type === "plugin" ? "插件失效" : "引用失效"}</span>
           ) : null}

@@ -110,6 +110,38 @@ def test_invoke_and_wait_task_error(monkeypatch):
     assert "boom" in e.value.message
 
 
+def test_invoke_and_wait_cancel_event_raises(monkeypatch):
+    monkeypatch.setattr(ba.native_browser, "_ui", lambda form, fn: fn())
+    task = _FakeTask(completed=False)
+    cancel_event = threading.Event()
+    cancel_event.set()
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba._invoke_and_wait(
+            object(), lambda: task, 1000,
+            cancel_event=cancel_event, tab_id="t1")
+    assert e.value.code == "NODE_CANCELLED"
+    assert "t1" in e.value.message
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="验证 Windows 原生 UI 调度超时")
+def test_ui_times_out_when_ui_thread_stalls(monkeypatch):
+    import types
+
+    fake_system = types.ModuleType("System")
+    fake_system.Action = lambda fn: fn
+    monkeypatch.setitem(sys.modules, "System", fake_system)
+
+    class _StalledForm:
+        InvokeRequired = True
+
+        def BeginInvoke(self, _action):
+            return None
+
+    with pytest.raises(nb.NativeBrowserError) as e:
+        nb._ui(_StalledForm(), lambda: None, timeout=0.05)
+    assert e.value.code == "BROWSER_UI_TIMEOUT"
+
+
 def test_unsupported_on_non_windows(monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
     calls = [
@@ -192,8 +224,8 @@ def test_screenshot_passes_full_page_flag(monkeypatch, tmp_path):
     monkeypatch.setattr(ba, "_require_supported", lambda: None)
     captured = {}
 
-    def _cdp(tab_id, method, params=None, timeout=30):
-        captured.update(method=method, params=params)
+    def _cdp(tab_id, method, params=None, timeout=30, cancel_event=None):
+        captured.update(method=method, params=params, cancel_event=cancel_event)
         return {"data": "aGVsbG8="}
 
     monkeypatch.setattr(ba, "call_cdp", _cdp)
@@ -201,10 +233,13 @@ def test_screenshot_passes_full_page_flag(monkeypatch, tmp_path):
     ba.screenshot("t1", str(target), timeout=5, full_page=False)
     assert captured["method"] == "Page.captureScreenshot"
     assert captured["params"]["captureBeyondViewport"] is False
+    assert captured["cancel_event"] is None
     assert target.read_bytes() == b"hello"
 
-    ba.screenshot("t1", str(target), timeout=5, full_page=True)
+    token = threading.Event()
+    ba.screenshot("t1", str(target), timeout=5, full_page=True, cancel_event=token)
     assert captured["params"]["captureBeyondViewport"] is True
+    assert captured["cancel_event"] is token
 
 
 def test_wait_element_cancel_event_raises_immediately(monkeypatch):

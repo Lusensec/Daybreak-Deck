@@ -957,7 +957,8 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         target.parent.mkdir(parents=True, exist_ok=True)
         browser_automation.screenshot(
             tab_id, str(target), timeout=remaining,
-            full_page=bool(args.get("full_page", False)))
+            full_page=bool(args.get("full_page", False)),
+            cancel_event=cancel_event)
         return {"path": rel.as_posix(), "filename": target.name}
     raise RuntimeError(f"未知浏览器工具：{browser_name}")
 

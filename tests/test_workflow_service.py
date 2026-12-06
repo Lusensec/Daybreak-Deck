@@ -24,6 +24,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bridge import menu_service  # noqa: E402
+from bridge import global_variable_service as gvs  # noqa: E402
 from bridge import workflow_service as ws  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -34,6 +35,7 @@ def iso_root(tmp_path):
     """隔离项目根：工作流目录 + 工具配置都落在临时目录。"""
     ws.set_root(tmp_path)
     menu_service.set_root(tmp_path)
+    gvs.set_root(tmp_path)
     cfg_dir = tmp_path / "config"
     cfg_dir.mkdir(parents=True, exist_ok=True)
     (cfg_dir / "config.json").write_text(json.dumps({
@@ -50,6 +52,7 @@ def iso_root(tmp_path):
     yield tmp_path
     ws.set_root(_REPO_ROOT)
     menu_service.set_root(_REPO_ROOT)
+    gvs.set_root(_REPO_ROOT)
 
 
 def _node(nid: str, ntype: str = "end", **data) -> dict:
@@ -251,7 +254,7 @@ def test_validate_tool_node_missing_data(iso_root):
 
 
 # ---- 执行引擎 ----
-def _persist(nodes: list, edges: list) -> dict:
+def _persist(nodes: list, edges: list, variables=None) -> dict:
     """创建并保存一个真实工作流文件（执行引擎按 id 读取）。
 
     画布要求固定一个结束节点：测试未提供时自动补一个并接到链尾。
@@ -264,6 +267,8 @@ def _persist(nodes: list, edges: list) -> dict:
         edges = [*edges, {"id": "autoend-edge", "source": tail, "target": end_id}]
     wf["nodes"] = nodes
     wf["edges"] = edges
+    if variables is not None:
+        wf["variables"] = variables
     return ws.save_workflow(wf)
 
 
@@ -1192,3 +1197,443 @@ def test_code_node_skips_variable_interpolation(iso_root):
 def test_interpolation_supports_dollar_escape_and_if_mixed_text():
     assert ws._interpolate("$${a.b}", {}) == "${a.b}"
     assert ws._if_operand("v-${n.x}", {"n": {"x": "1"}}) == "v-1"
+
+
+# ---- 作用域变量（global / local）----
+def test_create_initializes_variables(iso_root):
+    wf = ws.create_workflow("变量初始化")
+    assert wf["variables"] == []
+    assert ws.get_workflow(wf["id"])["variables"] == []
+
+
+def test_save_and_load_local_variables(iso_root):
+    wf = ws.create_workflow("局部变量")
+    wf["variables"] = [
+        {"name": "city", "type": "string", "value": "北京", "description": "城市"},
+        {"name": "count", "type": "integer", "value": 3},
+    ]
+    saved = ws.save_workflow(wf)
+    assert saved["variables"] == [
+        {"name": "city", "type": "string", "value": "北京", "description": "城市"},
+        {"name": "count", "type": "integer", "value": "3", "description": ""},
+    ]
+    assert ws.get_workflow(wf["id"])["variables"] == saved["variables"]
+
+
+def test_local_variables_strict_and_autosave(iso_root):
+    """严格保存拦截非法名称；自动保存保留编辑中的中间态。"""
+    wf = ws.create_workflow("变量校验")
+    wf["variables"] = [{"name": "bad.name", "type": "string", "value": "x"}]
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.save_workflow(wf)
+    assert e.value.code == "WORKFLOW_INVALID"
+
+    auto = ws.save_workflow(wf, strict=False)
+    assert auto["variables"][0]["name"] == "bad.name"
+
+
+def test_run_interpolates_global_and_local(iso_root):
+    gvs.save_variables([
+        {"name": "api_base", "type": "string", "value": "https://api", "description": ""},
+    ])
+    wf = _persist(
+        [_node("s", "start"),
+         _node("c", "code", code="print('${global.api_base}|${local.city}')"),
+         _node("e", "end")],
+        _chain("s", "c", "e"),
+        variables=[{"name": "city", "type": "string", "value": "北京"}],
+    )
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    stdout = run["nodes"]["c"]["output"]["stdout"]
+    assert "https://api" in stdout and "北京" in stdout
+
+
+def test_if_uses_scope_variable_types(iso_root):
+    """整段引用保留声明类型：boolean 与 true 比较、number 按数值比较。"""
+    nodes = [
+        _node("s", "start"),
+        _node("f1", "if", left="${local.enable}", operator="==", right="true"),
+        _node("f2", "if", left="${local.threshold}", operator=">", right="5"),
+        _node("e", "end"),
+    ]
+    edges = [
+        {"id": "e0", "source": "s", "target": "f1"},
+        {"id": "e1", "source": "f1", "target": "f2", "sourceHandle": "true"},
+        {"id": "e2", "source": "f2", "target": "e", "sourceHandle": "true"},
+    ]
+    wf = _persist(nodes, edges, variables=[
+        {"name": "enable", "type": "boolean", "value": "true"},
+        {"name": "threshold", "type": "number", "value": "10"},
+    ])
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["f1"]["output"]["branch"] == "true"
+    assert run["nodes"]["f2"]["output"]["branch"] == "true"
+    assert run["nodes"]["e"]["status"] == "success"
+
+
+def test_loop_subgraph_inherits_local_variables(iso_root):
+    body = {
+        "nodes": [_node("lc", "code", code="print('${local.prefix}-${loop.index}')")],
+        "edges": [],
+    }
+    nodes = [
+        _node("s", "start"),
+        _node("l", "loop", items='["a","b"]', max_iterations=10, body=body),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "l", "e"),
+                  variables=[{"name": "prefix", "type": "string", "value": "P"}])
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    results = run["nodes"]["l"]["output"]["results"]
+    assert "P-0" in results[0]["lc"]["stdout"]
+    assert "P-1" in results[1]["lc"]["stdout"]
+
+
+def test_run_missing_global_variable_fails(iso_root):
+    wf = _persist(
+        [_node("s", "start"), _node("d", "delay", seconds="${global.not_exist}"),
+         _node("e", "end")],
+        _chain("s", "d", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    error = run["nodes"]["d"]["error"]
+    assert error["code"] == "VAR_NOT_FOUND"
+    assert "${global.not_exist}" in error["message"]
+
+
+def test_validate_rejects_reserved_scope_node_ids(iso_root):
+    for nid in ("global", "local"):
+        wf = _wf(
+            [_node("s", "start"), _node(nid, "delay", seconds=0.01), _node("e", "end")],
+            _chain("s", nid, "e"))
+        errors = ws.validate_workflow(wf, check_tools=False)
+        assert any("保留名" in e and nid in e for e in errors)
+
+
+# ---- 工作流调用节点 ----
+def _call_node(nid: str, target_id: str, inputs: list | None = None, **extra) -> dict:
+    return _node(nid, "workflow", workflow_id=target_id, workflow_name="目标",
+                 inputs=inputs or [], **extra)
+
+
+def _wait_node_status(run_id: str, nid: str, status: str, timeout: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        run = ws.get_run_status(run_id)
+        if run and (run["nodes"].get(nid) or {}).get("status") == status:
+            return run
+        time.sleep(0.02)
+    raise AssertionError(
+        f"节点 {nid} 未在 {timeout}s 内进入 {status}：{ws.get_run_status(run_id)}")
+
+
+def test_workflow_call_normal_and_output(iso_root):
+    target = _persist([
+        _node("bs", "start", variables=[
+            {"name": "city", "type": "string", "value": "", "required": True}]),
+        _node("be", "end", return_items=[
+            {"name": "answer", "value": "你好 ${bs.city}"}]),
+    ], _chain("bs", "be"))
+    caller = _persist([
+        _node("s", "start", variables=[
+            {"name": "city", "type": "string", "value": "北京"}]),
+        _call_node("wf1", target["id"], inputs=[
+            {"name": "city", "type": "string", "value": "${s.city}"}]),
+        _node("e", "end", return_items=[
+            {"name": "final", "value": "${wf1.answer}"}]),
+    ], _chain("s", "wf1", "e"))
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "success"
+    out = run["nodes"]["wf1"]["output"]
+    assert out["answer"] == "你好 北京"
+    assert out["__workflow_id"] == target["id"]
+    assert out["__workflow_name"] == target["name"]
+    assert out["__end_node_id"] == "be"
+    assert out["__end_nodes"]["be"] == {"answer": "你好 北京"}
+    assert isinstance(out["__elapsed_ms"], int) and out["__elapsed_ms"] >= 0
+    assert run["nodes"]["e"]["output"] == {"final": "你好 北京"}
+
+
+def test_workflow_call_object_input_passthrough(iso_root):
+    target = _persist([
+        _node("bs", "start", variables=[
+            {"name": "obj", "type": "object", "value": {}}]),
+        _node("be", "end", return_items=[{"name": "obj", "value": "${bs.obj}"}]),
+    ], _chain("bs", "be"))
+    caller = _persist([
+        _node("s", "start", variables=[
+            {"name": "obj", "type": "object", "value": {"a": 1, "b": [2, 3]}}]),
+        _call_node("wf1", target["id"], inputs=[
+            {"name": "obj", "type": "object", "value": "${s.obj}"}]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["wf1"]["output"]["obj"] == {"a": 1, "b": [2, 3]}
+
+
+def test_workflow_call_required_input_missing(iso_root):
+    target = _persist([
+        _node("bs", "start", variables=[
+            {"name": "city", "type": "string", "value": "", "required": True}]),
+        _node("be", "end"),
+    ], _chain("bs", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.run_workflow(caller["id"])
+    assert e.value.code == "WORKFLOW_INVALID"
+    assert "必填输入" in e.value.message and "city" in e.value.message
+
+
+def test_workflow_call_required_uses_target_default(iso_root):
+    target = _persist([
+        _node("bs", "start", variables=[
+            {"name": "city", "type": "string", "value": "默认城市", "required": True}]),
+        _node("be", "end", return_items=[{"name": "answer", "value": "${bs.city}"}]),
+    ], _chain("bs", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["wf1"]["output"]["answer"] == "默认城市"
+
+
+def test_workflow_call_unknown_mapping(iso_root):
+    target = _persist([
+        _node("bs", "start", variables=[{"name": "city", "type": "string", "value": ""}]),
+        _node("be", "end"),
+    ], _chain("bs", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"], inputs=[
+            {"name": "ghost", "type": "string", "value": "x"}]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.run_workflow(caller["id"])
+    assert e.value.code == "WORKFLOW_INVALID"
+    assert "ghost" in e.value.message and "不存在" in e.value.message
+
+
+def test_workflow_call_target_missing(iso_root):
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", "deadbeefdeadbeef"),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.run_workflow(caller["id"])
+    assert e.value.code == "WORKFLOW_INVALID"
+    assert "目标工作流不存在" in e.value.message
+
+
+def test_workflow_call_self_rejected(iso_root):
+    wf = ws.create_workflow("自调用")
+    wf["nodes"] = [_node("s", "start"),
+                   _call_node("w", wf["id"]),
+                   _node("e", "end")]
+    wf["edges"] = _chain("s", "w", "e")
+    ws.save_workflow(wf, strict=False)
+
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.run_workflow(wf["id"])
+    assert e.value.code == "WORKFLOW_CALL_INVALID"
+    assert "自身" in e.value.message
+
+
+def test_workflow_call_cycle_rejected(iso_root):
+    a = ws.create_workflow("A")
+    b = ws.create_workflow("B")
+    a["nodes"] = [_node("s", "start"), _call_node("wa", b["id"]), _node("e", "end")]
+    a["edges"] = _chain("s", "wa", "e")
+    b["nodes"] = [_node("s2", "start"), _call_node("wb", a["id"]), _node("e2", "end")]
+    b["edges"] = _chain("s2", "wb", "e2")
+    ws.save_workflow(a, strict=False)
+    ws.save_workflow(b, strict=False)
+
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.run_workflow(a["id"])
+    assert e.value.code == "WORKFLOW_CALL_CYCLE"
+    assert "循环调用" in e.value.message
+
+
+def test_workflow_call_depth_exceeded(iso_root):
+    chain = [ws.create_workflow(f"W{i}") for i in range(6)]
+    for i, wf in enumerate(chain):
+        if i + 1 < len(chain):
+            wf["nodes"] = [_node("s", "start"),
+                           _call_node("w", chain[i + 1]["id"]),
+                           _node("e", "end")]
+            wf["edges"] = _chain("s", "w", "e")
+        else:
+            wf["nodes"] = [_node("s", "start"), _node("e", "end")]
+            wf["edges"] = _chain("s", "e")
+        ws.save_workflow(wf, strict=False)
+
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.run_workflow(chain[0]["id"])
+    assert e.value.code == "WORKFLOW_CALL_DEPTH_EXCEEDED"
+    assert "深度" in e.value.message
+
+
+def test_workflow_call_cycle_inside_loop_subgraph(iso_root):
+    a = ws.create_workflow("A")
+    b = ws.create_workflow("B")
+    body = {"nodes": [_call_node("call_b", b["id"])], "edges": []}
+    a["nodes"] = [
+        _node("s", "start"),
+        _node("l", "loop", loop_type="count", count=1, max_iterations=5, body=body),
+        _node("e", "end"),
+    ]
+    a["edges"] = _chain("s", "l", "e")
+    b["nodes"] = [_node("bs", "start"),
+                  _call_node("call_a", a["id"]),
+                  _node("be", "end")]
+    b["edges"] = _chain("bs", "call_a", "be")
+    ws.save_workflow(a, strict=False)
+    ws.save_workflow(b, strict=False)
+
+    run = _wait_run(ws.run_workflow(a["id"]))
+    assert run["status"] == "failed"
+    err = run["nodes"]["l"]["error"]
+    assert err["code"] == "SUBFLOW_FAILED"
+    assert "WORKFLOW_CALL_CYCLE" in err["message"]
+
+
+def test_workflow_call_inner_failure_propagates(iso_root):
+    target = _persist([
+        _node("bs", "start"),
+        _node("bc", "command", command="exit 1"),
+        _node("be", "end"),
+    ], _chain("bs", "bc", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "failed"
+    err = run["nodes"]["wf1"]["error"]
+    assert err["code"] == "WORKFLOW_CALL_FAILED"
+    assert "bc" in err["message"] and "NODE_COMMAND_FAILED" in err["message"]
+
+
+def test_workflow_call_timeout(iso_root):
+    target = _persist([
+        _node("bs", "start"),
+        _node("bd", "delay", seconds=5),
+        _node("be", "end"),
+    ], _chain("bs", "bd", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"], timeout=0.2),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["wf1"]["error"]["code"] == "NODE_TIMEOUT"
+
+
+def test_workflow_call_cancelled(iso_root):
+    target = _persist([
+        _node("bs", "start"),
+        _node("bd", "delay", seconds=5),
+        _node("be", "end"),
+    ], _chain("bs", "bd", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    run_id = ws.run_workflow(caller["id"])
+    _wait_node_status(run_id, "wf1", "running")
+    ws.cancel_run(run_id)
+    run = _wait_run(run_id)
+    assert run["status"] == "cancelled"
+    assert run["nodes"]["wf1"]["status"] in ("cancelled", "skipped")
+
+
+def test_workflow_call_no_reachable_end(iso_root):
+    target = _persist([_node("bs", "start"), _node("be", "end")], [])
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "success"
+    out = run["nodes"]["wf1"]["output"]
+    assert out["__end_nodes"] == {}
+    assert out["__end_node_id"] == ""
+    assert "__workflow_id" in out
+    assert "answer" not in out
+
+
+def test_workflow_call_archives_parent_artifacts(iso_root):
+    src = iso_root / "artifact.txt"
+    src.write_text("payload", encoding="utf-8")
+    target = _persist([
+        _node("bs", "start"),
+        _node("be", "end", return_items=[{"name": "path", "value": str(src)}]),
+    ], _chain("bs", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["wf1"]["output"]["path"] == str(src)
+    archived = (iso_root / "data" / "runs" / caller["id"] / run["run_id"]
+                / "wf1" / "artifact.txt")
+    assert archived.is_file() and archived.read_text(encoding="utf-8") == "payload"
+    # 子运行（workflow_id 含 ::）不重复归档
+    assert [p.name for p in (iso_root / "data" / "runs").iterdir()] == [caller["id"]]
+
+
+def test_end_node_preserves_native_object_type(iso_root):
+    wf = _persist([
+        _node("s", "start", variables=[
+            {"name": "obj", "type": "object", "value": {"k": [1, 2]}}]),
+        _node("e", "end", return_items=[{"name": "data", "value": "${s.obj}"}]),
+    ], _chain("s", "e"))
+
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["e"]["output"]["data"] == {"k": [1, 2]}
+
+
+def test_resolve_call_value_keeps_literal_string():
+    assert ws._resolve_call_value('{"a": 1}', {}) == '{"a": 1}'
+    assert ws._resolve_call_value("plain", {}) == "plain"
+    assert ws._resolve_call_value("${n.x}", {"n": {"x": 5}}) == 5
+
+
+def test_validate_workflow_call_skipped_when_check_tools_false(iso_root):
+    wf = _wf(
+        [_node("s", "start"), _call_node("w", "deadbeefdeadbeef"), _node("e", "end")],
+        _chain("s", "w", "e"))
+    assert ws.validate_workflow(wf, check_tools=False) == []
+    errors = ws.validate_workflow(wf, check_tools=True)
+    assert any("目标工作流不存在" in e for e in errors)

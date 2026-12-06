@@ -7,11 +7,14 @@
     "name": "工作流名称",
     "nodes": [{"id", "type", "x", "y", "data"}],
     "edges": [{"id", "source", "target"}],
+    "variables": [{"name", "type", "value", "description"}],
     "viewport": {"x", "y", "zoom"},
     "created_at": "<ISO8601>",
     "updated_at": "<ISO8601>"
   }
   - 每个工作流独立一个 JSON 文件，绝不写入 config/config.json
+  - variables 为画布局部变量（运行期命名空间为 local），由工作流自行持久化
+  - 节点 id 不得为 global / local（两者是作用域变量命名空间）
   - 写入走 tempfile.mkstemp + os.replace，与 menu_service 的原子写约定一致
 
 错误码：
@@ -48,7 +51,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import browser_automation, execute_service, llm_service, menu_service
+from . import browser_automation, execute_service, global_variable_service
+from . import llm_service, menu_service
 
 # 项目根（bridge/workflow_service.py → 上一级）；frozen = exe 旁
 if getattr(sys, "frozen", False):
@@ -58,6 +62,9 @@ else:
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _FILE_STEM_RE = re.compile(r"[^A-Za-z0-9_-]")
+# 局部变量名称规则：首字符为中英文/下划线，其后允许数字与短横线
+_VAR_NAME_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fa5][A-Za-z0-9_\u4e00-\u9fa5-]{0,63}$")
+_RESERVED_SCOPE_IDS = ("global", "local")
 _DEFAULT_NAME = "未命名工作流"
 _DEFAULT_VIEWPORT = {"x": 0, "y": 0, "zoom": 1}
 _START_X, _START_Y = 120, 120
@@ -156,6 +163,102 @@ def get_workflow(wid) -> dict:
     return data
 
 
+def _variable_value_text(value) -> str:
+    """变量值统一转字符串：容器走 JSON，None 视为空串。"""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _variable_json_problem(vtype: str, text: str):
+    """object / array 的 JSON 合法性检查；返回错误描述，合法时返回 None。"""
+    t = (vtype or "").strip().lower()
+    is_array = t.startswith("array")
+    if t != "object" and not is_array:
+        return None
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return "数组类型的值必须是合法 JSON" if is_array else "对象类型的值必须是合法 JSON"
+    if is_array and not isinstance(parsed, list):
+        return "array 类型的值必须是 JSON 数组"
+    if t == "object" and not isinstance(parsed, dict):
+        return "object 类型的值必须是 JSON 对象"
+    return None
+
+
+def _variable_errors(raw) -> list[str]:
+    """顶层 variables 的严格校验错误（名称/唯一性/类型/JSON）。"""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        return ["variables 必须是数组"]
+    errors: list[str] = []
+    seen: set[str] = set()
+    for index, item in enumerate(raw):
+        label = f"局部变量第 {index + 1} 项"
+        if not isinstance(item, dict):
+            errors.append(f"{label}必须是对象")
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            errors.append(f"{label}缺少名称")
+        elif not _VAR_NAME_RE.match(name):
+            errors.append(
+                f"局部变量名称非法：{name!r}（仅中英文/数字/下划线/短横线，"
+                f"1-64 位，且不得包含 . 与空白）")
+        elif name in seen:
+            errors.append(f"局部变量名称重复：{name}")
+        if name:
+            seen.add(name)
+        vtype = str(item.get("type") or "").strip()
+        if not vtype:
+            errors.append(f"局部变量 {name} 缺少类型" if name else f"{label}缺少类型")
+            continue
+        problem = _variable_json_problem(vtype, _variable_value_text(item.get("value")))
+        if problem:
+            errors.append(f"局部变量 {name} 的{problem}" if name else f"{label}的{problem}")
+    return errors
+
+
+def _normalize_variables(raw, *, strict: bool) -> list:
+    """归一化顶层局部变量：统一 value 为字符串并补齐 description。
+
+    strict=True 校验名称规则/唯一性/类型/JSON（违反抛 WORKFLOW_INVALID）；
+    strict=False 供自动保存使用：容错保留可识别的 dict 项（非法名称不阻断）。
+    """
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        if strict:
+            raise WorkflowError("WORKFLOW_INVALID", "variables 必须是数组")
+        return []
+    if strict:
+        errors = _variable_errors(raw)
+        if errors:
+            raise WorkflowError("WORKFLOW_INVALID", "；".join(errors))
+    out: list = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        out.append({
+            "name": name,
+            "type": str(item.get("type") or "").strip() or "string",
+            "value": _variable_value_text(item.get("value")),
+            "description": str(item.get("description") or "").strip(),
+        })
+    return out
+
+
 def create_workflow(name: str) -> dict:
     """新建工作流：uuid4 hex 文件名，默认仅含一个 start 节点（120,120）。"""
     name = (name or "").strip() or _DEFAULT_NAME
@@ -182,6 +285,7 @@ def create_workflow(name: str) -> dict:
             },
         ],
         "edges": [],
+        "variables": [],
         "viewport": dict(_DEFAULT_VIEWPORT),
         "created_at": now,
         "updated_at": now,
@@ -216,6 +320,7 @@ def save_workflow(workflow: dict, *, strict: bool = True) -> dict:
         "name": str(workflow.get("name") or existing.get("name") or "").strip(),
         "nodes": nodes if isinstance(nodes, list) else [],
         "edges": edges if isinstance(edges, list) else [],
+        "variables": _normalize_variables(workflow.get("variables"), strict=strict),
         "viewport": viewport if isinstance(viewport, dict) else dict(_DEFAULT_VIEWPORT),
         "created_at": str(existing.get("created_at") or now),
         "updated_at": now,
@@ -271,13 +376,21 @@ def _tool_exists(menu: str, name: str) -> bool:
     return False
 
 
-def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
-    """返回错误字符串列表（空 = 合法）。不抛异常，便于 RPC 直接回传。"""
+def validate_workflow(workflow: dict, check_tools: bool = True,
+                      _stack: list | None = None) -> list[str]:
+    """返回错误字符串列表（空 = 合法）。不抛异常，便于 RPC 直接回传。
+
+    _stack 为内部递归用的调用链（当前工作流 + 祖先），用于工作流节点的
+    自调用/循环调用/深度校验；外部调用保持默认 None 即可。
+    """
     if not isinstance(workflow, dict):
         return ["工作流数据必须是对象"]
 
     errors: list[str] = []
     wid = workflow.get("id")
+    stack = list(_stack or [])
+    if isinstance(wid, str) and wid and wid not in stack:
+        stack.append(wid)
     if not isinstance(wid, str) or not _ID_RE.match(wid):
         errors.append(f"非法工作流 ID：{wid!r}")
 
@@ -300,6 +413,9 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
         if not isinstance(nid, str) or not nid:
             errors.append(f"第 {i + 1} 个节点缺少 id")
             continue
+        if nid in _RESERVED_SCOPE_IDS:
+            # global / local 是作用域变量命名空间，节点输出不得覆盖
+            errors.append(f"节点 id 不得使用保留名：{nid}")
         ids.append(nid)
     seen: set[str] = set()
     reported: set[str] = set()
@@ -415,6 +531,9 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
             if missing:
                 errors.append(f"插件节点 {nid} 缺少必填输入：{'、'.join(missing)}")
 
+    # 顶层局部变量：保存与运行都会拦截（自动保存由 strict=False 放行中间态）
+    errors.extend(_variable_errors(workflow.get("variables")))
+
     # 节点必填配置只在运行前校验；保存时允许保留未完成配置
     if not check_tools:
         return errors
@@ -426,6 +545,7 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
         "http": (("url", "URL"),),
         "command": (("command", "命令"),),
         "code": (("code", "代码"),),
+        "workflow": (("workflow_id", "目标工作流"),),
         "image_ai": (("prompt", "提示词"),),
         "video_ai": (("prompt", "提示词"),),
         "audio_ai": (("text", "文本"),),
@@ -462,7 +582,57 @@ def validate_workflow(workflow: dict, check_tools: bool = True) -> list[str]:
             body_nodes = body.get("nodes") if isinstance(body, dict) else None
             if not isinstance(body_nodes, list) or not body_nodes:
                 errors.append(f"节点 {n.get('id')}（async_task）缺少子画布节点")
+        if ntype == "workflow":
+            errors.extend(_validate_workflow_node(n, data, wid, stack))
 
+    return errors
+
+
+def _validate_workflow_node(node: dict, data: dict, wid, stack: list[str]) -> list[str]:
+    """校验工作流节点：目标存在/非自身/无循环/深度/目标严格校验/输入映射。"""
+    target_id = str(data.get("workflow_id") or "").strip()
+    if not target_id:
+        return []  # required_fields 已报告
+    nid = node.get("id")
+    if target_id == wid:
+        return [f"工作流节点 {nid} 不能调用自身"]
+    if target_id in stack:
+        path = " → ".join([*stack, target_id])
+        return [f"工作流节点 {nid} 存在循环调用：{path}"]
+    if len(stack) >= 5:
+        return [f"工作流节点 {nid} 调用深度超过上限 5"]
+    try:
+        target = get_workflow(target_id)
+    except WorkflowError:
+        return [f"工作流节点 {nid} 的目标工作流不存在：{target_id}"]
+
+    errors: list[str] = []
+    sub_errors = validate_workflow(target, check_tools=True, _stack=stack)
+    if sub_errors:
+        errors.append(
+            f"工作流节点 {nid} 的目标工作流校验失败：{'；'.join(sub_errors[:3])}")
+    decls = _workflow_start_inputs(target)
+    mapping: dict = {}
+    raw_inputs = data.get("inputs")
+    for item in raw_inputs if isinstance(raw_inputs, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        if name not in decls:
+            errors.append(f"工作流节点 {nid} 的输入 {name} 在目标工作流中不存在")
+            continue
+        mapping[name] = item.get("value")
+    # 必填输入：显式映射不能为空；未映射时目标自身默认值不能为空
+    for name, decl in decls.items():
+        if not decl.get("required"):
+            continue
+        if name in mapping:
+            if _call_value_empty(mapping[name]):
+                errors.append(f"工作流节点 {nid} 缺少必填输入：{name}")
+        elif _call_value_empty(decl.get("value")):
+            errors.append(f"工作流节点 {nid} 缺少必填输入：{name}")
     return errors
 
 
@@ -582,7 +752,7 @@ _NODE_DEFAULT_TIMEOUT = {
     "start": 5.0, "end": 5.0,
     "tool": 60.0, "command": 120.0, "http": 30.0,
     "code": 60.0, "async_task": 60.0, "llm": 120.0,
-    "plugin": 120.0, "agent": 300.0,
+    "plugin": 120.0, "agent": 300.0, "workflow": 600.0,
     "image_ai": 180.0, "video_ai": 600.0, "audio_ai": 180.0,
     "browser_open": 30.0, "browser_wait": 30.0, "browser_click": 30.0,
     "browser_input": 30.0, "browser_extract": 30.0, "browser_js": 30.0,
@@ -616,6 +786,111 @@ def _stringify(value) -> str:
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False)
     return str(value)
+
+
+def _coerce_variable_value(vtype, raw):
+    """按声明类型把变量值转成运行时 Python 值。
+
+    与代码节点入参转换保持一致：integer/number 解析失败为 0，boolean 按
+    true/1/yes/y/on 判定，object/array 解析失败为空容器；array<T> 元素不二次强转。
+    """
+    t = str(vtype or "string").strip().lower()
+    if t == "object":
+        if isinstance(raw, dict):
+            return copy.deepcopy(raw)
+        if isinstance(raw, list):
+            return {}
+        text = _stringify(raw).strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    if t.startswith("array"):
+        if isinstance(raw, list):
+            return copy.deepcopy(raw)
+        if isinstance(raw, dict):
+            return []
+        text = _stringify(raw).strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return []
+        return parsed if isinstance(parsed, list) else []
+    text = "" if raw is None else _stringify(raw)
+    if t in ("integer", "int"):
+        try:
+            return int(float(text)) if text.strip() else 0
+        except (TypeError, ValueError):
+            return 0
+    if t in ("number", "float"):
+        try:
+            return float(text) if text.strip() else 0
+        except (TypeError, ValueError):
+            return 0
+    if t in ("boolean", "bool"):
+        return text.strip().lower() in ("1", "true", "yes", "y", "on")
+    return text
+
+
+def _scope_initial_variables(workflow: dict) -> dict:
+    """装载运行期作用域变量：global（每次重新读盘）+ local（工作流顶层 variables）。"""
+    global_map: dict = {}
+    try:
+        items = global_variable_service.list_variables()
+    except Exception:  # noqa: BLE001 —— 全局配置异常不能阻断运行
+        items = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if name:
+            global_map[name] = _coerce_variable_value(
+                item.get("type"), item.get("value"))
+    local_map: dict = {}
+    raw = workflow.get("variables")
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if name:
+                local_map[name] = _coerce_variable_value(
+                    item.get("type"), item.get("value"))
+    return {"global": global_map, "local": local_map}
+
+
+def _workflow_start_inputs(workflow: dict) -> dict:
+    """收集目标工作流所有开始节点的输入声明（按变量名去重，保留首个声明）。
+
+    返回 {name: {"type", "required", "value"}}；value 为目标开始节点自身默认值。
+    """
+    decls: dict = {}
+    for n in (workflow.get("nodes") or []):
+        if not (isinstance(n, dict) and n.get("type") == "start"):
+            continue
+        data = n.get("data") if isinstance(n.get("data"), dict) else {}
+        for v in data.get("variables") or []:
+            if not isinstance(v, dict):
+                continue
+            name = str(v.get("name") or "").strip()
+            if not name or name in decls:
+                continue
+            decls[name] = {
+                "type": str(v.get("type") or "string"),
+                "required": bool(v.get("required")),
+                "value": v.get("value", ""),
+            }
+    return decls
+
+
+def _call_value_empty(value) -> bool:
+    """工作流/结束节点的值是否视为空（None 或纯空白字符串）。"""
+    return value is None or (isinstance(value, str) and not value.strip())
 
 
 def _resolve_raw(ref: str, variables: dict):
@@ -666,6 +941,19 @@ def _interpolate(value, variables: dict, *, strict: bool = True):
     if isinstance(value, list):
         return [_interpolate(v, variables, strict=strict) for v in value]
     return value
+
+
+def _resolve_call_value(raw, variables: dict):
+    """工作流节点/结束节点的取值：整段 ${...} 保留原始类型，混合文本插值，字面量保持字符串。"""
+    if isinstance(raw, (dict, list)):
+        return copy.deepcopy(raw)
+    s = "" if raw is None else _stringify(raw)
+    m = re.fullmatch(r"\$\{([^}]+)\}", s.strip())
+    if m:
+        return _resolve_raw(m.group(1), variables)
+    if "${" in s:
+        return _interpolate(s, variables, strict=True)
+    return s
 
 
 def _emit_event(emit, event: str, payload: dict) -> None:
@@ -1256,11 +1544,15 @@ def _start_output(data: dict) -> dict:
     return out
 
 
-def _end_output(data: dict) -> dict:
-    """结束节点输出：返回变量映射 / 返回文本（字符串中的 ${..} 已在插值阶段解析）。"""
+def _end_output(data: dict, variables: dict) -> dict:
+    """结束节点输出：返回变量映射 / 返回文本。
+
+    返回文本仍按字符串插值；返回变量值整段 ${...} 保留原始类型（BREAKING：
+    对象/数组不再转 JSON 字符串），混合文本插值，字面量保持字符串。
+    """
     mode = str(data.get("return_mode") or "vars").strip().lower()
     if mode == "text":
-        return {"text": str(data.get("return_text") or "")}
+        return {"text": _interpolate(str(data.get("return_text") or ""), variables)}
     out: dict = {}
     items = data.get("return_items")
     if isinstance(items, list):
@@ -1269,7 +1561,7 @@ def _end_output(data: dict) -> dict:
                 continue
             name = str(it.get("name") or "").strip()
             if name:
-                out[name] = it.get("value", "")
+                out[name] = _resolve_call_value(it.get("value"), variables)
     return out
 
 
@@ -1326,6 +1618,8 @@ def _run_subgraph(run: dict, data: dict, extra: dict, label: str) -> dict:
     base.update(extra)
     sub_run, wf, order = _new_sub_run(
         f"{run['workflow_id']}::{label}", nodes, edges, base, run["cancel_event"])
+    # 循环/批处理/异步子画布必须继承父运行的调用链，避免绕过循环保护
+    sub_run["call_stack"] = list(run.get("call_stack") or [])
     _execute_run(sub_run, wf, order, None)
     if sub_run["status"] != "success":
         failed = next(
@@ -1831,13 +2125,177 @@ def _run_code_node(data: dict, timeout: float, cancel_event) -> dict:
     return output
 
 
+def _run_workflow_node(node: dict, data: dict, run: dict, timeout: float,
+                       cancel_event: threading.Event) -> dict:
+    """工作流节点：同步内联执行目标工作流，返回其结束节点输出。
+
+    子运行不注册 _runs、不推送事件，使用独立取消事件；全局变量继承父运行快照，
+    局部变量使用目标工作流自身的 variables。
+    """
+    target_id = str(data.get("workflow_id") or "").strip()
+    if not target_id:
+        raise WorkflowError("WORKFLOW_CALL_INVALID", "工作流节点缺少目标 workflow_id")
+
+    # 调用保护：自调用 / 循环调用 / 深度超限
+    call_stack = list(run.get("call_stack") or [])
+    current_id = call_stack[-1] if call_stack else str(run.get("workflow_id") or "")
+    if target_id == current_id:
+        raise WorkflowError("WORKFLOW_CALL_INVALID", "工作流节点不能调用自身")
+    if target_id in call_stack:
+        path = " → ".join([*call_stack, target_id])
+        raise WorkflowError("WORKFLOW_CALL_CYCLE", f"检测到循环调用：{path}")
+    if len(call_stack) >= 5:
+        raise WorkflowError(
+            "WORKFLOW_CALL_DEPTH_EXCEEDED",
+            f"工作流调用深度超过上限 5（当前 {len(call_stack)} 层）")
+
+    try:
+        target = get_workflow(target_id)
+    except WorkflowError as e:
+        raise WorkflowError(
+            "WORKFLOW_CALL_INVALID",
+            f"目标工作流不存在：{target_id}（{e.message}）") from None
+    errors = validate_workflow(target, check_tools=True)
+    if errors:
+        raise WorkflowError(
+            "WORKFLOW_CALL_INVALID",
+            f"目标工作流校验失败：{'；'.join(errors[:3])}")
+
+    # 目标工作流做深拷贝：回写输入不影响磁盘上的工作流定义
+    target_wf = copy.deepcopy(target)
+    decls = _workflow_start_inputs(target_wf)
+    mapped: dict = {}
+    raw_inputs = data.get("inputs")
+    for item in raw_inputs if isinstance(raw_inputs, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        if name not in decls:
+            raise WorkflowError(
+                "WORKFLOW_CALL_INVALID",
+                f"工作流节点输入 {name} 在目标工作流中不存在")
+        value = _resolve_call_value(item.get("value"), run["variables"])
+        if decls[name].get("required") and _call_value_empty(value):
+            raise WorkflowError(
+                "WORKFLOW_CALL_INVALID",
+                f"工作流节点缺少目标工作流的必填输入：{name}")
+        mapped[name] = _coerce_variable_value(decls[name].get("type"), value)
+    # 映射值写入目标所有开始节点的同名变量；未映射项保留目标自身默认值
+    for n in target_wf.get("nodes") or []:
+        if not (isinstance(n, dict) and n.get("type") == "start"):
+            continue
+        sdata = n.get("data") if isinstance(n.get("data"), dict) else {}
+        for v in sdata.get("variables") or []:
+            if isinstance(v, dict) and str(v.get("name") or "").strip() in mapped:
+                v["value"] = copy.deepcopy(mapped[str(v.get("name") or "").strip()])
+
+    order = _topo_order(target_wf)
+    nodes_by_id = {
+        n["id"]: n for n in (target_wf.get("nodes") or [])
+        if isinstance(n, dict) and isinstance(n.get("id"), str)
+    }
+    local_vars = (_scope_initial_variables(target_wf).get("local") or {})
+    with run["lock"]:
+        parent_global = copy.deepcopy((run.get("variables") or {}).get("global") or {})
+    parent_wid = str(run.get("workflow_id") or "")
+    sub_run = {
+        "run_id": uuid.uuid4().hex,
+        "workflow_id": f"{parent_wid}::call:{target_id}",
+        "status": "running",
+        "started_at": _now(),
+        "finished_at": None,
+        "nodes": {
+            nid: {
+                "id": nid,
+                "type": str(nodes_by_id[nid].get("type") or ""),
+                "status": "pending",
+                "input": None,
+                "output": None,
+                "error": None,
+                "logs": [],
+                "started_at": None,
+                "finished_at": None,
+            }
+            for nid in order
+        },
+        "workflow": target_wf,
+        "variables": {"global": parent_global, "local": local_vars},
+        "branches": {},
+        "async_tasks": {},
+        "async_threads": [],
+        "lock": threading.RLock(),
+        "cancel_event": threading.Event(),
+        "call_stack": [*call_stack, target_id],
+    }
+
+    started = time.monotonic()
+
+    def _target_run() -> None:
+        _execute_run(sub_run, target_wf, order, None)
+
+    worker = threading.Thread(
+        target=_target_run, daemon=True,
+        name=f"wf-call-{str(node.get('id') or target_id)[:8]}-{sub_run['run_id'][:8]}")
+    worker.start()
+    deadline = started + timeout
+    while worker.is_alive():
+        if cancel_event.is_set():
+            sub_run["cancel_event"].set()
+            raise WorkflowError("NODE_CANCELLED", "工作流调用已取消")
+        if time.monotonic() >= deadline:
+            sub_run["cancel_event"].set()
+            raise WorkflowError("NODE_TIMEOUT", f"工作流调用超时（{timeout:g}s）")
+        worker.join(0.05)
+
+    if sub_run.get("status") != "success":
+        failed = next(
+            (r for r in sub_run["nodes"].values() if r.get("status") == "failed"), None)
+        code = "NODE_FAILED"
+        message = ""
+        if failed and isinstance(failed.get("error"), dict):
+            code = str(failed["error"].get("code") or code)
+            message = str(failed["error"].get("message") or "")
+        raise WorkflowError(
+            "WORKFLOW_CALL_FAILED",
+            f"目标工作流 {target_id} 执行失败：节点 "
+            f"{failed.get('id') if failed else '-'}（{code}）{message}")
+
+    # 按拓扑顺序合并已成功执行的结束节点输出，同名后者覆盖
+    merged: dict = {}
+    end_nodes: dict = {}
+    last_end_id = ""
+    for nid in order:
+        node_def = nodes_by_id.get(nid) or {}
+        rec = sub_run["nodes"].get(nid) or {}
+        if str(node_def.get("type") or "") != "end":
+            continue
+        if rec.get("status") != "success":
+            continue
+        output = rec.get("output")
+        output = output if isinstance(output, dict) else {}
+        merged.update(output)
+        end_nodes[nid] = copy.deepcopy(output)
+        last_end_id = nid
+
+    result = dict(merged)
+    result["__workflow_id"] = str(target_wf.get("id") or target_id)
+    result["__workflow_name"] = str(
+        target_wf.get("name") or data.get("workflow_name") or "")
+    result["__end_node_id"] = last_end_id
+    result["__end_nodes"] = end_nodes
+    result["__elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    return result
+
+
 def _execute_node(node: dict, data: dict, run: dict):
     ntype = str(node.get("type") or "")
     cancel_event = run["cancel_event"]
     if ntype == "start":
         return _start_output(data)
     if ntype == "end":
-        return _end_output(data)
+        return _end_output(data, run["variables"])
     if ntype == "code":
         return _run_code_node(data, _node_timeout(ntype, data), cancel_event)
     if ntype == "if":
@@ -1862,6 +2320,9 @@ def _execute_node(node: dict, data: dict, run: dict):
         return _run_llm_node(data, _node_timeout(ntype, data))
     if ntype == "agent":
         return _run_agent_node(node, data, run, _node_timeout(ntype, data), cancel_event)
+    if ntype == "workflow":
+        return _run_workflow_node(
+            node, data, run, _node_timeout(ntype, data), cancel_event)
     if ntype == "image_ai":
         return _run_image_node(data, _node_timeout(ntype, data))
     if ntype == "video_ai":
@@ -2032,8 +2493,8 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
             elif ntype in ("code", "browser_js"):
                 # 代码/脚本允许出现 JS 模板 `${name}`：未知变量保持原样，已知变量照常插值
                 data = _interpolate(raw_data, run["variables"], strict=False)
-            elif ntype == "if":
-                # 选择器需要原始类型，交给节点内部解析（支持混合文本插值）
+            elif ntype in ("if", "end", "workflow"):
+                # 选择器/结束/工作流节点需要原始类型，交给节点内部解析（支持混合文本插值）
                 data = copy.deepcopy(raw_data)
             else:
                 data = _interpolate(raw_data, run["variables"])
@@ -2119,7 +2580,15 @@ def run_workflow(workflow_id, emit=None, inputs=None) -> str:
                         v["value"] = inputs[name]
     errors = validate_workflow(wf, check_tools=True)
     if errors:
-        raise WorkflowError("WORKFLOW_INVALID", "；".join(errors))
+        joined = "；".join(errors)
+        # 工作流节点调用保护在严格校验阶段也会命中，返回更具体的错误码
+        if any("不能调用自身" in e for e in errors):
+            raise WorkflowError("WORKFLOW_CALL_INVALID", joined)
+        if any("循环调用" in e for e in errors):
+            raise WorkflowError("WORKFLOW_CALL_CYCLE", joined)
+        if any("调用深度超过上限" in e for e in errors):
+            raise WorkflowError("WORKFLOW_CALL_DEPTH_EXCEEDED", joined)
+        raise WorkflowError("WORKFLOW_INVALID", joined)
     order = _topo_order(wf)
     nodes_by_id = {n["id"]: n for n in (wf.get("nodes") or [])
                    if isinstance(n, dict) and isinstance(n.get("id"), str)}
@@ -2145,12 +2614,13 @@ def run_workflow(workflow_id, emit=None, inputs=None) -> str:
             for nid in order
         },
         "workflow": wf,
-        "variables": {},
+        "variables": _scope_initial_variables(wf),
         "branches": {},
         "async_tasks": {},
         "async_threads": [],
         "lock": threading.RLock(),
         "cancel_event": threading.Event(),
+        "call_stack": [str(wf.get("id") or workflow_id)],
     }
     with _runs_lock:
         _runs[run_id] = run
@@ -2223,6 +2693,7 @@ def debug_node(run_id, node_id) -> dict:
         "async_threads": [],
         "lock": threading.RLock(),
         "cancel_event": threading.Event(),
+        "call_stack": copy.deepcopy(run.get("call_stack") or []),
     }
     started_at = _now()
     started = time.monotonic()
