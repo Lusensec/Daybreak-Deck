@@ -2473,6 +2473,8 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-ai-textarea { display: flex; align-items: flex-start; gap: 4px; }
 .wf-ai-textarea .wf-textarea { flex: 1 1 auto; min-width: 0; }
+.wf-ai-textarea .wf-varwrap + .wf-varwrap { margin-left: 0; }
+.wf-ai-optimize { color: var(--accent, #4da3ff); }
 .wf-ai-outputs { display: flex; flex-direction: column; }
 .wf-ai-output {
   display: flex;

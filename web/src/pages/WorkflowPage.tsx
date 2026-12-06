@@ -14,6 +14,7 @@ import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
 import { promptOpen } from "../components/PromptDialog";
 import { confirmOpen } from "../components/ConfirmDialog";
+import { PromptOptimizeDialog, type PromptOptimizeKind } from "../components/PromptOptimizeDialog";
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
 import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
@@ -4025,6 +4026,20 @@ function AgentForm({ data, onChange }: {
   onChange: (patch: Record<string, unknown>) => void;
 }) {
   const toast = useToast();
+  const [optimize, setOptimize] = useState<{
+    kind: PromptOptimizeKind; title: string; text: string;
+  } | null>(null);
+  const optimizeContext = (kind: PromptOptimizeKind) => ({
+    name: str(data.name) || "Agent 节点",
+    model: str(data.model),
+    tools: Array.isArray(data.tools) ? data.tools.map(String).slice(0, 40) : [],
+    workspace: str(data.workspace),
+    knowledge: Array.isArray(data.knowledge) && data.knowledge.length ? "已配置" : "",
+    skills: Array.isArray(data.skills) ? data.skills.map(String) : [],
+    ...(kind === "agent_task"
+      ? { paired_system_prompt: str(data.system_prompt) }
+      : { paired_task_prompt: str(data.prompt) }),
+  });
   const plugins = usePluginStore((s) => s.plugins);
   const loading = usePluginStore((s) => s.loading);
   const pluginsLoaded = usePluginStore((s) => s.loaded);
@@ -4404,6 +4419,9 @@ function AgentForm({ data, onChange }: {
               onChange={(v) => onChange({ prompt: v })}
               placeholder="描述 Agent 要完成的任务，支持 ${节点id.字段} 变量"
               rows={4}
+              onOptimize={() => setOptimize({
+                kind: "agent_task", title: "任务提示词", text: str(data.prompt),
+              })}
             />
           </AiRow>
           <AiRow name="system_prompt" label="系统提示词" type="string">
@@ -4412,10 +4430,27 @@ function AgentForm({ data, onChange }: {
               onChange={(v) => onChange({ system_prompt: v })}
               placeholder="可选，约束角色与输出风格"
               rows={2}
+              onOptimize={() => setOptimize({
+                kind: "agent_system", title: "系统提示词", text: str(data.system_prompt),
+              })}
             />
           </AiRow>
         </div>
       </section>
+
+      {optimize ? (
+        <PromptOptimizeDialog
+          kind={optimize.kind}
+          title={optimize.title}
+          original={optimize.text}
+          context={optimizeContext(optimize.kind)}
+          onClose={() => setOptimize(null)}
+          onApply={(text) => {
+            if (optimize.kind === "agent_task") onChange({ prompt: text });
+            else onChange({ system_prompt: text });
+          }}
+        />
+      ) : null}
 
       {/* 工作区 */}
       <section className="wf-ai-section">
@@ -5542,6 +5577,9 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
   });
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState(false);
+  const [optimize, setOptimize] = useState<{
+    kind: PromptOptimizeKind; title: string; text: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [paramOpen, setParamOpen] = useState<Record<string, boolean>>({});
   const [mcpOpen, setMcpOpen] = useState(false);
@@ -5603,11 +5641,13 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
     setDraft((cur) => (cur ? { ...cur, ...value } : cur));
 
   function startNew() {
+    setOptimize(null);
     setDraft(emptyDraft());
     setEditing(false);
   }
 
   function selectItem(item: SubagentConfig) {
+    setOptimize(null);
     setDraft(toDraft(item));
     setEditing(true);
   }
@@ -5850,6 +5890,10 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
                       <AiTextArea value={draft.description} showVars={false}
                         placeholder="描述该子 Agent 擅长什么（会展示给主 Agent）"
                         rows={3}
+                        onOptimize={() => setOptimize({
+                          kind: "subagent_description", title: "说明",
+                          text: draft.description,
+                        })}
                         onChange={(v) => patch({ description: v })} />
                     </AiRow>
                     <AiRow name="tools_mode" label="工具来源" type="string">
@@ -5936,6 +5980,10 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
                         placeholder="可选，约束子 Agent 的角色与输出"
                         rows={2}
                         showVars={false}
+                        onOptimize={() => setOptimize({
+                          kind: "subagent_system", title: "系统提示词",
+                          text: draft.system_prompt,
+                        })}
                         onChange={(v) => patch({ system_prompt: v })} />
                     </AiRow>
                     <AiRow name="prompt" label="任务前缀提示词" type="string">
@@ -5943,10 +5991,47 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
                         placeholder="每次调用时固定前置在任务之前"
                         rows={2}
                         showVars={false}
+                        onOptimize={() => setOptimize({
+                          kind: "subagent_prefix", title: "任务前缀提示词",
+                          text: draft.prompt,
+                        })}
                         onChange={(v) => patch({ prompt: v })} />
                     </AiRow>
                   </div>
                 </section>
+
+                {optimize ? (
+                  <PromptOptimizeDialog
+                    kind={optimize.kind}
+                    title={optimize.title}
+                    original={optimize.text}
+                    context={{
+                      name: draft.name || draft.id || "子 Agent",
+                      model: draft.model,
+                      tools: draft.tools.slice(0, 40),
+                      knowledge: draft.knowledge.length ? "已配置" : "",
+                      skills: draft.skills,
+                      ...(optimize.kind === "subagent_description"
+                        ? {
+                            paired_system_prompt: draft.system_prompt,
+                            paired_task_prompt: draft.prompt,
+                          }
+                        : optimize.kind === "subagent_system"
+                          ? { paired_task_prompt: draft.prompt }
+                          : { paired_system_prompt: draft.system_prompt }),
+                    }}
+                    onClose={() => setOptimize(null)}
+                    onApply={(text) => {
+                      if (optimize.kind === "subagent_description") {
+                        patch({ description: text });
+                      } else if (optimize.kind === "subagent_system") {
+                        patch({ system_prompt: text });
+                      } else {
+                        patch({ prompt: text });
+                      }
+                    }}
+                  />
+                ) : null}
 
                 {/* 工作区 */}
                 <section className="wf-ai-section">
@@ -6822,13 +6907,15 @@ function AiRow({ name, label, type, required, onTypeChange, children }: {
   );
 }
 
-function AiTextArea({ value, placeholder, rows = 3, onChange, showVars = true }: {
+function AiTextArea({ value, placeholder, rows = 3, onChange, showVars = true, onOptimize }: {
   value: string;
   placeholder?: string;
   rows?: number;
   onChange: (v: string) => void;
   /** 子 Agent 等全局配置没有上游变量上下文，可关闭变量选择入口 */
   showVars?: boolean;
+  /** 可选：打开提示词优化预览 */
+  onOptimize?: () => void;
 }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
   return (
@@ -6842,6 +6929,18 @@ function AiTextArea({ value, placeholder, rows = 3, onChange, showVars = true }:
         spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
       />
+      {onOptimize ? (
+        <div className="wf-varwrap">
+          <button
+            type="button"
+            className="wf-var-btn wf-ai-optimize"
+            title={value.trim() ? "优化提示词" : "生成提示词"}
+            onClick={onOptimize}
+          >
+            <Sparkles size={12} />
+          </button>
+        </div>
+      ) : null}
       {showVars ? <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} /> : null}
     </div>
   );

@@ -52,6 +52,7 @@ from .update_service import (
 )
 from .shortcut_service import get_shortcuts, set_shortcuts, ShortcutError
 from . import llm_service as _llm_service
+from . import prompt_service as _prompt_service
 from . import mcp_service as _mcp_service
 from .workflow_service import (list_workflows, get_workflow, create_workflow,
                                save_workflow, rename_workflow, delete_workflow,
@@ -670,6 +671,20 @@ def _register_builtin_commands() -> None:
     _bus.register("llm.get", _llm_get)
     _bus.register("llm.save", _llm_save)
     _bus.register("llm.test", _llm_test)
+
+    # ---- 提示词优化（使用全局 AI 模型配置）----
+    async def _prompt_optimize(p, _ws):
+        try:
+            return await asyncio.to_thread(
+                _prompt_service.optimize,
+                str(p.get("kind") or ""),
+                str(p.get("text") or ""),
+                p.get("context"),
+            )
+        except _prompt_service.PromptError as e:
+            raise BridgeError(e.code, e.message)
+
+    _bus.register("prompt.optimize", _prompt_optimize)
 
     # ---- 浏览器控制 MCP 连接信息（/api/mcp 由 server.py 提供）----
     async def _mcp_info(_p, _ws):
