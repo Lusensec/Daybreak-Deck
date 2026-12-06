@@ -1083,6 +1083,88 @@ def _parse_arguments(raw) -> tuple[dict, str]:
     return value, ""
 
 
+# ============================ 运行日志 ============================
+
+_LOG_JSON_LIMIT = 2000
+
+
+def default_log_path(workflow_id, run_id, node_id) -> Path:
+    """Agent 运行日志路径：data/logs/agent/<工作流>/<运行>/<节点>.log。"""
+    return (workflow_service.project_root() / "data" / "logs" / "agent"
+            / _safe_segment(workflow_id or "default")
+            / _safe_segment(run_id or "unknown")
+            / f"{_safe_segment(node_id or 'agent')}.log")
+
+
+def display_log_path(path) -> str:
+    """日志路径转成相对项目根的可读路径（越界时退回原路径）。"""
+    try:
+        return Path(path).resolve().relative_to(
+            workflow_service.project_root()).as_posix()
+    except (OSError, ValueError):
+        return str(path)
+
+
+def _log_time() -> str:
+    now = time.time()
+    base = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+    return f"{base}.{int((now % 1) * 1000):03d}"
+
+
+def _log_json(value, limit: int = _LOG_JSON_LIMIT) -> str:
+    try:
+        text = json.dumps(value, ensure_ascii=False, default=str, sort_keys=True)
+    except (TypeError, ValueError):
+        text = str(value)
+    if len(text) > limit:
+        return text[:limit] + "…（已截断）"
+    return text
+
+
+class _AgentLog:
+    """Agent 运行日志：逐行追加并 flush，写失败不影响节点执行。"""
+
+    def __init__(self, path, *, workflow_id="", run_id="", node_id=""):
+        self.path = Path(path)
+        self._prefix = (f"workflow={workflow_id or '-'} run={run_id or '-'} "
+                        f"node={node_id or '-'}")
+        self._lock = threading.Lock()
+        self._fh = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._fh = open(self.path, "a", encoding="utf-8", newline="")
+        except OSError:
+            self._fh = None
+
+    def write(self, record: dict) -> None:
+        if self._fh is None:
+            return
+        parts = [_log_time(), f"[{record.get('event') or 'event'}]", self._prefix,
+                 f"depth={record.get('depth', 0)}"]
+        for key, value in record.items():
+            if key in ("event", "depth"):
+                continue
+            parts.append(f"{key}={_log_json(value)}")
+        line = " ".join(parts)
+        with self._lock:
+            if self._fh is None:
+                return
+            try:
+                self._fh.write(line + "\n")
+                self._fh.flush()
+            except OSError:
+                self._fh = None
+
+    def close(self) -> None:
+        with self._lock:
+            if self._fh is not None:
+                try:
+                    self._fh.close()
+                except OSError:
+                    pass
+                self._fh = None
+
+
 # ============================ 主流程 ============================
 
 def list_workspace(raw_path: str, limit: int = 500) -> dict:
@@ -1123,17 +1205,66 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
               cancel_event=None, tab_id: str = "", workflow_id: str = "",
               run_id: str = "", node_id: str = "", chat_fn=None, tool_runner=None,
               mcp_factory=None, depth: int = 0, stack: tuple = (),
-              subagent_runner=None) -> dict:
+              subagent_runner=None, log_path=None, event_fn=None,
+              logger=None) -> dict:
     """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。"""
     if not isinstance(data, dict):
         raise AgentError("NODE_AGENT_INVALID", "Agent 节点数据必须是对象")
+
+    owns_logger = False
+    if logger is None and log_path:
+        logger = _AgentLog(log_path, workflow_id=workflow_id,
+                           run_id=run_id, node_id=node_id)
+        owns_logger = True
+
+    terminal_logged = False
+
+    def _emit(event: str, **fields) -> None:
+        record = {"event": event, "depth": int(depth), **fields}
+        if stack and "subagent" not in record:
+            record["subagent"] = stack[-1]
+        if logger is not None:
+            logger.write(record)
+        if event_fn is not None:
+            try:
+                event_fn(dict(record))
+            except Exception:
+                pass
+
+    def _emit_terminal(event: str, **fields) -> None:
+        nonlocal terminal_logged
+        if terminal_logged:
+            return
+        terminal_logged = True
+        _emit(event, **fields)
+
     prompt = str(data.get("prompt") or "").strip()
+    _emit("agent_start",
+          model=str(data.get("model") or ""),
+          base_url=str(data.get("base_url") or ""),
+          prompt_chars=len(prompt),
+          tools_count=(len(data.get("tools") or [])
+                       if isinstance(data.get("tools"), list) else 0),
+          max_steps=_clamp_steps(data.get("max_steps")),
+          timeout=timeout,
+          workspace=str(data.get("workspace") or ""))
     if not prompt:
+        _emit_terminal("agent_error", code="NODE_AGENT_PROMPT_EMPTY",
+                       message="Agent 节点未配置提示词")
+        if owns_logger and logger is not None:
+            logger.close()
         raise AgentError("NODE_AGENT_PROMPT_EMPTY", "Agent 节点未配置提示词")
 
     total_timeout = max(1.0, _float_or(timeout, _DEFAULT_TOTAL_TIMEOUT))
     deadline = time.monotonic() + total_timeout
-    workspace = _agent_workspace(data, workflow_id, node_id)
+    started_total = time.monotonic()
+    try:
+        workspace = _agent_workspace(data, workflow_id, node_id)
+    except AgentError as e:
+        _emit_terminal("agent_error", code=e.code, message=e.message)
+        if owns_logger and logger is not None:
+            logger.close()
+        raise
     max_steps = _clamp_steps(data.get("max_steps"))
     model = str(data.get("model") or "")
     base_url = str(data.get("base_url") or "")
@@ -1151,11 +1282,14 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
 
     def _check_cancel() -> None:
         if cancel_event is not None and cancel_event.is_set():
+            _emit_terminal("cancelled", reason="cancel_event")
             raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
 
     def _remaining() -> float:
         left = deadline - time.monotonic()
         if left <= 0:
+            _emit_terminal("agent_error", code="NODE_TIMEOUT",
+                           message="Agent 节点执行超时")
             raise AgentError("NODE_TIMEOUT", "Agent 节点执行超时")
         return left
 
@@ -1312,6 +1446,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     depth=child_depth,
                     stack=tuple(stack) + (sid,),
                     subagent_runner=subagent_runner,
+                    event_fn=event_fn,
+                    logger=logger,
                 )
             except AgentError as e:
                 # 取消必须向上传播，其余子 Agent 错误转成工具 observation
@@ -1340,6 +1476,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             _check_cancel()
             step_timeout = _remaining()
             started = time.monotonic()
+            _emit("round_start", round=round_no, model=model)
             try:
                 response = call_chat(
                     messages,
@@ -1355,11 +1492,15 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     tool_choice="auto",
                 )
             except llm_service.LLMError as e:
+                _emit("model_error", round=round_no, code=e.code or "NODE_AGENT_FAILED",
+                      message=e.message or str(e))
                 raise AgentError(e.code or "NODE_AGENT_FAILED",
                                  e.message or str(e)) from None
             except AgentError:
                 raise
             except Exception as e:  # noqa: BLE001 —— 模型调用异常统一收敛
+                _emit("model_error", round=round_no, code="NODE_AGENT_FAILED",
+                      message=str(e))
                 raise AgentError("NODE_AGENT_FAILED", f"模型调用失败：{e}") from None
             duration_ms = int((time.monotonic() - started) * 1000)
             if not isinstance(response, dict):
@@ -1378,6 +1519,9 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 message["tool_calls"] = tool_calls
             final_model = str(response.get("model") or model)
             usage = _merge_usage(usage, response.get("usage"))
+            _emit("model_end", round=round_no, model=final_model,
+                  duration_ms=duration_ms, content_chars=len(content),
+                  tool_calls=len(tool_calls), usage=response.get("usage"))
 
             step_model = {"type": "model", "content": content, "duration_ms": duration_ms}
             if final_model:
@@ -1397,6 +1541,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 call_id = str(call.get("id") or f"call_{round_no}_{index + 1}")
                 args, arg_error = _parse_arguments(function.get("arguments"))
                 if arg_error:
+                    _emit("tool_end", round=round_no, name=name,
+                          duration_ms=0, error=arg_error)
                     observation = _serialize({"error": arg_error})
                     steps.append({
                         "type": "tool", "name": name, "arguments": args,
@@ -1408,6 +1554,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 entry = registry.get(name)
                 if entry is None:
                     error_text = f"未知工具：{name or '(空)'}"
+                    _emit("tool_end", round=round_no, name=name,
+                          duration_ms=0, error=error_text)
                     steps.append({
                         "type": "tool", "name": name, "arguments": args,
                         "error": error_text, "duration_ms": 0,
@@ -1418,6 +1566,9 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
 
                 tool_timeout = _remaining()
                 tool_started = time.monotonic()
+                _emit("tool_start", round=round_no, name=name,
+                      kind=entry.get("kind", ""),
+                      args=workflow_service._mask_secrets(args))
                 try:
                     if tool_runner is not None:
                         result = tool_runner(name, args, tool_timeout)
@@ -1437,14 +1588,23 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         result = _run_browser_tool(
                             entry["browser"], args, tool_timeout, cancel_event,
                             tab_id, {**ctx, "step_no": round_no})
-                except AgentError:
+                except AgentError as e:
+                    _emit("tool_end", round=round_no, name=name,
+                          duration_ms=int((time.monotonic() - tool_started) * 1000),
+                          error=e.message or e.code)
                     raise
                 except Exception as e:  # noqa: BLE001 —— 工具错误转 observation
                     code = getattr(e, "code", "")
                     if code == "NODE_CANCELLED":
+                        _emit("tool_end", round=round_no, name=name,
+                              duration_ms=int((time.monotonic() - tool_started) * 1000),
+                              error=getattr(e, "message", "") or "Agent 节点已取消")
                         raise AgentError("NODE_CANCELLED",
                                          getattr(e, "message", "") or "Agent 节点已取消") from None
                     error_text = str(getattr(e, "message", "") or e) or "工具执行失败"
+                    _emit("tool_end", round=round_no, name=name,
+                          duration_ms=int((time.monotonic() - tool_started) * 1000),
+                          error=error_text)
                     steps.append({
                         "type": "tool", "name": name, "arguments": args,
                         "error": error_text,
@@ -1457,10 +1617,13 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 if entry["kind"] == "subagent" and isinstance(result, dict):
                     usage = _merge_usage(usage, result.pop("usage", None))
                 observation = _serialize(result)
+                tool_duration = int((time.monotonic() - tool_started) * 1000)
+                _emit("tool_end", round=round_no, name=name,
+                      duration_ms=tool_duration, result_chars=len(observation))
                 steps.append({
                     "type": "tool", "name": name, "arguments": args,
                     "result": observation,
-                    "duration_ms": int((time.monotonic() - tool_started) * 1000),
+                    "duration_ms": tool_duration,
                 })
                 messages.append({"role": "tool", "tool_call_id": call_id,
                                  "content": observation})
@@ -1468,7 +1631,10 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             # 到达 max_steps 仍有工具调用请求：标记截断
             truncated = True
 
-        return {
+        _emit("agent_end", duration_ms=int((time.monotonic() - started_total) * 1000),
+              steps=len(steps), usage=usage, truncated=truncated,
+              model=final_model, warnings=len(warnings))
+        result = {
             "content": content,
             "steps": steps,
             "usage": usage,
@@ -1476,9 +1642,20 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             "model": final_model,
             "warnings": warnings,
         }
+        if owns_logger and logger is not None:
+            result["log_path"] = display_log_path(logger.path)
+        return result
+    except AgentError as e:
+        _emit_terminal("agent_error", code=e.code, message=e.message)
+        raise
+    except Exception as e:  # noqa: BLE001 —— 统一记录非预期异常
+        _emit_terminal("agent_error", code="NODE_AGENT_FAILED", message=str(e))
+        raise
     finally:
         for client in clients.values():
             try:
                 client.close()
             except Exception:  # noqa: BLE001 —— 关闭失败不影响节点结果
                 pass
+        if owns_logger and logger is not None:
+            logger.close()

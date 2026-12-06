@@ -104,6 +104,7 @@ export interface NodeRunState {
   startedAt?: string;
   finishedAt?: string;
   artifacts: RunArtifact[];
+  logPath?: string;
 }
 
 /** 运行日志时间线条目 */
@@ -135,6 +136,7 @@ export interface WorkflowRunSnapshot {
     started_at?: string | null;
     finished_at?: string | null;
     artifacts?: unknown;
+    log_path?: unknown;
   }>;
   variables?: Record<string, unknown>;
 }
@@ -164,6 +166,7 @@ function toNodeRunState(raw: {
   started_at?: unknown;
   finished_at?: unknown;
   artifacts?: unknown;
+  log_path?: unknown;
 }): NodeRunState {
   return {
     status: normalizeRunStatus(raw.status),
@@ -174,6 +177,7 @@ function toNodeRunState(raw: {
     startedAt: typeof raw.started_at === "string" ? raw.started_at : undefined,
     finishedAt: typeof raw.finished_at === "string" ? raw.finished_at : undefined,
     artifacts: normalizeArtifacts(raw.artifacts),
+    logPath: typeof raw.log_path === "string" && raw.log_path ? raw.log_path : undefined,
   };
 }
 

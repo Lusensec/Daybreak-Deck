@@ -977,6 +977,7 @@ def _node_snapshot(rec: dict) -> dict:
         "started_at": rec.get("started_at"),
         "finished_at": rec.get("finished_at"),
         "artifacts": copy.deepcopy(rec.get("artifacts") or []),
+        "log_path": rec.get("log_path") or "",
     }
 
 
@@ -1306,6 +1307,12 @@ def _run_agent_node(node: dict, data: dict, run: dict, timeout: float,
                     cancel_event: threading.Event) -> dict:
     """执行 Agent 节点（多轮模型 + 工具调用）；错误码透传给运行记录。"""
     from . import agent_service
+    node_id = str(node.get("id") or "")
+    log_file = agent_service.default_log_path(
+        str(run.get("workflow_id") or ""), str(run.get("run_id") or ""), node_id)
+    rec = (run.get("nodes") or {}).get(node_id)
+    if isinstance(rec, dict):
+        rec["log_path"] = agent_service.display_log_path(log_file)
     try:
         result = agent_service.run_agent(
             data,
@@ -1314,7 +1321,8 @@ def _run_agent_node(node: dict, data: dict, run: dict, timeout: float,
             tab_id=_browser_tab(run),
             workflow_id=str(run["workflow_id"]),
             run_id=str(run["run_id"]),
-            node_id=str(node.get("id") or ""),
+            node_id=node_id,
+            log_path=log_file,
         )
     except agent_service.AgentError as e:
         raise WorkflowError(e.code or "NODE_AGENT_FAILED",
@@ -2476,12 +2484,18 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
             _emit_node(emit, run, rec)
             continue
 
+        node = nodes_by_id[nid]
         rec["status"] = "running"
         rec["started_at"] = _now()
         rec["finished_at"] = None
+        if str(node.get("type") or "") == "agent":
+            from . import agent_service
+            rec["log_path"] = agent_service.display_log_path(
+                agent_service.default_log_path(
+                    str(run.get("workflow_id") or ""),
+                    str(run.get("run_id") or ""), nid))
         rec["logs"].append("节点开始执行")
         _emit_node(emit, run, rec)
-        node = nodes_by_id[nid]
         try:
             raw_data = node.get("data") if isinstance(node.get("data"), dict) else {}
             ntype = str(node.get("type") or "")

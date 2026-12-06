@@ -373,6 +373,107 @@ def test_workflow_agent_node_output(iso_root, monkeypatch):
     assert captured["workflow_id"] == wf["id"]
     assert captured["run_id"]
     assert captured["timeout"] == 300.0
+    assert Path(captured["log_path"]).name == "a.log"
+    log_rel = run["nodes"]["a"]["log_path"].replace("\\", "/")
+    assert log_rel.endswith(f"data/logs/agent/{wf['id']}/{run['run_id']}/a.log")
+
+
+# ---- 运行日志 ----
+def test_workflow_agent_running_snapshot_has_log_path(iso_root, monkeypatch):
+    wf = ws.create_workflow("Agent 日志")
+    wf["nodes"] = [
+        {"id": "s", "type": "start", "x": 0, "y": 0, "data": {}},
+        {"id": "a", "type": "agent", "x": 0, "y": 0,
+         "data": {"prompt": "日志", "tools": [], "model": "fake",
+                  "base_url": "https://fake.example/v1"}},
+        {"id": "e", "type": "end", "x": 0, "y": 0, "data": {}},
+    ]
+    wf["edges"] = [
+        {"id": "e1", "source": "s", "target": "a"},
+        {"id": "e2", "source": "a", "target": "e"},
+    ]
+    wf = ws.save_workflow(wf)
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def fake_run_agent(data, **kwargs):
+        started.set()
+        release.wait(5)
+        return {"content": "ok", "steps": [], "usage": {},
+                "truncated": False, "model": "fake"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run_agent)
+    run_id = ws.run_workflow(wf["id"])
+    try:
+        assert started.wait(5)
+        snapshot = ws.get_run_status(run_id)
+        log_rel = snapshot["nodes"]["a"]["log_path"].replace("\\", "/")
+        assert log_rel.endswith(f"data/logs/agent/{wf['id']}/{run_id}/a.log")
+    finally:
+        release.set()
+    assert _wait_run(run_id)["status"] == "success"
+
+
+def test_agent_writes_run_log(iso_root):
+    events: list = []
+    log_file = agent_service.default_log_path("wf-log", "run-1", "a1")
+    data = {"prompt": "写一句话", "model": "fake",
+            "base_url": "https://fake.example/v1", "api_key": "sk-secret-123",
+            "tools": [], "max_steps": 1}
+
+    def fake_chat(messages, **kwargs):
+        return {"content": "ok", "message": {"role": "assistant", "content": "ok"},
+                "model": "fake-model", "usage": _usage(5, 3)}
+
+    out = agent_service.run_agent(
+        data, chat_fn=fake_chat, log_path=log_file,
+        workflow_id="wf-log", run_id="run-1", node_id="a1",
+        event_fn=events.append)
+
+    assert out["log_path"].endswith("data/logs/agent/wf-log/run-1/a1.log")
+    text = log_file.read_text(encoding="utf-8")
+    for marker in ("[agent_start]", "[round_start]", "[model_end]", "[agent_end]"):
+        assert marker in text
+    assert "sk-secret-123" not in text
+    assert [e["event"] for e in events] == [
+        "agent_start", "round_start", "model_end", "agent_end"]
+
+
+def test_agent_log_records_tool_start_and_error(iso_root):
+    log_file = agent_service.default_log_path("wf-log", "run-2", "a2")
+    calls = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {
+                "content": "",
+                "tool_calls": [{
+                    "id": "c1",
+                    "function": {"name": "read_file",
+                                 "arguments": "{\"path\": \"missing.txt\"}"},
+                }],
+                "message": {"role": "assistant", "content": ""},
+                "usage": {},
+            }
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"},
+                "usage": {}}
+
+    def fake_tool(name, args, timeout):
+        raise RuntimeError("boom")
+
+    agent_service.run_agent(
+        {"prompt": "看文件", "model": "fake", "base_url": "https://fake.example/v1",
+         "tools": ["builtin:read_file"], "max_steps": 3},
+        chat_fn=fake_chat, tool_runner=fake_tool, log_path=log_file,
+        workflow_id="wf-log", run_id="run-2", node_id="a2")
+
+    text = log_file.read_text(encoding="utf-8")
+    assert text.index("[tool_start]") < text.index("[tool_end]")
+    assert "boom" in text
+    assert "missing.txt" in text
 
 
 # ---- MCP 工具 ----

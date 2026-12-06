@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 
 import { createPortal } from "react-dom";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import {
-  AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, Flag,
+  AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, FileText, Flag,
   FolderOpen, GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
   ScanText, Send, Sparkles, Terminal, Video, Workflow as WorkflowIcon, Wrench, XCircle, Zap,
 } from "lucide-react";
@@ -658,12 +658,12 @@ function NodeRunPanel({ nodeId, type, input }: {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const hasState = state != null;
 
-  async function openArtifactDir(dir: string) {
+  async function openPath(path: string) {
     try {
-      await sendCommand("shell.open_folder", { path: dir });
+      await sendCommand("shell.open_folder", { path });
     } catch (e) {
       await alertOpen({
-        title: "打开产物目录失败",
+        title: "打开失败",
         message: e instanceof Error ? e.message : String(e),
       });
     }
@@ -750,6 +750,7 @@ function NodeRunPanel({ nodeId, type, input }: {
   const hasOutput = state.output != null && !isEmptyContainer(state.output);
   const mediaFields = outputMediaFields(type, input);
   const artifacts = state.artifacts ?? [];
+  const logPath = state.logPath ?? "";
 
   return (
     <div ref={rootRef} className={`wf-noderun wf-noderun--${status}`}>
@@ -784,9 +785,19 @@ function NodeRunPanel({ nodeId, type, input }: {
                 type="button"
                 className="wf-noderun__act nodrag nopan"
                 title={artifacts[0].dir}
-                onClick={() => void openArtifactDir(artifacts[0].dir)}
+                onClick={() => void openPath(artifacts[0].dir)}
               >
                 <FolderOpen size={11} /> 打开产物（{artifacts.length}）
+              </button>
+            ) : null}
+            {logPath ? (
+              <button
+                type="button"
+                className="wf-noderun__act nodrag nopan"
+                title={logPath}
+                onClick={() => void openPath(logPath)}
+              >
+                <FileText size={11} /> 打开日志
               </button>
             ) : null}
           </div>

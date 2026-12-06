@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.14"
+APP_VERSION = "3.1.15"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.15":
+"""
+Agent 节点运行日志：
+1、Agent 节点执行时自动写入独立运行日志（data/logs/agent/<工作流>/<运行>/<节点>.log），逐行记录模型调用、工具调用、耗时与错误详情
+2、节点运行面板新增「打开日志」按钮，运行记录快照同步保存日志路径，可直接定位到对应日志文件
+3、日志覆盖 Agent 启动/结束、每轮模型开始与结束、工具开始/结束、模型错误、取消与超时等关键事件
+4、工具参数写入日志前自动脱敏，内容过长时截断；写日志失败不影响节点正常执行
+5、子 Agent 复用父 Agent 日志并标注来源，便于串联排查完整调用链
+""",
     "v3.1.14":
 """
 工作流变量与子工作流调用：
