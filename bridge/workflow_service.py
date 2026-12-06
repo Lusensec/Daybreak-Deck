@@ -1524,7 +1524,12 @@ def _run_browser_screenshot(node: dict, data: dict, run: dict, timeout: float, t
         lambda: browser_automation.screenshot(
             tab_id, str(target), timeout=timeout, full_page=full_page),
         "页面截图", tab_id)
-    return {"path": rel.as_posix(), "filename": filename}
+    return {
+        "path": str(target),
+        "relative_path": rel.as_posix(),
+        "filename": filename,
+        "note": "截图已保存到绝对路径，可直接使用",
+    }
 
 
 _BROWSER_HANDLERS = {

@@ -683,6 +683,9 @@ def test_knowledge_tool_injected(tmp_path, monkeypatch):
     assert len(tool_steps) == 1
     assert "LRU" in tool_steps[0]["result"]
     assert "cache.md" in tool_steps[0]["result"]
+    hit = json.loads(tool_steps[0]["result"])["results"][0]
+    assert Path(hit["path"]).is_absolute()
+    assert hit["relative_path"].endswith("cache.md")
 
 
 # ---- 内置命令 / 文件工具 ----
@@ -712,7 +715,8 @@ def test_builtin_file_write_read_list(iso_root):
     written = agent_service._run_builtin_tool(
         entries["write_file"], {"path": "notes/a.txt", "content": "第一行\n第二行"},
         10, None, workspace)
-    assert written["path"] == "notes/a.txt"
+    assert written["path"] == str((workspace / "notes" / "a.txt").resolve())
+    assert written["relative_path"] == "notes/a.txt"
     assert written["bytes"] > 0
 
     data = agent_service._run_builtin_tool(
@@ -720,10 +724,13 @@ def test_builtin_file_write_read_list(iso_root):
         10, None, workspace)
     assert data["content"] == "第二行"
     assert data["total_lines"] == 2
+    assert data["path"] == written["path"]
+    assert data["relative_path"] == "notes/a.txt"
 
     listing = agent_service._run_builtin_tool(
         entries["list_files"], {"path": "notes"}, 10, None, workspace)
-    assert [item["path"] for item in listing["entries"]] == ["notes/a.txt"]
+    assert [item["path"] for item in listing["entries"]] == [written["path"]]
+    assert [item["relative_path"] for item in listing["entries"]] == ["notes/a.txt"]
 
 
 def test_builtin_file_path_outside_workspace_rejected(iso_root):
@@ -740,6 +747,24 @@ def test_builtin_run_command_returns_output(iso_root):
         entry, {"command": "echo hello"}, 10, None, iso_root)
     assert result["exit_code"] == 0
     assert "hello" in result["stdout"].lower()
+    assert Path(result["cwd"]).is_absolute()
+
+
+def test_agent_browser_screenshot_returns_absolute_path(iso_root, monkeypatch):
+    def _shot(tab_id, path, timeout=30, full_page=False, cancel_event=None):
+        Path(path).write_bytes(b"\x89PNG")
+        return {"path": path}
+
+    monkeypatch.setattr(agent_service.browser_automation, "screenshot", _shot)
+    ctx = {"workflow_id": "wf-x", "run_id": "run-x", "step_no": 3}
+    out = agent_service._run_browser_tool(
+        "browser_screenshot", {"full_page": True}, 10, None, "tab-1", ctx)
+
+    assert Path(out["path"]).is_absolute()
+    assert Path(out["path"]).is_file()
+    assert out["relative_path"] == (
+        "data/workflows/screenshots/wf-x/run-x/agent-3.png")
+    assert "无需搜索" in out["note"]
 
 
 # ---- 子 Agent ----

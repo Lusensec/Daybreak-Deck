@@ -765,12 +765,16 @@ def test_browser_screenshot_path_and_directory(iso_root, monkeypatch, win32):
     run_id, run = _run_browser_node(wf)
 
     rel = f"data/workflows/screenshots/{wf['id']}/{run_id}/b.png"
-    assert run["status"] == "success"
-    assert run["variables"]["b"] == {"path": rel, "filename": "b.png"}
     expected = iso_root / rel
+    assert run["status"] == "success"
+    out = run["variables"]["b"]
+    assert out["path"] == str(expected)
+    assert out["relative_path"] == rel.replace("\\", "/")
+    assert out["filename"] == "b.png"
     assert calls == {"path": str(expected), "timeout": 9.0, "full_page": False}
     assert expected.read_bytes() == b"\x89PNG"
-    assert run["nodes"]["b"]["output"]["path"] == rel.replace("\\", "/")
+    assert run["nodes"]["b"]["output"]["path"] == str(expected)
+    assert run["nodes"]["b"]["output"]["relative_path"] == rel.replace("\\", "/")
 
     # 截图落在 workflow_id 目录下，delete_workflow 的历史清理可命中
     wf_dir = iso_root / "data" / "workflows" / "screenshots" / wf["id"]

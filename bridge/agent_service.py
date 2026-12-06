@@ -137,7 +137,8 @@ _BROWSER_TOOLS = {
         "required": ["script"],
     },
     "browser_screenshot": {
-        "description": "对当前页面截图并保存为 PNG",
+        "description": "对当前页面截图并保存为 PNG，返回绝对路径 path；"
+                       "可直接使用该路径，无需搜索文件",
         "properties": {
             "full_page": {"type": "boolean", "description": "是否截取整页",
                           "default": False},
@@ -149,21 +150,22 @@ _BROWSER_TOOLS = {
 
 _BUILTIN_TOOLS = {
     "run_command": {
-        "description": "在工作区内执行 shell 命令（Windows 使用 cmd.exe），"
-                       "返回 stdout、stderr 与退出码",
+        "description": "在 Agent 工作区内执行 shell 命令（Windows 使用 cmd.exe），"
+                       "返回 stdout、stderr、退出码与绝对工作目录",
         "properties": {
             "command": {"type": "string", "description": "要执行的命令"},
             "cwd": {"type": "string",
-                    "description": "相对项目根的工作目录，默认项目根目录"},
+                    "description": "相对工作区根的工作目录，默认工作区根目录"},
             "timeout": {"type": "number", "default": 60,
                         "description": "超时秒数，默认 60，受节点剩余时间限制"},
         },
         "required": ["command"],
     },
     "read_file": {
-        "description": "读取项目根内的文本文件，可指定起始行与最大行数",
+        "description": "读取 Agent 工作区内的文本文件，可指定起始行与最大行数",
         "properties": {
-            "path": {"type": "string", "description": "相对项目根的文本文件路径"},
+            "path": {"type": "string",
+                     "description": "相对工作区根或工作区内绝对路径"},
             "start_line": {"type": "integer", "default": 1,
                            "description": "起始行号，从 1 开始"},
             "max_lines": {"type": "integer", "default": 200,
@@ -172,9 +174,10 @@ _BUILTIN_TOOLS = {
         "required": ["path"],
     },
     "write_file": {
-        "description": "向项目根内的文本文件写入内容，自动创建父目录",
+        "description": "向 Agent 工作区内的文本文件写入内容，自动创建父目录",
         "properties": {
-            "path": {"type": "string", "description": "相对项目根的文件路径"},
+            "path": {"type": "string",
+                     "description": "相对工作区根或工作区内绝对路径"},
             "content": {"type": "string", "description": "要写入的文本内容"},
             "append": {"type": "boolean", "default": False,
                        "description": "是否追加；默认覆盖"},
@@ -182,9 +185,10 @@ _BUILTIN_TOOLS = {
         "required": ["path", "content"],
     },
     "list_files": {
-        "description": "列出项目根内目录下的文件与子目录",
+        "description": "列出 Agent 工作区内目录下的文件与子目录",
         "properties": {
-            "path": {"type": "string", "description": "相对项目根的目录路径，默认根目录"},
+            "path": {"type": "string",
+                     "description": "相对工作区根的目录路径，默认根目录"},
             "pattern": {"type": "string",
                         "description": "通配符，例如 *.py 或 **/*.md"},
             "recursive": {"type": "boolean", "default": False,
@@ -815,7 +819,9 @@ def _builtin_run_command(args: dict, remaining: float, cancel_event, root: Path)
     if not cwd.is_dir():
         raise RuntimeError(f"工作目录不存在：{cwd_raw}")
     timeout = max(1.0, min(_float_or(args.get("timeout"), 60.0), remaining))
-    return _run_shell(command, cwd, timeout, cancel_event)
+    result = _run_shell(command, cwd, timeout, cancel_event)
+    result["cwd"] = str(cwd)
+    return result
 
 
 def _builtin_read_file(args: dict, root: Path) -> dict:
@@ -831,7 +837,8 @@ def _builtin_read_file(args: dict, root: Path) -> dict:
     selected = lines[start - 1:start - 1 + max_lines]
     content, clipped = _clip_text("\n".join(selected), _READ_FILE_LIMIT)
     return {
-        "path": _rel_path(path, root),
+        "path": str(path),
+        "relative_path": _rel_path(path, root),
         "content": content,
         "start_line": start,
         "total_lines": len(lines),
@@ -851,7 +858,8 @@ def _builtin_write_file(args: dict, root: Path) -> dict:
     with open(path, "a" if append else "w", encoding="utf-8", newline="") as fh:
         fh.write(content)
     return {
-        "path": _rel_path(path, root),
+        "path": str(path),
+        "relative_path": _rel_path(path, root),
         "bytes": len(content.encode("utf-8")),
         "append": append,
     }
@@ -874,16 +882,17 @@ def _builtin_list_files(args: dict, root: Path) -> dict:
             break
         try:
             resolved = item.resolve()
-            resolved.relative_to(root)
+            relative = resolved.relative_to(root).as_posix()
             stat = resolved.stat()
         except (OSError, ValueError):
             continue
         entries.append({
-            "path": resolved.relative_to(root).as_posix(),
+            "path": str(resolved),
+            "relative_path": relative,
             "type": "dir" if resolved.is_dir() else "file",
             "size": stat.st_size if resolved.is_file() else 0,
         })
-    entries.sort(key=lambda e: e["path"])
+    entries.sort(key=lambda e: e["relative_path"])
     return {
         "entries": entries,
         "truncated": len(entries) >= _LIST_FILES_LIMIT,
@@ -959,7 +968,12 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
             tab_id, str(target), timeout=remaining,
             full_page=bool(args.get("full_page", False)),
             cancel_event=cancel_event)
-        return {"path": rel.as_posix(), "filename": target.name}
+        return {
+            "path": str(target),
+            "relative_path": rel.as_posix(),
+            "filename": target.name,
+            "note": "截图已保存到绝对路径，可直接使用，无需搜索文件",
+        }
     raise RuntimeError(f"未知浏览器工具：{browser_name}")
 
 
@@ -1020,9 +1034,25 @@ def _run_mcp_tool(entry: dict, args: dict, remaining: float, clients: dict):
 
 
 def _run_knowledge_tool(entry: dict, args: dict) -> dict:
-    return knowledge_service.search(
+    result = knowledge_service.search(
         entry["paths"], str(args.get("query") or ""),
         top_k=args.get("top_k", 5))
+    results = result.get("results") if isinstance(result, dict) else None
+    if isinstance(results, list):
+        # knowledge_service 返回的是项目根相对路径；Agent 统一拿到绝对路径
+        base = knowledge_service._PROJECT_ROOT
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            raw = str(item.get("path") or "").strip()
+            if not raw:
+                continue
+            path = Path(raw)
+            if not path.is_absolute():
+                path = base / path
+            item["relative_path"] = raw
+            item["path"] = str(path)
+    return result
 
 
 # ============================ 辅助 ============================
@@ -1336,8 +1366,11 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         if any(entry["kind"] == "builtin" for entry in entries):
             _append_system(
                 f"当前工作区根目录：{workspace}\n"
-                "内置文件工具的 path 参数均相对该目录，禁止访问工作区外路径；"
-                "命令工具默认在该目录执行。")
+                "内置文件工具的 path 参数可传相对该目录的路径，或该目录内的绝对路径；"
+                "禁止访问工作区外路径。\n"
+                "命令工具默认在该目录执行，可用工具返回的绝对路径操作工作区外文件"
+                "（如复制截图）。工具返回绝对路径时，直接使用该路径，"
+                "不要做全盘递归搜索。")
 
         subagent_entries = [entry for entry in entries if entry["kind"] == "subagent"]
         if subagent_entries:

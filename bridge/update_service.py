@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.15"
+APP_VERSION = "3.1.16"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.16":
+"""
+Agent 工具路径与运行耗时优化：
+1、Agent 内置文件工具统一返回绝对路径 path，并额外保留工作区相对路径 relative_path（读取、写入、目录列表）
+2、命令工具返回值新增绝对工作目录 cwd；浏览器截图返回绝对路径并提示可直接使用，避免重复全盘搜索文件
+3、知识库检索结果同样附带绝对路径，Agent 系统提示同步说明可直接使用工具返回的绝对路径
+4、工作流「浏览器截图」节点输出同时提供绝对路径 path 与 relative_path，兼容原有引用
+5、节点运行面板在运行中每 500 毫秒刷新一次，实时反映节点耗时
+""",
     "v3.1.15":
 """
 Agent 节点运行日志：

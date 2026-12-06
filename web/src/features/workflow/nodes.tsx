@@ -656,7 +656,15 @@ function NodeRunPanel({ nodeId, type, input }: {
   } | null>(null);
   const [debugError, setDebugError] = useState("");
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const [, setClockTick] = useState(0);
   const hasState = state != null;
+
+  /** 运行中的节点每 500ms 触发一次重渲染，让 fmtDuration 重新读取当前时间 */
+  useEffect(() => {
+    if (state?.status !== "running" || !state.startedAt) return;
+    const timer = window.setInterval(() => setClockTick((v) => v + 1), 500);
+    return () => window.clearInterval(timer);
+  }, [state?.status, state?.startedAt]);
 
   async function openPath(path: string) {
     try {
