@@ -77,6 +77,45 @@ export function variableToken(scope: VariableScope, name: string): string {
   return `\${${scope}.${name}}`;
 }
 
+/** 解析字符串中的 ${...} 引用；$${...} 为转义字面量，按运行时语义跳过。 */
+export function extractVariableRefs(value: string): string[] {
+  if (!value.includes("${")) return [];
+  const cleaned = value.replace(/\$\$\{/g, "");
+  const refs: string[] = [];
+  for (const match of cleaned.matchAll(/\$\{([^}]+)\}/g)) {
+    const ref = match[1]?.trim();
+    if (ref) refs.push(ref);
+  }
+  return refs;
+}
+
+/** 递归收集任意值中的变量引用（对象只看 value，与运行时插值一致）。 */
+export function collectVariableRefs(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") {
+    out.push(...extractVariableRefs(value));
+  } else if (Array.isArray(value)) {
+    value.forEach((item) => collectVariableRefs(item, out));
+  } else if (value && typeof value === "object") {
+    Object.values(value as Record<string, unknown>).forEach((item) => collectVariableRefs(item, out));
+  }
+  return out;
+}
+
+/** 引用指向的节点 id；global / local 作用域返回 null。 */
+export function referenceNodeId(ref: string): string | null {
+  const head = ref.split(".", 1)[0];
+  return head === "global" || head === "local" ? null : head;
+}
+
+/** 找出指向指定节点 id 的变量引用（去重）。 */
+export function findRefsToNodes(value: unknown, nodeIds: Set<string>): string[] {
+  const hits = collectVariableRefs(value).filter((ref) => {
+    const id = referenceNodeId(ref);
+    return id !== null && nodeIds.has(id);
+  });
+  return Array.from(new Set(hits));
+}
+
 function normalizeVariables(raw: unknown): WorkflowVariable[] {
   if (!Array.isArray(raw)) return [];
   return raw

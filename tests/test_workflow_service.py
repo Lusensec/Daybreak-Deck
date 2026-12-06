@@ -231,6 +231,85 @@ def test_validate_valid_graph_without_edges(iso_root):
     assert ws.validate_workflow(_wf([_node("s", "start"), _node("e")], [])) == []
 
 
+# ---- 变量引用校验 ----
+def _ref_wf(value, node_type="end", extra=None) -> dict:
+    """start → 目标节点 → end 的最小可运行图，用于引用校验。"""
+    data = {"return_mode": "text", "return_text": value} if node_type == "end" else dict(extra or {})
+    if node_type != "end":
+        data["_ref_value"] = value
+    target = _node("n1", node_type, **data)
+    return _wf(
+        [_node("s", "start"), target, _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "n1"},
+         {"id": "e2", "source": "n1", "target": "e"}],
+    )
+
+
+def test_validate_ref_missing_node(iso_root):
+    wf = _ref_wf("${ghost.value}")
+    errors = ws.validate_workflow(wf)
+    assert any("目标节点不存在" in e and "ghost" in e for e in errors)
+    # 保存/自动保存允许中间态，不因删除节点后残留引用而阻断
+    assert ws.validate_workflow(wf, check_tools=False) == []
+
+
+def test_validate_ref_missing_node_in_end_items(iso_root):
+    """截图场景：结束节点 return_items 中引用已删除节点的输出。"""
+    wf = _wf(
+        [_node("s", "start"),
+         _node("e", "end", return_mode="vars", return_items=[
+             {"name": "Group1", "type": "string", "value": "${ghost.Group1}"},
+             {"name": "Group2", "type": "string", "value": "${ghost.Group2}"},
+         ])],
+        [{"id": "e1", "source": "s", "target": "e"}],
+    )
+    errors = ws.validate_workflow(wf)
+    assert any("目标节点不存在" in e and "ghost" in e for e in errors)
+    assert sum("Group" in e for e in errors) == 2
+
+
+def test_validate_ref_existing_node_ok(iso_root):
+    assert ws.validate_workflow(_ref_wf("${s.value}")) == []
+
+
+def test_validate_ref_escaped_literal_ignored(iso_root):
+    assert ws.validate_workflow(_ref_wf("$${ghost.value}")) == []
+
+
+def test_validate_ref_code_nodes_are_lenient(iso_root):
+    """code / browser_js 运行时 strict=False，未知 ${...} 不应阻断。"""
+    wf = _ref_wf("", node_type="code", extra={"code": "const s = `${ghost.value}`;"})
+    assert ws.validate_workflow(wf) == []
+
+
+def test_validate_ref_nested_object_scanned(iso_root):
+    wf = _ref_wf("", node_type="http",
+                 extra={"url": "http://127.0.0.1/", "body": {"q": "${ghost.value}"}})
+    assert any("目标节点不存在" in e and "ghost" in e for e in ws.validate_workflow(wf))
+
+
+def test_validate_ref_scope_variables(iso_root):
+    gvs.save_variables([{"name": "api", "type": "string", "value": "x"}])
+    wf = _wf(
+        [_node("s", "start", variables=[{"name": "city", "type": "string", "value": "x"}]),
+         _node("e", "end", return_mode="text",
+               return_text="${local.city}/${global.api}")],
+        [{"id": "e1", "source": "s", "target": "e"}],
+    )
+    wf["variables"] = [{"name": "city", "type": "string", "value": "x"}]
+    assert ws.validate_workflow(wf) == []
+
+    bad = dict(wf, nodes=[
+        _node("s", "start", variables=[]),
+        _node("e", "end", return_mode="text",
+              return_text="${local.missing}/${global.missing}"),
+    ])
+    bad["variables"] = []
+    errors = ws.validate_workflow(bad)
+    assert any("local.missing" in e for e in errors)
+    assert any("global.missing" in e for e in errors)
+
+
 # ---- 工具引用 ----
 def test_validate_tool_exists(iso_root):
     assert ws.validate_workflow(_tool_wf("红队", "nmap")) == []
@@ -390,14 +469,15 @@ def test_interpolate_missing():
     assert e2.value.code == "VAR_NOT_FOUND"
 
 
-def test_run_missing_variable_fails(iso_root):
+def test_run_missing_variable_rejected_before_start(iso_root):
+    """引用已删除节点：运行前校验直接拦截，不再启动后 3ms 才失败。"""
     wf = _persist(
         [_node("s", "start"), _node("d", "delay", seconds="${ghost.seconds}")],
         _chain("s", "d"))
-    run = _wait_run(ws.run_workflow(wf["id"]))
-    assert run["status"] == "failed"
-    assert run["nodes"]["d"]["error"]["code"] == "VAR_NOT_FOUND"
-    assert "ghost" in run["nodes"]["d"]["error"]["message"]
+    with pytest.raises(ws.WorkflowError) as ei:
+        ws.run_workflow(wf["id"])
+    assert ei.value.code == "WORKFLOW_INVALID"
+    assert "ghost" in ei.value.message
 
 
 def test_run_interpolation_from_command_output(iso_root):
@@ -1296,16 +1376,15 @@ def test_loop_subgraph_inherits_local_variables(iso_root):
     assert "P-1" in results[1]["lc"]["stdout"]
 
 
-def test_run_missing_global_variable_fails(iso_root):
+def test_run_missing_global_variable_rejected_before_start(iso_root):
     wf = _persist(
         [_node("s", "start"), _node("d", "delay", seconds="${global.not_exist}"),
          _node("e", "end")],
         _chain("s", "d", "e"))
-    run = _wait_run(ws.run_workflow(wf["id"]))
-    assert run["status"] == "failed"
-    error = run["nodes"]["d"]["error"]
-    assert error["code"] == "VAR_NOT_FOUND"
-    assert "${global.not_exist}" in error["message"]
+    with pytest.raises(ws.WorkflowError) as ei:
+        ws.run_workflow(wf["id"])
+    assert ei.value.code == "WORKFLOW_INVALID"
+    assert "${global.not_exist}" in ei.value.message
 
 
 def test_validate_rejects_reserved_scope_node_ids(iso_root):

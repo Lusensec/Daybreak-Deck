@@ -11,7 +11,7 @@
   空值表示沿用全局子 Agent 或主 Agent 配置。
 
 工具白名单 tools 的取值：
-  - builtin:<run_command|read_file|write_file|list_files>
+  - builtin:<run_command|read_file|write_file|list_files|http_request>
   - plugin:<plugin_id>:<tool>
   - browser:<browser_name>
   - mcp:<server_id>:<tool>
@@ -37,12 +37,17 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from . import (browser_automation, knowledge_service, llm_service, mcp_client,
@@ -63,6 +68,17 @@ _WRITE_FILE_LIMIT = 2 * 1024 * 1024
 _LIST_FILES_LIMIT = 200
 _TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]")
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9_-]")
+_SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
+_HTTP_TIMEOUT_DEFAULT = 30.0
+_HTTP_TIMEOUT_MAX = 60.0
+_HTTP_MAX_BYTES = 1024 * 1024
+_HTTP_MAX_REDIRECTS = 3
+_HTTP_BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
+_HTTP_BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
+_HTTP_TEXT_TYPES = (
+    "application/json", "application/xml", "application/javascript",
+    "application/x-ndjson", "application/x-www-form-urlencoded",
+)
 
 
 class AgentError(Exception):
@@ -195,6 +211,28 @@ _BUILTIN_TOOLS = {
                           "description": "是否递归列出，默认否"},
         },
         "required": [],
+    },
+    "http_request": {
+        "description": "发起 HTTP/HTTPS 请求，返回状态码、响应头和正文。"
+                       "默认拒绝本机、内网和云元数据地址；"
+                       "响应超过 1MB 会截断，二进制内容会保存到工作区并返回路径",
+        "properties": {
+            "url": {"type": "string", "description": "完整的 http/https URL"},
+            "method": {"type": "string",
+                       "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+                       "default": "GET",
+                       "description": "请求方法，默认 GET"},
+            "headers": {
+                "type": "object",
+                "description": "请求头键值对，例如 {\"Accept\": \"application/json\"}",
+                "additionalProperties": {"type": "string"},
+            },
+            "body": {"type": "string",
+                     "description": "请求体文本；GET/HEAD 不允许携带"},
+            "timeout": {"type": "number", "default": 30,
+                        "description": "超时秒数，默认 30，最大 60，受节点剩余时间限制"},
+        },
+        "required": ["url"],
     },
 }
 
@@ -899,6 +937,210 @@ def _builtin_list_files(args: dict, root: Path) -> dict:
     }
 
 
+def _http_check_ip(value: str) -> None:
+    text = str(value or "").split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(text)
+    except ValueError:
+        raise RuntimeError(f"无法识别的主机地址：{value}") from None
+    mapped = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) else None
+    check = mapped or ip
+    if (not check.is_global or check.is_private or check.is_loopback
+            or check.is_link_local or check.is_multicast
+            or check.is_reserved or check.is_unspecified):
+        raise RuntimeError(f"禁止访问本机或内网地址：{value}")
+
+
+def _http_validate_url(url: str):
+    """校验协议、主机名和解析出的所有 IP，阻止本机/内网/元数据地址。"""
+    text = str(url or "").strip()
+    if not text:
+        raise RuntimeError("URL 不能为空")
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise RuntimeError("只支持 http/https URL")
+    if parsed.username or parsed.password:
+        raise RuntimeError("URL 不允许包含用户名或密码")
+    host = (parsed.hostname or "").strip().rstrip(".").lower()
+    if not host:
+        raise RuntimeError("URL 缺少主机名")
+    if host in _HTTP_BLOCKED_HOSTS or host.endswith(_HTTP_BLOCKED_SUFFIXES):
+        raise RuntimeError(f"禁止访问本机或内网地址：{host}")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise RuntimeError("URL 端口无效") from None
+    if port is not None and not (1 <= port <= 65535):
+        raise RuntimeError("URL 端口无效")
+    default_port = 443 if parsed.scheme.lower() == "https" else 80
+    try:
+        infos = socket.getaddrinfo(
+            host, port or default_port, type=socket.SOCK_STREAM)
+    except OSError:
+        raise RuntimeError(f"无法解析主机：{host}") from None
+    addresses = {str(info[4][0]) for info in infos if info[4]}
+    if not addresses:
+        raise RuntimeError(f"无法解析主机：{host}")
+    for address in addresses:
+        _http_check_ip(address)
+    return parsed
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """每一跳重定向都重新做 SSRF 校验。"""
+
+    max_redirections = _HTTP_MAX_REDIRECTS
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _http_validate_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _http_headers(args: dict) -> dict:
+    raw = args.get("headers")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RuntimeError("headers 必须是对象")
+    headers: dict = {}
+    for key, value in raw.items():
+        name = str(key or "").strip()
+        text = str(value if value is not None else "")
+        if not name:
+            continue
+        if name.lower() in ("host", "content-length", "transfer-encoding"):
+            raise RuntimeError(f"不允许自定义请求头：{name}")
+        if any(ch in name + text for ch in ("\r", "\n")):
+            raise RuntimeError("请求头包含非法换行")
+        headers[name] = text
+    return headers
+
+
+def _http_request_args(args: dict):
+    url = _require_str(args, "url")
+    _http_validate_url(url)
+    method = str(args.get("method") or "GET").strip().upper()
+    if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"}:
+        raise RuntimeError(f"不支持的请求方法：{method}")
+    headers = _http_headers(args)
+    raw_body = args.get("body")
+    data = None
+    if raw_body is not None and str(raw_body) != "":
+        if method in ("GET", "HEAD"):
+            raise RuntimeError(f"{method} 请求不允许携带 body")
+        if isinstance(raw_body, (dict, list)):
+            data = json.dumps(raw_body, ensure_ascii=False,
+                              separators=(",", ":")).encode("utf-8")
+        else:
+            data = str(raw_body).encode("utf-8")
+    headers.setdefault("User-Agent", "DaybreakDeck-Agent/1.0")
+    headers.setdefault("Accept", "*/*")
+    headers.setdefault("Accept-Encoding", "identity")
+    return url, method, headers, data
+
+
+def _http_is_text(content_type: str, raw: bytes) -> bool:
+    if not content_type:
+        return b"\x00" not in raw[:4096]
+    if content_type.startswith("text/"):
+        return True
+    if content_type in _HTTP_TEXT_TYPES:
+        return True
+    return content_type.endswith(("+json", "+xml"))
+
+
+def _http_save_binary(raw: bytes, url: str, root: Path) -> tuple:
+    name = Path(urllib.parse.urlsplit(url).path).name or "download.bin"
+    name = _SAFE_FILENAME_RE.sub("_", name).strip("._")[:80] or "download.bin"
+    folder = root / "http"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
+    target.write_bytes(raw)
+    return str(target), _rel_path(target, root)
+
+
+def _builtin_http_request(args: dict, remaining: float, cancel_event,
+                          root: Path) -> dict:
+    url, method, headers, data = _http_request_args(args)
+    timeout = max(1.0, min(
+        _float_or(args.get("timeout"), _HTTP_TIMEOUT_DEFAULT),
+        _HTTP_TIMEOUT_MAX, max(0.1, float(remaining))))
+    if cancel_event is not None and cancel_event.is_set():
+        raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
+    request = urllib.request.Request(url, data=data, headers=headers,
+                                     method=method)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    try:
+        resp = opener.open(request, timeout=timeout)
+        status = int(resp.getcode() or 0)
+    except urllib.error.HTTPError as e:
+        resp = e
+        status = int(e.code or 0)
+    except (urllib.error.URLError, ValueError) as e:
+        reason = getattr(e, "reason", e)
+        raise RuntimeError(f"HTTP 请求失败：{reason}") from None
+    try:
+        headers_out = {str(k).lower(): str(v)
+                       for k, v in (resp.headers or {}).items()}
+        content_type = headers_out.get("content-type", "")
+        ctype = content_type.split(";", 1)[0].strip().lower()
+        charset = "utf-8"
+        match = re.search(r"charset=([\w.-]+)", content_type, re.I)
+        if match:
+            charset = match.group(1)
+        chunks: list = []
+        total = 0
+        truncated = False
+        try:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                if total + len(chunk) > _HTTP_MAX_BYTES:
+                    keep = max(0, _HTTP_MAX_BYTES - total)
+                    if keep:
+                        chunks.append(chunk[:keep])
+                    truncated = True
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+        except (TimeoutError, socket.timeout):
+            raise RuntimeError(f"HTTP 请求超时（{timeout:g}s）") from None
+        except OSError as e:
+            raise RuntimeError(f"HTTP 读取失败：{e}") from None
+        raw = b"".join(chunks)
+        final_url = str(resp.geturl() or url)
+    finally:
+        try:
+            resp.close()
+        except Exception:  # noqa: BLE001
+            pass
+    result = {
+        "status": status,
+        "ok": 200 <= status < 400,
+        "final_url": final_url,
+        "content_type": ctype,
+        "headers": headers_out,
+        "truncated": truncated,
+    }
+    if method == "HEAD" or not raw:
+        result["body"] = ""
+        return result
+    if _http_is_text(ctype, raw):
+        try:
+            result["body"] = raw.decode(charset, "replace")
+        except LookupError:
+            result["body"] = raw.decode("utf-8", "replace")
+        return result
+    saved_path, relative = _http_save_binary(raw, final_url, root)
+    result["saved_path"] = saved_path
+    result["relative_path"] = relative
+    result["size"] = len(raw)
+    return result
+
+
 def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, root: Path):
     name = entry["builtin"]
     if name == "run_command":
@@ -909,6 +1151,8 @@ def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, r
         return _builtin_write_file(args, root)
     if name == "list_files":
         return _builtin_list_files(args, root)
+    if name == "http_request":
+        return _builtin_http_request(args, remaining, cancel_event, root)
     raise RuntimeError(f"未知内置工具：{name}")
 
 

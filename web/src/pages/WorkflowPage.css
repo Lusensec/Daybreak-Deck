@@ -1155,6 +1155,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 .wf-jt__sep { flex: 0 0 auto; color: var(--muted); }
 .wf-jt__count { flex: 0 0 auto; color: var(--muted); }
 .wf-jt__str { min-width: 0; color: var(--accent); word-break: break-word; }
+.wf-jt__var--bad { color: #e5484d; text-decoration: line-through; text-decoration-thickness: 1px; }
 .wf-jt__imgwrap { display: inline-flex; min-width: 0; }
 .wf-jt__mediawrap { position: relative; display: inline-flex; min-width: 0; }
 .wf-jt__img {

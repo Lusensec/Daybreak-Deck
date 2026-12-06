@@ -376,6 +376,117 @@ def _tool_exists(menu: str, name: str) -> bool:
     return False
 
 
+#: 变量引用校验跳过的节点类型：
+#: - start 不参与插值（其变量默认值按字面量输出）；
+#: - code / browser_js 运行时 strict=False，未知 ${...} 会原样保留（常见于 JS 模板字符串）。
+_REF_LENIENT_TYPES = {"start", "code", "browser_js"}
+#: 容器节点的 body 延迟到子运行插值，顶层校验不扫描，避免把子画布引用误判为失效。
+_REF_CONTAINER_TYPES = {"loop", "batch", "async_task"}
+
+
+def _iter_string_values(value):
+    """递归收集 data 中的字符串值（dict 只遍历 value；运行时不对 key 插值）。"""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_string_values(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_string_values(item)
+
+
+def _iter_variable_refs(text: str):
+    """提取 ${...} 引用；$${...} 是转义字面量，按运行时语义跳过。"""
+    if "${" not in text:
+        return
+    cleaned = text.replace("$${", "")
+    for match in _VAR_RE.finditer(cleaned):
+        ref = match.group(1).strip()
+        if ref:
+            yield ref
+
+
+def _iter_node_ref_strings(node: dict):
+    """按运行时实际插值范围提取字符串，避免对 deepcopy 字段误报。
+
+    - end：return_text + return_items[].value（按 item 逐个解析，嵌套对象不插值）；
+    - workflow：inputs[].value（同上）；
+    - 其它节点：data 递归插值，容器节点排除延迟执行的 body。
+    """
+    ntype = str(node.get("type") or "")
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    if ntype == "end":
+        text = data.get("return_text")
+        if isinstance(text, str):
+            yield text
+        for item in data.get("return_items") or []:
+            if isinstance(item, dict) and isinstance(item.get("value"), str):
+                yield item["value"]
+        return
+    if ntype == "workflow":
+        for item in data.get("inputs") or []:
+            if isinstance(item, dict) and isinstance(item.get("value"), str):
+                yield item["value"]
+        return
+    if ntype in _REF_CONTAINER_TYPES:
+        data = {k: v for k, v in data.items() if k != "body"}
+    yield from _iter_string_values(data)
+
+
+def _variable_ref_errors(nodes, known: set, active, workflow: dict) -> list[str]:
+    """校验节点 data 中的 ${...} 引用目标是否存在。
+
+    只做“目标节点 / global / local 变量是否存在”的硬校验；
+    字段是否存在依赖运行期动态结构（HTTP body、代码输出等），留给运行时兜底。
+    与运行前必填校验一致：只检查从开始节点可达的节点。
+    """
+    local_names = {
+        str(v.get("name") or "").strip()
+        for v in (workflow.get("variables") or [])
+        if isinstance(v, dict) and str(v.get("name") or "").strip()
+    }
+    try:
+        global_names = {
+            str(v.get("name") or "").strip()
+            for v in global_variable_service.list_variables()
+            if str(v.get("name") or "").strip()
+        }
+    except Exception:  # noqa: BLE001 —— 全局变量文件损坏不应阻断图校验
+        global_names = set()
+
+    errors: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for n in nodes:
+        if not isinstance(n, dict) or not active(n):
+            continue
+        nid = str(n.get("id") or "")
+        ntype = str(n.get("type") or "")
+        if ntype in _REF_LENIENT_TYPES:
+            continue
+        for text in _iter_node_ref_strings(n):
+            for ref in _iter_variable_refs(text):
+                key = (nid, ref)
+                if key in seen:
+                    continue
+                seen.add(key)
+                head, _, rest = ref.partition(".")
+                if head in _RESERVED_SCOPE_IDS:
+                    name = rest.split(".", 1)[0].strip()
+                    names = global_names if head == "global" else local_names
+                    if not name:
+                        errors.append(
+                            f"节点 {nid}（{ntype}）引用的变量 ${{{ref}}} 缺少变量名")
+                    elif name not in names:
+                        errors.append(
+                            f"节点 {nid}（{ntype}）引用的变量 ${{{ref}}} 未定义：{head}.{name}")
+                    continue
+                if head not in known:
+                    errors.append(
+                        f"节点 {nid}（{ntype}）引用的变量 ${{{ref}}} 目标节点不存在：{head}")
+    return errors
+
+
 def validate_workflow(workflow: dict, check_tools: bool = True,
                       _stack: list | None = None) -> list[str]:
     """返回错误字符串列表（空 = 合法）。不抛异常，便于 RPC 直接回传。
@@ -483,6 +594,11 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
     def _active(node: dict) -> bool:
         nid = node.get("id")
         return reachable is None or not isinstance(nid, str) or nid in reachable
+
+    # 变量引用完整性：运行前拦截“引用了已删除节点/不存在的作用域变量”。
+    # 保存与自动保存（check_tools=False）仍放行，避免删除节点后打断编辑。
+    if check_tools:
+        errors.extend(_variable_ref_errors(raw_nodes, known, _active, workflow))
 
     # 工具节点：data.menu/data.name 必填，可选校验工具真实存在
     for n in raw_nodes:
@@ -644,7 +760,10 @@ _MAX_RUNS = 200
 _MAX_LOOP_ITERATIONS = 10000
 _MAX_BATCH_ITEMS = 10000
 _MAX_BATCH_CONCURRENCY = 16
-_SECRET_KEYS = {"api_key", "apikey", "authorization", "token", "password", "secret"}
+_SECRET_KEYS = {
+    "api_key", "apikey", "authorization", "token", "password", "secret",
+    "cookie", "set-cookie", "x-api-key", "proxy-authorization",
+}
 
 
 def _prune_runs_locked() -> None:

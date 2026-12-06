@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.21"
+APP_VERSION = "3.1.22"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.22":
+"""
+HTTP 请求工具与工作流变量引用校验：
+1、Agent 新增内置 http_request 工具，支持常用请求方法与自定义请求头、请求体
+2、请求默认拒绝本机、内网与云元数据地址，重定向逐跳校验，超时与响应大小受限
+3、响应超过 1MB 自动截断，二进制内容保存到工作区并返回路径
+4、工作流新增变量引用校验：保存与运行时提示缺失或指向未知节点的 ${变量}
+5、编辑器标记失效的变量引用，删除节点时检测被引用情况并二次确认
+""",
     "v3.1.21":
 """
 品牌更名收尾（移除旧名称）：

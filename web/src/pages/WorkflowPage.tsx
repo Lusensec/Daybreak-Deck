@@ -19,7 +19,7 @@ import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
 import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
 import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport } from "../features/workflow/store";
-import { useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
+import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
 import { useWorkflowTabs } from "../features/workflow/tabs";
 import {
@@ -1502,6 +1502,43 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   }, [setEdges, markDirty]);
 
   /** 删除前守卫：开始/结束节点可删，但整张图至少各保留一个 */
+  /** 删除前扫描：其它节点是否仍引用待删除节点（与后端校验规则保持一致） */
+  const findDeleteRefs = useCallback((delIds: Set<string>) => {
+    const affected: { node: FlowNode; refs: string[] }[] = [];
+    for (const n of nodes) {
+      if (delIds.has(n.id)) continue;
+      const type = String(n.type ?? "");
+      // start 不插值；code / browser_js 运行时宽松插值，不应误报
+      if (["start", "code", "browser_js"].includes(type)) continue;
+      let data: unknown = n.data;
+      // 容器 body 延迟到子运行插值，顶层不做引用检查
+      if (["loop", "batch", "async_task"].includes(type)
+        && data && typeof data === "object") {
+        data = Object.fromEntries(
+          Object.entries(data as Record<string, unknown>).filter(([k]) => k !== "body"),
+        );
+      }
+      const refs = findRefsToNodes(data, delIds);
+      if (refs.length) affected.push({ node: n, refs });
+    }
+    return affected;
+  }, [nodes]);
+
+  const confirmDeleteRefs = useCallback(async (delIds: Set<string>): Promise<boolean> => {
+    const affected = findDeleteRefs(delIds);
+    if (!affected.length) return true;
+    const names = affected.slice(0, 5)
+      .map(({ node }) => `「${NODE_META[node.type as WorkflowNodeType]?.label ?? node.type ?? "节点"}」`)
+      .join("、");
+    const more = affected.length > 5 ? ` 等 ${affected.length} 个节点` : "";
+    return confirmOpen({
+      title: "删除后变量引用会失效",
+      message: `节点${names}${more}仍在引用被删除节点的变量。删除后这些引用会失效，运行前校验将无法通过。`,
+      confirmText: "仍然删除",
+      danger: true,
+    });
+  }, [findDeleteRefs]);
+
   const onBeforeDelete = useCallback(async ({ nodes: delNodes, edges: delEdges }: {
     nodes: FlowNode[];
     edges: FlowEdge[];
@@ -1518,8 +1555,11 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     const removable = delNodes.filter((n) => !keepId.has(n.id));
     if (keepId.size > 0) toast.info("至少保留一个开始节点和一个结束节点");
     if (removable.length === 0 && delEdges.length === 0) return false;
+    if (removable.length > 0 && !(await confirmDeleteRefs(new Set(removable.map((n) => n.id))))) {
+      return false;
+    }
     return { nodes: removable, edges: delEdges };
-  }, [nodes, toast]);
+  }, [nodes, toast, confirmDeleteRefs]);
 
   const updateNodeData = useCallback((nodeId: string, patch: Record<string, unknown>) => {
     setNodes((ns) => ns.map((n) => (n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n)));
@@ -1665,7 +1705,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     : (nodes.find((n) => n.id === selectedId) ?? null);
 
   /** 删除节点（开始/结束可删，但至少各保留一个） */
-  function deleteNodes(ids: string[]) {
+  async function deleteNodes(ids: string[]) {
     const del = new Set(ids);
     const remaining = nodes.filter((n) => !del.has(n.id));
     let blocked = false;
@@ -1681,6 +1721,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       if (blocked) toast.info("至少保留一个开始节点和一个结束节点");
       return;
     }
+    if (!(await confirmDeleteRefs(del))) return;
     setNodes((ns) => ns.filter((n) => !del.has(n.id)));
     setEdges((es) => es.filter((e) => !del.has(e.source) && !del.has(e.target)));
     setSelectedId(null);
@@ -1689,7 +1730,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   }
 
   function deleteNode(nodeId: string) {
-    deleteNodes([nodeId]);
+    void deleteNodes([nodeId]);
   }
 
   function duplicateNode(nodeId: string) {
@@ -2223,7 +2264,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             : null}
           deletable={nodeMenu.ids.length > 0}
           onUnlink={() => { unlinkNodes(nodeMenu.ids); setNodeMenu(null); }}
-          onDelete={() => { deleteNodes(nodeMenu.ids); setNodeMenu(null); }}
+          onDelete={() => { void deleteNodes(nodeMenu.ids); setNodeMenu(null); }}
           onClear={clearSelection}
           onClose={() => setNodeMenu(null)}
         />
@@ -3368,6 +3409,7 @@ const AGENT_BUILTIN_TOOLS: { name: string; label: string; desc: string }[] = [
   { name: "read_file", label: "读取文件", desc: "读取工作区内的文本文件" },
   { name: "write_file", label: "写入文件", desc: "写入或追加工作区文本文件" },
   { name: "list_files", label: "列出目录", desc: "浏览工作区目录结构" },
+  { name: "http_request", label: "HTTP 请求", desc: "发起 HTTP/HTTPS 请求（限制本机与内网地址）" },
 ];
 
 const AGENT_BROWSER_TOOLS: { name: string; label: string }[] = [

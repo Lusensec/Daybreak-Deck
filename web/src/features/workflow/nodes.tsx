@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
+import { Handle, Position, useNodesStore, type Node, type NodeProps } from "@xyflow/react";
 import {
   AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, FileText, Flag,
   FolderOpen, GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
@@ -11,6 +11,7 @@ import { useMenuStore } from "../menu/store";
 import { usePluginStore } from "./plugins";
 import { useWorkflowStore } from "./store";
 import type { WorkflowNodeType } from "./store";
+import { findRefsToNodes, referenceNodeId } from "./variables";
 import { apiUrl, bridgeToken, sendCommand } from "../../services/ws";
 import { alertOpen, confirmOpen } from "../../components/ConfirmDialog";
 
@@ -62,6 +63,7 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
       max_steps: 20, timeout: 300, tool_params: {},
       tools: [
         "builtin:run_command", "builtin:read_file", "builtin:write_file", "builtin:list_files",
+        "builtin:http_request",
         "browser:browser_open", "browser:browser_wait", "browser:browser_click",
         "browser:browser_input", "browser:browser_extract", "browser:browser_js",
         "browser:browser_screenshot",
@@ -350,9 +352,38 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** 单层值的展示（字符串带引号、布尔/数字高亮） */
+function StringValue({ value }: { value: string }) {
+  // 只订阅节点 id 集合；拖拽位置变化不触发重渲染
+  const nodeIdsKey = useNodesStore((s) => s.nodes.map((n) => n.id).join("\u0001"));
+  const nodeIds = useMemo(
+    () => new Set(nodeIdsKey ? nodeIdsKey.split("\u0001") : []),
+    [nodeIdsKey],
+  );
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const match of value.matchAll(/\$\{([^}]+)\}/g)) {
+    const start = match.index ?? 0;
+    // $${...} 是转义字面量，按运行时不插值处理
+    if (start > 0 && value[start - 1] === "$") continue;
+    const ref = match[1]?.trim() ?? "";
+    const target = ref ? referenceNodeId(ref) : null;
+    // 仅对“节点 id 形态”的引用标红，避免把代码里的普通 ${name} 误判
+    const bad = target !== null && /^[0-9a-f]{12}$/.test(target) && !nodeIds.has(target);
+    parts.push(value.slice(last, start));
+    parts.push(
+      <span key={`${start}-${ref}`} className={bad ? "wf-jt__var wf-jt__var--bad" : "wf-jt__var"}>
+        {match[0]}
+      </span>,
+    );
+    last = start + match[0].length;
+  }
+  parts.push(value.slice(last));
+  return <span className="wf-jt__str">{`"`}{parts}{`"`}</span>;
+}
+
 function ScalarValue({ value }: { value: unknown }) {
   if (value === null || value === undefined) return <span className="wf-jt__null">null</span>;
-  if (typeof value === "string") return <span className="wf-jt__str">{`"${value}"`}</span>;
+  if (typeof value === "string") return <StringValue value={value} />;
   if (typeof value === "boolean") return <span className="wf-jt__bool">{String(value)}</span>;
   if (typeof value === "number") return <span className="wf-jt__num">{String(value)}</span>;
   return <span className="wf-jt__str">{String(value)}</span>;
@@ -887,6 +918,8 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
 
   const tools = useMenuStore((s) => s.tools);
   const plugins = usePluginStore((s) => s.plugins);
+  // 只订阅节点 id 集合（拖拽位置变化不会触发重渲染）
+  const nodeIdsKey = useNodesStore((s) => s.nodes.map((n) => n.id).join("\u0001"));
   let refMissing = false;
   if (type === "tool") {
     const menu = text(data.menu);
@@ -900,6 +933,18 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
     const pid = text(data.plugin_id);
     refMissing = !pid || (plugins.length > 0 && !pluginRef);
   }
+  const varRefMissing = useMemo(() => {
+    if (["start", "code", "browser_js"].includes(type ?? "")) return false;
+    const ids = new Set(nodeIdsKey ? nodeIdsKey.split("\u0001") : []);
+    let refData: unknown = data;
+    if (["loop", "batch", "async_task"].includes(type ?? "")
+      && data && typeof data === "object") {
+      refData = Object.fromEntries(
+        Object.entries(data as Record<string, unknown>).filter(([k]) => k !== "body"),
+      );
+    }
+    return findRefsToNodes(refData, ids).length > 0;
+  }, [nodeIdsKey, type, data]);
   const pluginLabel = type === "plugin" ? (pluginRef?.name || text(data.plugin_name) || "插件") : label;
   // 工作流节点优先显示目标工作流名称，未选择目标时回退为「工作流」
   const cardLabel = type === "workflow"
@@ -927,8 +972,10 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
             />
           ) : <Icon size={13} />}
           <span className="wf-node__label">{cardLabel}</span>
-          {refMissing ? (
-            <span className="wf-node__badge">{type === "plugin" ? "插件失效" : "引用失效"}</span>
+          {refMissing || varRefMissing ? (
+            <span className="wf-node__badge">
+              {refMissing ? (type === "plugin" ? "插件失效" : "引用失效") : "变量失效"}
+            </span>
           ) : null}
         </div>
         <div className="wf-node__summary">{summary}</div>
