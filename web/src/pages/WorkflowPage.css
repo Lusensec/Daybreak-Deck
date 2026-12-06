@@ -53,13 +53,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.wf-tab__dot {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--warn);
-}
 .wf-tab__close {
   display: inline-flex;
   align-items: center;
@@ -2576,6 +2569,13 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 
 /* MCP 服务管理弹窗 */
 .wf-mcplib { width: min(760px, calc(100vw - 40px)); }
+/* 子 Agent 管理弹窗：复用主 Agent 属性面板的分区表格布局 */
+.wf-subagent-form {
+  width: 100%; padding: 2px 2px 10px;
+  flex: 1; min-height: 0; overflow-y: auto;
+}
+.wf-subagent-form .wf-ai-section { padding: 12px 0; }
+.wf-subagent-form .wf-ai-colhead { padding-top: 2px; }
 .wf-mcpform { display: flex; flex-direction: column; gap: 10px; padding: 14px; overflow: auto; min-width: 0; }
 .wf-mcpform__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .wf-mcpform label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--muted); }

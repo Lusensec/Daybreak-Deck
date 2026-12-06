@@ -16,7 +16,7 @@ import { promptOpen } from "../components/PromptDialog";
 import { confirmOpen } from "../components/ConfirmDialog";
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
-import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
+import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
 import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowViewport } from "../features/workflow/store";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
 import { useWorkflowTabs } from "../features/workflow/tabs";
@@ -31,6 +31,8 @@ import {
 } from "../features/workflow/skills";
 import { useDraggable } from "../hooks/useDraggable";
 import { useMcpStore, type McpServer } from "../features/workflow/mcp";
+import { useSubagentStore, type SubagentConfig } from "../features/workflow/subagents";
+import { readWorkflowUiPrefs, writeWorkflowUiPrefs } from "../features/workflow/uiPrefs";
 import "./WorkflowPage.css";
 
 type FlowEdge = Edge;
@@ -989,10 +991,18 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const [viewport, setViewport] = useState<WorkflowViewport>(workflow.viewport);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nativeBrowser, setNativeBrowser] = useState<boolean | null>(null);
+  const [uiPrefs] = useState(readWorkflowUiPrefs);
   const [showPreview, setShowPreview] = useState(false);
-  const [showMiniMap, setShowMiniMap] = useState(false);
-  const [snap, setSnap] = useState(false);
-  const [toolbarOffset, setToolbarOffset] = useState({ x: 0, y: 0 });
+  const [showMiniMap, setShowMiniMap] = useState(uiPrefs.showMiniMap);
+  const [snap, setSnap] = useState(uiPrefs.snap);
+  const [toolbarOffset, setToolbarOffset] = useState(uiPrefs.toolbarOffset);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const toolbarOffsetRef = useRef(uiPrefs.toolbarOffset);
+  const uiPrefsRef = useRef({
+    toolbarOffset: uiPrefs.toolbarOffset,
+    showMiniMap: uiPrefs.showMiniMap,
+    snap: uiPrefs.snap,
+  });
   const toolbarDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number; maxX: number; maxY: number } | null>(null);
   const [runBusy, setRunBusy] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -1020,7 +1030,30 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const nodeDragRef = useRef(false);
   const moveRafRef = useRef<number>(0);
 
+  /** 恢复的工具栏位置可能来自更大的窗口，挂载/窗口变化时重新夹取到画布内 */
+  useEffect(() => {
+    const apply = () => {
+      const cur = uiPrefsRef.current.toolbarOffset;
+      const next = clampToolbarOffset(cur);
+      if (next.x === cur.x && next.y === cur.y) return;
+      toolbarOffsetRef.current = next;
+      uiPrefsRef.current = { ...uiPrefsRef.current, toolbarOffset: next };
+      setToolbarOffset(next);
+      writeWorkflowUiPrefs(uiPrefsRef.current);
+    };
+    const raf = window.requestAnimationFrame(apply);
+    window.addEventListener("resize", apply);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", apply);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const saving = useWorkflowStore((s) => s.saving);
+  const dirty = useWorkflowStore((s) => s.dirty);
+  const revision = useWorkflowStore((s) => s.revision);
+  const saveState = useWorkflowStore((s) => s.saveState);
   const errors = useWorkflowStore((s) => s.errors);
   const markDirty = useWorkflowStore((s) => s.markDirty);
   const saveCurrent = useWorkflowStore((s) => s.saveCurrent);
@@ -1085,6 +1118,90 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   useEffect(() => {
     setWorkflowCanvasSaver(() => saveCanvasRef.current());
     return () => setWorkflowCanvasSaver(null);
+  }, []);
+
+  // ---- 自动保存：1 秒防抖 + 串行落盘 + 失败重试 ----
+  const autoSaveTimerRef = useRef<number>(0);
+  const buildWorkflowRef = useRef<() => Workflow | null>(() => null);
+
+  const flushAutoSave = useCallback(async (): Promise<boolean> => {
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = 0;
+    }
+    const store = useWorkflowStore.getState();
+    if (!store.dirty) {
+      await store.waitForSaveIdle();
+      return true;
+    }
+    const wf = buildWorkflowRef.current();
+    if (!wf) return true;
+    return store.autoSaveCurrent({
+      name: wf.name,
+      nodes: wf.nodes,
+      edges: wf.edges,
+      viewport: wf.viewport,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!dirty) return;
+    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = 0;
+      void flushAutoSave();
+    }, 1000);
+    return () => {
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = 0;
+      }
+    };
+  }, [dirty, revision, flushAutoSave]);
+
+  // 自动保存失败后静默重试，成功后由 dirty/saveState 变化自动停止
+  useEffect(() => {
+    if (!dirty || saveState !== "error") return;
+    const timer = window.setInterval(() => { void flushAutoSave(); }, 5000);
+    return () => window.clearInterval(timer);
+  }, [dirty, saveState, flushAutoSave]);
+
+  useEffect(() => {
+    setWorkflowCanvasAutoSaver(flushAutoSave);
+    return () => setWorkflowCanvasAutoSaver(null);
+  }, [flushAutoSave]);
+
+  // 页面隐藏/关闭兜底：sendBeacon 不阻塞卸载
+  useEffect(() => {
+    const beacon = () => {
+      const store = useWorkflowStore.getState();
+      if (!store.dirty) return;
+      const wf = buildWorkflowRef.current();
+      if (!wf) return;
+      const token = bridgeToken();
+      if (!token) return;
+      const body = JSON.stringify({
+        v: 1,
+        id: crypto.randomUUID(),
+        type: "workflow.autosave",
+        payload: { workflow: wf },
+      });
+      try {
+        navigator.sendBeacon(
+          apiUrl(`/api/rpc?token=${encodeURIComponent(token)}`),
+          new Blob([body], { type: "application/json" }),
+        );
+      } catch {
+        /* 兜底失败时仍以页面内保存为准 */
+      }
+    };
+    const onVisibility = () => { if (document.visibilityState === "hidden") beacon(); };
+    window.addEventListener("pagehide", beacon);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", beacon);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   // 组件卸载时取消未执行的自动选线任务
@@ -1292,11 +1409,23 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     };
   }
 
+  // 自动保存需要每轮取最新画布数据（nodes/edges/viewport 是本地 state）
+  buildWorkflowRef.current = () => {
+    const base = useWorkflowStore.getState().current;
+    return base ? buildWorkflow(base) : null;
+  };
+
   async function handleSave() {
     const base = useWorkflowStore.getState().current;
     if (!base) return;
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = 0;
+    }
     const wf = buildWorkflow(base);
-    const ok = await saveCurrent({ nodes: wf.nodes, edges: wf.edges, viewport: wf.viewport });
+    const ok = await saveCurrent({
+      name: wf.name, nodes: wf.nodes, edges: wf.edges, viewport: wf.viewport,
+    });
     if (ok) toast.ok("工作流已保存");
     else toast.err("保存失败，请查看错误信息");
   }
@@ -1322,18 +1451,11 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         toast.err(errs[0] || "校验未通过，无法运行");
         return;
       }
-      // 后端按已保存的图执行：画布有改动时先保存，避免运行旧版本
-      if (useWorkflowStore.getState().dirty) {
-        const ok = await saveCurrent({
-          name: wf.name,
-          nodes: wf.nodes,
-          edges: wf.edges,
-          viewport: wf.viewport,
-        });
-        if (!ok) {
-          toast.err("保存失败，无法运行");
-          return;
-        }
+      // 自动保存可能是 1 秒防抖中的最新状态：运行前强制落盘
+      const flushed = await flushAutoSave();
+      if (!flushed && useWorkflowStore.getState().dirty) {
+        toast.err("自动保存失败，无法运行");
+        return;
       }
       // 开始节点声明了变量 → 先弹出运行参数（支持多个开始节点，按变量名去重）
       if (startVarFields.length > 0) {
@@ -1457,6 +1579,19 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     });
   }
 
+  /** 把工具栏位置夹取到画布可视范围内 */
+  function clampToolbarOffset(offset: { x: number; y: number }) {
+    const bar = toolbarRef.current;
+    const canvas = canvasRef.current;
+    if (!bar || !canvas) return offset;
+    const maxX = Math.max(0, canvas.clientWidth / 2 - bar.offsetWidth / 2 - 8);
+    const maxY = Math.max(0, canvas.clientHeight - bar.offsetHeight - 22);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, offset.x)),
+      y: Math.min(0, Math.max(-maxY, offset.y)),
+    };
+  }
+
   /** 底部工具栏拖拽：按住左侧三横线移动，双击复位 */
   const onToolbarDragStart = (e: ReactPointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
@@ -1470,7 +1605,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     const canvasH = canvas?.clientHeight ?? window.innerHeight;
     toolbarDragRef.current = {
       sx: e.clientX, sy: e.clientY,
-      ox: toolbarOffset.x, oy: toolbarOffset.y,
+      ox: toolbarOffsetRef.current.x, oy: toolbarOffsetRef.current.y,
       maxX: Math.max(0, canvasW / 2 - barW / 2 - 8),
       maxY: Math.max(0, canvasH - barH - 22),
     };
@@ -1480,16 +1615,34 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     if (!d) return;
     const rawX = d.ox + e.clientX - d.sx;
     const rawY = d.oy + e.clientY - d.sy;
-    setToolbarOffset({
+    const next = {
       x: Math.max(-d.maxX, Math.min(d.maxX, rawX)),
       y: Math.min(0, Math.max(-d.maxY, rawY)),
-    });
+    };
+    toolbarOffsetRef.current = next;
+    uiPrefsRef.current = { ...uiPrefsRef.current, toolbarOffset: next };
+    setToolbarOffset(next);
   };
   const onToolbarDragEnd = (e: ReactPointerEvent<HTMLButtonElement>) => {
     toolbarDragRef.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
+    // 拖拽结束后再落盘，避免 pointermove 高频写入
+    writeWorkflowUiPrefs(uiPrefsRef.current);
+  };
+
+  const toggleMiniMap = () => {
+    const next = !showMiniMap;
+    setShowMiniMap(next);
+    uiPrefsRef.current = { ...uiPrefsRef.current, showMiniMap: next };
+    writeWorkflowUiPrefs(uiPrefsRef.current);
+  };
+  const toggleSnap = () => {
+    const next = !snap;
+    setSnap(next);
+    uiPrefsRef.current = { ...uiPrefsRef.current, snap: next };
+    writeWorkflowUiPrefs(uiPrefsRef.current);
   };
 
   /** 整理画布：按拓扑层级重排节点，再适配视图 */
@@ -1683,6 +1836,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
 
           {/* 底部悬浮工具栏：缩放 / 缩略图 / 整理 / 添加节点 / 校验 / 保存 / 运行 */}
           <div
+            ref={toolbarRef}
             className="wf-toolbar"
             style={{ transform: `translate(calc(-50% + ${toolbarOffset.x}px), ${toolbarOffset.y}px)` }}
           >
@@ -1693,7 +1847,13 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               onPointerMove={onToolbarDragMove}
               onPointerUp={onToolbarDragEnd}
               onPointerCancel={onToolbarDragEnd}
-              onDoubleClick={() => setToolbarOffset({ x: 0, y: 0 })}
+              onDoubleClick={() => {
+                const next = { x: 0, y: 0 };
+                toolbarOffsetRef.current = next;
+                uiPrefsRef.current = { ...uiPrefsRef.current, toolbarOffset: next };
+                setToolbarOffset(next);
+                writeWorkflowUiPrefs(uiPrefsRef.current);
+              }}
             >
               <Menu size={14} />
             </button>
@@ -1714,7 +1874,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             <button
               className={`wf-ticon${showMiniMap ? " is-active" : ""}`}
               title={showMiniMap ? "隐藏缩略图" : "显示缩略图"}
-              onClick={() => setShowMiniMap((v) => !v)}
+              onClick={toggleMiniMap}
             >
               <MapIcon size={14} />
             </button>
@@ -1724,7 +1884,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             <button
               className={`wf-ticon${snap ? " is-active" : ""}`}
               title={snap ? "关闭网格吸附" : "开启网格吸附"}
-              onClick={() => setSnap((v) => !v)}
+              onClick={toggleSnap}
             >
               <Grid size={14} />
             </button>
@@ -1960,6 +2120,7 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
   const busyRef = useRef(false);
   const pendingViewportRef = useRef<PreviewViewport | null>(null);
   const attachedRef = useRef(false);
+  const modalOpenRef = useRef(false);
   const [box, setBox] = useState<PreviewBox | null>(null);
   const dragRef = useRef<{
     mode: "move" | PreviewResizeDir;
@@ -1985,6 +2146,8 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
   }, []);
 
   const sync = useCallback(async (viewportOverride?: PreviewViewport) => {
+    // 弹框打开时原生浏览器必须先隐藏，否则它会盖在网页弹框上方
+    if (modalOpenRef.current) return;
     pendingViewportRef.current = viewportOverride ?? readViewport();
     if (busyRef.current || !pendingViewportRef.current) return;
     busyRef.current = true;
@@ -2030,6 +2193,11 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
           void sendCommand("browser.hide", {}).catch(() => {});
           return;
         }
+        if (modalOpenRef.current) {
+          // 弹框在 attach 途中打开：立即补一次隐藏
+          void sendCommand("browser.hide_for", { tab_id: tabId }).catch(() => {});
+          continue;
+        }
         setUrl(nextUrl === "about:blank" ? "" : nextUrl);
         setError("");
       }
@@ -2045,6 +2213,33 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
     if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
     syncTimerRef.current = window.setTimeout(() => { void sync(); }, 60);
   }, [sync]);
+
+  useEffect(() => {
+    const selector = ".settings-mask, .confirm-mask, .prompt-mask, .wf-picker-mask, .wf-subflow-mask";
+    let raf = 0;
+    const update = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const open = !!document.querySelector(selector);
+        if (open === modalOpenRef.current) return;
+        modalOpenRef.current = open;
+        if (open) {
+          // 原生浏览器是 WinForms 子窗口，会盖在网页弹框上方，必须先隐藏
+          void sendCommand("browser.hide_for", { tab_id: tabId }).catch(() => {});
+        } else {
+          void sync();
+        }
+      });
+    };
+    const obs = new MutationObserver(update);
+    obs.observe(document.body, { childList: true, subtree: true });
+    update();
+    return () => {
+      obs.disconnect();
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [tabId, sync]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -3136,6 +3331,95 @@ function AgentMcpPicker({ servers, selected, loading, toolsLoading, onToggle }: 
   );
 }
 
+/** 子 Agent 选择器：从全局子 Agent 库多选 */
+function AgentSubagentPicker({ subagents, selected, loading, onToggle }: {
+  subagents: SubagentConfig[];
+  selected: Set<string>;
+  loading: boolean;
+  onToggle: (id: string, checked: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  useDismiss(wrapRef, () => setOpen(false), menuRef);
+  const pos = useAnchorFollow(open, btnRef, (r) => {
+    const width = 320;
+    return {
+      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
+      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 360)),
+    };
+  });
+
+  const keyword = query.trim().toLowerCase();
+  const list = subagents.filter((item) => {
+    if (!keyword) return true;
+    return [item.name, item.id, item.description]
+      .filter(Boolean).join(" ").toLowerCase().includes(keyword);
+  });
+
+  return (
+    <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>
+      <button
+        ref={btnRef}
+        type="button"
+        className="wf-agent-tools__add"
+        onClick={() => setOpen((v) => !v)}
+        title="添加子 Agent"
+      >
+        <Plus size={12} />
+        添加子 Agent
+      </button>
+      {open ? createPortal(
+        <div ref={menuRef} className="wf-agent-picker wf-agent-picker--kb" style={{ left: pos.left, top: pos.top }}>
+          <div className="wf-agent-picker__head">
+            <Search size={12} />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索子 Agent"
+              spellCheck={false}
+            />
+          </div>
+          <div className="wf-agent-picker__list">
+            {loading ? (
+              <div className="wf-agent-tools__empty">正在读取子 Agent…</div>
+            ) : list.length === 0 ? (
+              <div className="wf-agent-tools__empty">
+                {subagents.length === 0
+                  ? "暂无子 Agent，请先点击「管理」添加"
+                  : "没有匹配的子 Agent"}
+              </div>
+            ) : list.map((item) => {
+              const active = selected.has(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={"wf-agent-picker__tool" + (active ? " is-selected" : "")}
+                  title={item.description || item.name}
+                  onClick={() => onToggle(item.id, !active)}
+                >
+                  <span className="wf-agent-picker__check">
+                    {active ? <Check size={11} /> : null}
+                  </span>
+                  <span className="wf-agent-picker__name">{item.name}</span>
+                  <span className="wf-agent-picker__desc">
+                    {item.description || item.model || item.id}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>,
+        document.body,
+      ) : null}
+    </div>
+  );
+}
+
 /** Skill 选择器：只展示已管理的 Skill，支持搜索与多选 */
 function AgentSkillPicker({ skills, selected, loading, onToggle }: {
   skills: SkillMeta[];
@@ -3439,6 +3723,13 @@ function AgentForm({ data, onChange }: {
   const [mcpOpen, setMcpOpen] = useState(false);
   useEffect(() => { void loadMcp(); }, [loadMcp]);
 
+  const subagents = useSubagentStore((s) => s.subagents);
+  const subagentsLoading = useSubagentStore((s) => s.loading);
+  const subagentsLoaded = useSubagentStore((s) => s.loaded);
+  const loadSubagents = useSubagentStore((s) => s.load);
+  const [subagentMgrOpen, setSubagentMgrOpen] = useState(false);
+  useEffect(() => { void loadSubagents(); }, [loadSubagents]);
+
   const tools = (Array.isArray(data.tools) ? data.tools : [])
     .filter((t): t is string => typeof t === "string");
   const selected = new Set(tools);
@@ -3582,6 +3873,44 @@ function AgentForm({ data, onChange }: {
     onChange({ tools: [...next] });
   }
 
+  // 子 Agent：节点只保存 ID 引用；参数覆盖仅对当前节点生效
+  const subagentIds = tools
+    .filter((t) => t.startsWith("subagent:"))
+    .map((t) => t.slice("subagent:".length))
+    .filter(Boolean);
+  const selectedSubagentIds = new Set(subagentIds);
+  const subagentParams = (data.subagent_params && typeof data.subagent_params === "object"
+    ? data.subagent_params : {}) as Record<string, Record<string, unknown>>;
+  const [subagentOpen, setSubagentOpen] = useState<Record<string, boolean>>({});
+
+  function toggleSubagent(id: string, checked: boolean) {
+    const token = `subagent:${id}`;
+    const next = new Set(selected);
+    if (checked) next.add(token); else next.delete(token);
+    const patch: Record<string, unknown> = { tools: [...next] };
+    if (!checked && subagentParams[id]) {
+      const rest = { ...subagentParams };
+      delete rest[id];
+      patch.subagent_params = rest;
+    }
+    onChange(patch);
+  }
+
+  function setSubagentParam(id: string, field: string, value: unknown) {
+    onChange({
+      subagent_params: {
+        ...subagentParams,
+        [id]: { ...(subagentParams[id] ?? {}), [field]: value },
+      },
+    });
+  }
+
+  function resetSubagentParams(id: string) {
+    const rest = { ...subagentParams };
+    delete rest[id];
+    onChange({ subagent_params: rest });
+  }
+
   const kbBases = useKnowledgeStore((s) => s.bases);
   const kbLoading = useKnowledgeStore((s) => s.loading);
   const kbLoaded = useKnowledgeStore((s) => s.loaded);
@@ -3644,6 +3973,10 @@ function AgentForm({ data, onChange }: {
     <div className="wf-ai">
       {mcpOpen ? createPortal(
         <McpManagerModal onClose={() => setMcpOpen(false)} />,
+        document.body,
+      ) : null}
+      {subagentMgrOpen ? createPortal(
+        <SubagentManagerModal onClose={() => setSubagentMgrOpen(false)} />,
         document.body,
       ) : null}
       {kbOpen ? createPortal(
@@ -4088,6 +4421,150 @@ function AgentForm({ data, onChange }: {
                     </label>
                   );
                 })}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 子 Agent */}
+      <section className="wf-ai-section">
+        <div className="wf-agent-tools__head">
+          <div className="wf-ai-section__head">子 Agent · 已选 {subagentIds.length}</div>
+          <div className="wf-agent-tools__headactions">
+            <AgentSubagentPicker
+              subagents={subagents}
+              selected={selectedSubagentIds}
+              loading={subagentsLoading}
+              onToggle={toggleSubagent}
+            />
+            <button type="button" className="wf-btn wf-btn--sm" onClick={() => setSubagentMgrOpen(true)}>
+              <Settings size={13} /> 管理
+            </button>
+          </div>
+        </div>
+        <div className="wf-field__hint">
+          在「管理」中维护子 Agent 后选择启用；主 Agent 通过工具把任务委派给子 Agent，结果只回传摘要。子 Agent 默认继承主 Agent 的工具（不包含其他子 Agent）。
+        </div>
+        <div className="wf-agent-tools">
+          {subagentIds.length === 0 ? (
+            <div className="wf-agent-tools__empty">尚未添加子 Agent</div>
+          ) : subagentIds.map((id) => {
+            const config = subagents.find((s) => s.id === id);
+            const missing = subagentsLoaded && !config;
+            const overrides = subagentParams[id] ?? {};
+            const open = Boolean(subagentOpen[id]);
+            return (
+              <div className="wf-agent-pluginrow" key={id}>
+                <div
+                  className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                  title={id}
+                >
+                  <button
+                    type="button"
+                    className="wf-agent-tool__expand"
+                    title={open ? "收起覆盖参数" : "覆盖参数"}
+                    onClick={() => setSubagentOpen((cur) => ({ ...cur, [id]: !cur[id] }))}
+                  >
+                    {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  </button>
+                  <span className="wf-agent-tool__name">
+                    {config ? config.name : `子 Agent 已失效（${id}）`}
+                  </span>
+                  <span className="wf-agent-tool__desc">
+                    {missing
+                      ? "请到「管理」中重新创建或移除"
+                      : (config?.description || config?.model || id)}
+                  </span>
+                  <button
+                    type="button"
+                    className="wf-agent-tool__del"
+                    title="移除"
+                    onClick={() => toggleSubagent(id, false)}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                {open ? (
+                  <div className="wf-agent-tool__params">
+                    <div className="wf-varlist wf-varlist--plugin">
+                      <div className="wf-varlist__headers">
+                        <span>参数</span><span>类型</span><span>覆盖值</span>
+                      </div>
+                      <div className="wf-varrow">
+                        <div className="wf-plugin-fieldname"><span>模型</span></div>
+                        <span className="wf-plugin-type">string</span>
+                        <ValueInput value={str(overrides.model)}
+                          placeholder={config?.model || "继承主 Agent"}
+                          onChange={(v) => setSubagentParam(id, "model", v)} />
+                      </div>
+                      <div className="wf-varrow">
+                        <div className="wf-plugin-fieldname"><span>接口地址</span></div>
+                        <span className="wf-plugin-type">string</span>
+                        <ValueInput value={str(overrides.base_url)}
+                          placeholder={config?.base_url || "继承主 Agent"}
+                          onChange={(v) => setSubagentParam(id, "base_url", v)} />
+                      </div>
+                      <div className="wf-varrow">
+                        <div className="wf-plugin-fieldname"><span>API Key</span></div>
+                        <span className="wf-plugin-type">string</span>
+                        <ValueInput value={str(overrides.api_key)}
+                          placeholder={config?.api_key ? "已配置，可覆盖" : "继承主 Agent"}
+                          onChange={(v) => setSubagentParam(id, "api_key", v)} />
+                      </div>
+                      <div className="wf-varrow">
+                        <div className="wf-plugin-fieldname"><span>温度</span></div>
+                        <span className="wf-plugin-type">number</span>
+                        <input className="wf-input wf-input--sm" type="number" min={0} max={2} step={0.1}
+                          value={overrides.temperature == null ? "" : String(overrides.temperature)}
+                          placeholder={config?.temperature == null ? "继承" : String(config.temperature)}
+                          onChange={(e) => setSubagentParam(id, "temperature",
+                            e.target.value === "" ? "" : Number(e.target.value))} />
+                      </div>
+                      <div className="wf-varrow">
+                        <div className="wf-plugin-fieldname"><span>最大输出</span></div>
+                        <span className="wf-plugin-type">integer</span>
+                        <input className="wf-input wf-input--sm" type="number" min={1} step={128}
+                          value={overrides.max_tokens == null ? "" : String(overrides.max_tokens)}
+                          placeholder={config?.max_tokens == null ? "继承" : String(config.max_tokens)}
+                          onChange={(e) => setSubagentParam(id, "max_tokens",
+                            e.target.value === "" ? "" : Math.max(1, Math.trunc(Number(e.target.value) || 1)))} />
+                      </div>
+                      <div className="wf-varrow">
+                        <div className="wf-plugin-fieldname"><span>最大步数</span></div>
+                        <span className="wf-plugin-type">integer</span>
+                        <input className="wf-input wf-input--sm" type="number" min={1} step={1}
+                          value={overrides.max_steps == null ? "" : String(overrides.max_steps)}
+                          placeholder={String(config?.max_steps ?? 12)}
+                          onChange={(e) => setSubagentParam(id, "max_steps",
+                            e.target.value === "" ? "" : Math.max(1, Math.trunc(Number(e.target.value) || 1)))} />
+                      </div>
+                      <div className="wf-varrow">
+                        <div className="wf-plugin-fieldname"><span>超时（秒）</span></div>
+                        <span className="wf-plugin-type">number</span>
+                        <input className="wf-input wf-input--sm" type="number" min={1} step={10}
+                          value={overrides.timeout == null ? "" : String(overrides.timeout)}
+                          placeholder={String(config?.timeout ?? 120)}
+                          onChange={(e) => setSubagentParam(id, "timeout",
+                            e.target.value === "" ? "" : Math.max(1, Math.trunc(Number(e.target.value) || 1)))} />
+                      </div>
+                    </div>
+                    <label className="wf-mcpform__full">
+                      <span>追加提示词（可选）</span>
+                      <textarea className="wf-input wf-input--sm" rows={2}
+                        value={str(overrides.prompt_append)}
+                        placeholder="追加到子 Agent 任务提示词之后"
+                        onChange={(e) => setSubagentParam(id, "prompt_append", e.target.value)} />
+                    </label>
+                    <div className="wf-agent-tool__paramactions">
+                      <span>留空则使用全局子 Agent 配置</span>
+                      <button type="button" className="wf-btn wf-btn--sm"
+                        onClick={() => resetSubagentParams(id)}>
+                        恢复默认
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             );
           })}
@@ -4698,6 +5175,846 @@ function McpManagerModal({ onClose, initialAdd }: { onClose: () => void; initial
   );
 }
 
+/** 子 Agent 管理：全局配置（config/subagents.json），Agent 节点只保存 ID 引用 */
+function SubagentManagerModal({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  const subagents = useSubagentStore((s) => s.subagents);
+  const loading = useSubagentStore((s) => s.loading);
+  const load = useSubagentStore((s) => s.load);
+
+  // 与主 Agent 属性面板共用同一套数据源与选择器
+  const plugins = usePluginStore((s) => s.plugins);
+  const pluginsLoading = usePluginStore((s) => s.loading);
+  const pluginsLoaded = usePluginStore((s) => s.loaded);
+  const loadPlugins = usePluginStore((s) => s.load);
+  const mcpServers = useMcpStore((s) => s.servers);
+  const mcpServersLoading = useMcpStore((s) => s.loading);
+  const mcpTools = useMcpStore((s) => s.tools);
+  const mcpToolErrors = useMcpStore((s) => s.toolErrors);
+  const mcpToolsLoading = useMcpStore((s) => s.toolsLoading);
+  const loadMcp = useMcpStore((s) => s.load);
+  const loadMcpTools = useMcpStore((s) => s.loadTools);
+  const kbBases = useKnowledgeStore((s) => s.bases);
+  const kbLoading = useKnowledgeStore((s) => s.loading);
+  const kbLoaded = useKnowledgeStore((s) => s.loaded);
+  const loadKb = useKnowledgeStore((s) => s.load);
+  const skills = useSkillStore((s) => s.skills);
+  const skillsLoading = useSkillStore((s) => s.loading);
+  const skillsLoaded = useSkillStore((s) => s.loaded);
+  const loadSkills = useSkillStore((s) => s.load);
+
+  type Draft = {
+    id: string; name: string; description: string;
+    system_prompt: string; prompt: string;
+    model: string; base_url: string; api_key: string;
+    temperature: string; max_input_tokens: string; max_tokens: string;
+    reasoning_effort: string; max_steps: string; timeout: string;
+    tools_mode: "inherit" | "custom";
+    tools: string[]; toolParams: Record<string, Record<string, unknown>>;
+    knowledge: string[]; knowledgeBases: string[]; skills: string[];
+    workspace: string;
+  };
+  const emptyDraft = (): Draft => ({
+    id: "", name: "", description: "", system_prompt: "", prompt: "",
+    model: "", base_url: "", api_key: "",
+    temperature: "", max_input_tokens: "", max_tokens: "",
+    reasoning_effort: "", max_steps: "", timeout: "",
+    tools_mode: "inherit", tools: [], toolParams: {},
+    knowledge: [], knowledgeBases: [], skills: [], workspace: "",
+  });
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [paramOpen, setParamOpen] = useState<Record<string, boolean>>({});
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [kbOpen, setKbOpen] = useState(false);
+  const [pluginLibOpen, setPluginLibOpen] = useState(false);
+  const [skillLibOpen, setSkillLibOpen] = useState(false);
+
+  // 模态框可拖拽：标题栏作为把手
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const headRef = useRef<HTMLDivElement | null>(null);
+  const { handleProps } = useDraggable(panelRef, headRef);
+
+  useEffect(() => { void load(true); }, [load]);
+  useEffect(() => { void loadPlugins(); }, [loadPlugins]);
+  useEffect(() => { void loadMcp(); }, [loadMcp]);
+  useEffect(() => { void loadKb(); }, [loadKb]);
+  useEffect(() => { void loadSkills(); }, [loadSkills]);
+
+  // 已选 MCP 工具所在服务：打开配置时自动加载工具列表
+  const draftTools = draft?.tools ?? [];
+  const mcpServerIds = [...new Set(draftTools
+    .filter((t) => t.startsWith("mcp:"))
+    .map((t) => t.split(":")[1])
+    .filter(Boolean))].join(",");
+  useEffect(() => {
+    for (const id of mcpServerIds.split(",").filter(Boolean)) {
+      if (!mcpTools[id]) void loadMcpTools(id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mcpServerIds]);
+
+  function toDraft(item: SubagentConfig): Draft {
+    return {
+      id: item.id,
+      name: item.name || "",
+      description: item.description || "",
+      system_prompt: item.system_prompt || "",
+      prompt: item.prompt || "",
+      model: item.model || "",
+      base_url: item.base_url || "",
+      api_key: item.api_key || "",
+      temperature: item.temperature == null ? "" : String(item.temperature),
+      max_input_tokens: item.max_input_tokens == null ? "" : String(item.max_input_tokens),
+      max_tokens: item.max_tokens == null ? "" : String(item.max_tokens),
+      reasoning_effort: item.reasoning_effort || "",
+      max_steps: item.max_steps == null ? "" : String(item.max_steps),
+      timeout: item.timeout == null ? "" : String(item.timeout),
+      tools_mode: item.tools_mode === "custom" ? "custom" : "inherit",
+      tools: [...(item.tools || [])],
+      toolParams: { ...(item.tool_params || {}) },
+      knowledge: [...(item.knowledge || [])],
+      knowledgeBases: [...(item.knowledge_bases || [])],
+      skills: [...(item.skills || [])],
+      workspace: item.workspace || "",
+    };
+  }
+
+  const patch = (value: Partial<Draft>) =>
+    setDraft((cur) => (cur ? { ...cur, ...value } : cur));
+
+  function startNew() {
+    setDraft(emptyDraft());
+    setEditing(false);
+  }
+
+  function selectItem(item: SubagentConfig) {
+    setDraft(toDraft(item));
+    setEditing(true);
+  }
+
+  async function save() {
+    if (!draft) return;
+    const id = draft.id.trim();
+    if (!id) { toast.err("请填写子 Agent ID"); return; }
+    const payload = {
+      id,
+      name: draft.name.trim() || id,
+      description: draft.description.trim(),
+      system_prompt: draft.system_prompt,
+      prompt: draft.prompt,
+      model: draft.model.trim(),
+      base_url: draft.base_url.trim(),
+      api_key: draft.api_key.trim(),
+      temperature: draft.temperature === "" ? null : Number(draft.temperature),
+      max_input_tokens: draft.max_input_tokens === ""
+        ? null : Math.max(0, Math.trunc(Number(draft.max_input_tokens) || 0)),
+      max_tokens: draft.max_tokens === ""
+        ? null : Math.max(1, Math.trunc(Number(draft.max_tokens) || 1)),
+      reasoning_effort: draft.reasoning_effort,
+      max_steps: draft.max_steps === ""
+        ? 12 : Math.max(1, Math.trunc(Number(draft.max_steps) || 1)),
+      timeout: draft.timeout === ""
+        ? 120 : Math.max(1, Math.trunc(Number(draft.timeout) || 1)),
+      tools_mode: draft.tools_mode,
+      // 继承模式下后端会忽略 tools，但保留自定义选择，方便切回时恢复
+      tools: draft.tools,
+      tool_params: draft.toolParams,
+      knowledge: draft.knowledge,
+      knowledge_bases: draft.knowledgeBases,
+      skills: draft.skills,
+      workspace: draft.workspace.trim(),
+    };
+    setBusy(true);
+    try {
+      const r = await sendCommand("subagent.save", { subagent: payload });
+      toast.ok(`已保存子 Agent：${payload.name}`);
+      await load(true);
+      const saved = (r as { subagent?: SubagentConfig }).subagent;
+      if (saved) setDraft(toDraft(saved));
+      setEditing(true);
+    } catch (e) {
+      toast.err(`保存子 Agent 失败：${errText(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    if (!draft?.id || !editing) return;
+    const ok = await confirmOpen({
+      title: "删除子 Agent？",
+      message: `将删除「${draft.name || draft.id}」的配置，引用它的 Agent 节点会失效。`,
+      danger: true,
+      confirmText: "删除",
+    });
+    if (!ok) return;
+    try {
+      await sendCommand("subagent.delete", { id: draft.id });
+      toast.ok("已删除子 Agent");
+      setDraft(null);
+      setEditing(false);
+      await load(true);
+    } catch (e) {
+      toast.err(`删除子 Agent 失败：${errText(e)}`);
+    }
+  }
+
+  async function pickWorkspace() {
+    try {
+      const r = await sendCommand(
+        "dialog.pick_folder", { title: "选择子 Agent 工作区" }, 600000);
+      const path = str(r.path);
+      if (path) patch({ workspace: path });
+    } catch (e) {
+      toast.err(`选择工作区失败：${errText(e)}`);
+    }
+  }
+
+  function toggleTool(value: string, checked: boolean) {
+    if (!draft) return;
+    const next = new Set(draft.tools);
+    if (checked) next.add(value); else next.delete(value);
+    const nextPatch: Partial<Draft> = { tools: [...next] };
+    if (!checked && draft.toolParams[value]) {
+      const rest = { ...draft.toolParams };
+      delete rest[value];
+      nextPatch.toolParams = rest;
+    }
+    patch(nextPatch);
+  }
+
+  function setToolParam(token: string, field: string, value: unknown) {
+    if (!draft) return;
+    patch({
+      toolParams: {
+        ...draft.toolParams,
+        [token]: { ...(draft.toolParams[token] ?? {}), [field]: value },
+      },
+    });
+  }
+
+  function resetToolParams(token: string) {
+    if (!draft) return;
+    const rest = { ...draft.toolParams };
+    delete rest[token];
+    patch({ toolParams: rest });
+  }
+
+  async function toggleMcpServer(server: McpServer, checked: boolean) {
+    if (!draft) return;
+    const prefix = `mcp:${server.id}:`;
+    if (!checked) {
+      patch({ tools: draft.tools.filter((t) => !t.startsWith(prefix)) });
+      return;
+    }
+    const list = mcpTools[server.id] ?? await loadMcpTools(server.id);
+    if (list.length === 0) return;
+    const next = new Set(draft.tools);
+    for (const tool of list) next.add(`${prefix}${tool.name}`);
+    patch({ tools: [...next] });
+  }
+
+  function addPluginToolFromLibrary(plugin: PluginMeta, tool: PluginTool) {
+    if (!draft) return;
+    const token = `plugin:${plugin.id}:${tool.name}`;
+    patch({ tools: [...new Set([...draft.tools, token])] });
+    setPluginLibOpen(false);
+  }
+
+  function toggleKb(id: string, checked: boolean) {
+    if (!draft) return;
+    const next = new Set(draft.knowledgeBases);
+    if (checked) next.add(id); else next.delete(id);
+    patch({ knowledgeBases: [...next] });
+  }
+
+  function toggleSkill(id: string, checked: boolean) {
+    if (!draft) return;
+    const next = new Set(draft.skills);
+    if (checked) next.add(id); else next.delete(id);
+    patch({ skills: [...next] });
+  }
+
+  function removeKnowledgePath(path: string) {
+    if (!draft) return;
+    patch({ knowledge: draft.knowledge.filter((p) => p !== path) });
+  }
+
+  const selectedTools = new Set(draftTools);
+  const selectedPluginTools = draftTools
+    .filter((t) => t.startsWith("plugin:"))
+    .map((token) => {
+      const parts = token.split(":");
+      const pluginId = parts[1] || "";
+      const toolName = parts.slice(2).join(":");
+      const plugin = plugins.find((p) => p.id === pluginId);
+      const tool = plugin?.tools.find((t) => t.name === toolName);
+      return { token, pluginId, toolName, plugin, tool };
+    });
+  const selectedMcpServerIds = new Set(
+    mcpServers
+      .filter((server) => draftTools.some((t) => t.startsWith(`mcp:${server.id}:`)))
+      .map((server) => server.id),
+  );
+  const selectedMcpServers = mcpServers.filter((server) => selectedMcpServerIds.has(server.id));
+  const selectedKbIds = new Set(draft?.knowledgeBases ?? []);
+  const selectedSkillIds = new Set(draft?.skills ?? []);
+
+  return (
+    <>
+    {mcpOpen ? createPortal(
+      <McpManagerModal onClose={() => setMcpOpen(false)} />,
+      document.body,
+    ) : null}
+    {kbOpen ? createPortal(
+      <KnowledgeManagerModal onClose={() => setKbOpen(false)} />,
+      document.body,
+    ) : null}
+    {pluginLibOpen ? createPortal(
+      <PluginLibraryModal onUse={addPluginToolFromLibrary}
+        onClose={() => setPluginLibOpen(false)} />,
+      document.body,
+    ) : null}
+    {skillLibOpen ? createPortal(
+      <SkillLibraryModal onClose={() => setSkillLibOpen(false)} />,
+      document.body,
+    ) : null}
+    <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={panelRef} className="wf-pluginlib wf-mcplib" role="dialog" aria-modal="true">
+        <div ref={headRef} className="wf-pluginlib__head" {...handleProps}>
+          <div className="wf-pluginlib__heading"><Sparkles size={16} /> 子 Agent</div>
+          <button className="prompt-dialog__close" title="关闭" onClick={onClose}><X size={14} /></button>
+        </div>
+        <div className="wf-pluginlib__body">
+          <aside className="wf-pluginlib__side">
+            <button className="wf-pluginlib__import" disabled={busy} onClick={startNew}>
+              <Plus size={13} /> 新增子 Agent
+            </button>
+            <div className="wf-pluginlib__navtitle">已配置</div>
+            {subagents.length === 0 ? (
+              <div className="wf-pluginlib__empty">
+                {loading ? <><Loader2 size={14} className="spin" /> 读取中…</> : "暂无子 Agent"}
+              </div>
+            ) : subagents.map((item) => (
+              <button
+                key={item.id}
+                className={`wf-pluginlib__nav${editing && draft?.id === item.id ? " is-active" : ""}`}
+                onClick={() => selectItem(item)}
+              >
+                <span>{item.name}</span>
+                <em>{item.tools_mode === "custom" ? "自定义工具" : "继承工具"}</em>
+              </button>
+            ))}
+          </aside>
+          <section className="wf-pluginlib__main">
+            {!draft ? (
+              <div className="wf-pluginlib__empty">选择左侧子 Agent 进行编辑，或点击「新增子 Agent」。</div>
+            ) : (
+              <div className="wf-ai wf-subagent-form">
+                {/* 基础 */}
+                <section className="wf-ai-section">
+                  <div className="wf-ai-section__head">基础</div>
+                  <div className="wf-ai-colhead"><span>参数</span><span>类型</span><span>值</span></div>
+                  <div className="wf-ai-rows">
+                    <AiRow name="id" label="ID" type="string" required>
+                      <input className="wf-input wf-input--sm" value={draft.id} spellCheck={false}
+                        disabled={editing}
+                        placeholder="字母/数字/下划线/短横线"
+                        onChange={(e) => patch({ id: e.target.value })} />
+                    </AiRow>
+                    <AiRow name="name" label="名称" type="string">
+                      <ValueInput value={draft.name} placeholder="显示名称" showVars={false}
+                        onChange={(v) => patch({ name: v })} />
+                    </AiRow>
+                    <AiRow name="description" label="说明" type="string">
+                      <AiTextArea value={draft.description} showVars={false}
+                        placeholder="描述该子 Agent 擅长什么（会展示给主 Agent）"
+                        rows={3}
+                        onChange={(v) => patch({ description: v })} />
+                    </AiRow>
+                    <AiRow name="tools_mode" label="工具来源" type="string">
+                      <select className="wf-input wf-input--sm" value={draft.tools_mode}
+                        onChange={(e) => patch({ tools_mode: e.target.value === "custom" ? "custom" : "inherit" })}>
+                        <option value="inherit">继承主 Agent（不含子 Agent）</option>
+                        <option value="custom">自定义白名单</option>
+                      </select>
+                    </AiRow>
+                  </div>
+                  <div className="wf-field__hint">ID 保存后不可修改；说明会作为工具用途描述暴露给主 Agent。</div>
+                </section>
+
+                {/* 模型 */}
+                <section className="wf-ai-section">
+                  <div className="wf-ai-section__head">模型</div>
+                  <div className="wf-ai-colhead"><span>参数</span><span>类型</span><span>值</span></div>
+                  <div className="wf-ai-rows">
+                    <AiRow name="model" label="模型" type="string">
+                      <ValueInput value={draft.model} placeholder="留空继承主 Agent" showVars={false}
+                        onChange={(v) => patch({ model: v })} />
+                    </AiRow>
+                    <AiRow name="base_url" label="接口地址" type="string">
+                      <ValueInput value={draft.base_url} placeholder="留空继承主 Agent" showVars={false}
+                        onChange={(v) => patch({ base_url: v })} />
+                    </AiRow>
+                    <AiRow name="api_key" label="API Key" type="string">
+                      <ValueInput value={draft.api_key} placeholder="留空继承主 Agent" showVars={false}
+                        onChange={(v) => patch({ api_key: v })} />
+                    </AiRow>
+                    <AiRow name="temperature" label="温度" type="number">
+                      <input className="wf-input wf-input--sm" type="number" min={0} max={2} step={0.1}
+                        value={draft.temperature}
+                        placeholder="留空继承"
+                        onChange={(e) => patch({ temperature: e.target.value })} />
+                    </AiRow>
+                    <AiRow name="max_input_tokens" label="最大输入" type="integer">
+                      <input className="wf-input wf-input--sm" type="number" min={0} step={1024}
+                        value={draft.max_input_tokens}
+                        placeholder="0 = 不限制；留空继承"
+                        onChange={(e) => patch({ max_input_tokens: e.target.value })} />
+                    </AiRow>
+                    <AiRow name="max_tokens" label="最大输出" type="integer">
+                      <input className="wf-input wf-input--sm" type="number" min={1} step={128}
+                        value={draft.max_tokens}
+                        placeholder="留空继承"
+                        onChange={(e) => patch({ max_tokens: e.target.value })} />
+                    </AiRow>
+                    <AiRow name="reasoning_effort" label="思考等级" type="string">
+                      <select className="wf-input wf-input--sm" value={draft.reasoning_effort}
+                        onChange={(e) => patch({ reasoning_effort: e.target.value })}>
+                        <option value="">默认（继承主 Agent）</option>
+                        <option value="none">none（关闭思考）</option>
+                        <option value="minimal">minimal（最少量）</option>
+                        <option value="low">low（低）</option>
+                        <option value="medium">medium（中）</option>
+                        <option value="high">high（高）</option>
+                        <option value="xhigh">xhigh（极高）</option>
+                        <option value="max">max（最大）</option>
+                      </select>
+                    </AiRow>
+                    <AiRow name="max_steps" label="最大步数" type="integer">
+                      <input className="wf-input wf-input--sm" type="number" min={1} step={1}
+                        value={draft.max_steps}
+                        placeholder="12"
+                        onChange={(e) => patch({ max_steps: e.target.value })} />
+                    </AiRow>
+                    <AiRow name="timeout" label="超时（秒）" type="number">
+                      <input className="wf-input wf-input--sm" type="number" min={1} step={10}
+                        value={draft.timeout}
+                        placeholder="120"
+                        onChange={(e) => patch({ timeout: e.target.value })} />
+                    </AiRow>
+                  </div>
+                  <div className="wf-field__hint">模型相关参数留空时继承主 Agent；最大输入为 0 表示不限制。</div>
+                </section>
+
+                {/* 任务 */}
+                <section className="wf-ai-section">
+                  <div className="wf-ai-section__head">任务</div>
+                  <div className="wf-ai-rows">
+                    <AiRow name="system_prompt" label="系统提示词" type="string">
+                      <AiTextArea value={draft.system_prompt}
+                        placeholder="可选，约束子 Agent 的角色与输出"
+                        rows={2}
+                        showVars={false}
+                        onChange={(v) => patch({ system_prompt: v })} />
+                    </AiRow>
+                    <AiRow name="prompt" label="任务前缀提示词" type="string">
+                      <AiTextArea value={draft.prompt}
+                        placeholder="每次调用时固定前置在任务之前"
+                        rows={2}
+                        showVars={false}
+                        onChange={(v) => patch({ prompt: v })} />
+                    </AiRow>
+                  </div>
+                </section>
+
+                {/* 工作区 */}
+                <section className="wf-ai-section">
+                  <div className="wf-ai-section__head">工作区</div>
+                  <div className="wf-ai-rows">
+                    <AiRow name="workspace" label="目录" type="string">
+                      <div className="wf-agent-knowledge__pick">
+                        <ValueInput value={draft.workspace} showVars={false}
+                          placeholder="留空共享主 Agent 工作区"
+                          onChange={(v) => patch({ workspace: v })} />
+                        <button type="button" className="wf-btn wf-btn--sm" disabled={busy}
+                          onClick={() => void pickWorkspace()}>
+                          <FolderOpen size={13} /> 选择
+                        </button>
+                      </div>
+                    </AiRow>
+                  </div>
+                  <div className="wf-field__hint">留空时共享主 Agent 的工作区。</div>
+                </section>
+
+                {/* 工具白名单 */}
+                <section className="wf-ai-section">
+                  <div className="wf-agent-tools__head">
+                    <div className="wf-ai-section__head">工具白名单 · 已选 {draft.tools.length}</div>
+                  </div>
+                  {draft.tools_mode === "inherit" ? (
+                    <div className="wf-field__hint">
+                      当前继承主 Agent 的工具（自动排除其他子 Agent）。切换「工具来源」为自定义后可单独配置。
+                    </div>
+                  ) : (
+                    <>
+                      <div className="wf-field__hint">勾选后子 Agent 才能在任务中调用对应工具；内置文件工具限制在工作区内。</div>
+                      <div className="wf-agent-tools">
+                        <div className="wf-agent-tools__group">
+                          <div className="wf-agent-tools__title">内置工具</div>
+                          {AGENT_BUILTIN_TOOLS.map((tool) => {
+                            const value = `builtin:${tool.name}`;
+                            return (
+                              <label className="wf-agent-tool" key={value} title={tool.desc}>
+                                <input type="checkbox" checked={selectedTools.has(value)}
+                                  onChange={(e) => toggleTool(value, e.target.checked)} />
+                                <span className="wf-agent-tool__name">{tool.label}</span>
+                                <span className="wf-agent-tool__desc">{tool.desc}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <div className="wf-agent-tools__group">
+                          <div className="wf-agent-tools__title">浏览器工具</div>
+                          {AGENT_BROWSER_TOOLS.map((tool) => {
+                            const value = `browser:${tool.name}`;
+                            return (
+                              <label className="wf-agent-tool" key={value} title={tool.name}>
+                                <input type="checkbox" checked={selectedTools.has(value)}
+                                  onChange={(e) => toggleTool(value, e.target.checked)} />
+                                <span className="wf-agent-tool__name">{tool.label}</span>
+                                <span className="wf-agent-tool__desc">{tool.name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <div className="wf-agent-tools__group">
+                          <div className="wf-agent-tools__head">
+                            <span className="wf-agent-tools__title">插件工具</span>
+                            <div className="wf-agent-tools__headactions">
+                              <AgentPluginToolPicker plugins={plugins} selected={selectedTools}
+                                loading={pluginsLoading} onToggle={toggleTool} />
+                              <button type="button" className="wf-btn wf-btn--sm"
+                                onClick={() => setPluginLibOpen(true)}>
+                                <Settings size={13} /> 管理
+                              </button>
+                            </div>
+                          </div>
+                          {selectedPluginTools.length === 0 ? (
+                            <div className="wf-agent-tools__empty">
+                              {pluginsLoading ? "正在读取插件…" : "尚未添加插件工具"}
+                            </div>
+                          ) : selectedPluginTools.map(({ token, pluginId, toolName, plugin, tool }) => {
+                            const missing = pluginsLoaded && (!plugin || !tool);
+                            const fields = tool?.inputs ?? [];
+                            const hasParams = !missing && fields.length > 0;
+                            const defaults = savedDefaultsOf(plugin, tool);
+                            const overrides = draft?.toolParams[token] ?? {};
+                            const open = hasParams && Boolean(paramOpen[token]);
+                            return (
+                              <div className="wf-agent-pluginrow" key={token}>
+                                <div className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                                  title={token}>
+                                  {hasParams ? (
+                                    <button type="button" className="wf-agent-tool__expand"
+                                      title={open ? "收起参数" : "填写参数"}
+                                      onClick={() => setParamOpen((cur) => ({ ...cur, [token]: !cur[token] }))}>
+                                      {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                    </button>
+                                  ) : <span />}
+                                  <span className="wf-agent-tool__name">
+                                    {plugin ? plugin.name : pluginId} · {tool ? (tool.label || tool.name) : toolName}
+                                  </span>
+                                  <span className="wf-agent-tool__desc">
+                                    {missing ? "插件或工具已失效" : (tool?.description || toolName)}
+                                  </span>
+                                  <button type="button" className="wf-agent-tool__del" title="移除"
+                                    onClick={() => toggleTool(token, false)}>
+                                    <X size={12} />
+                                  </button>
+                                </div>
+                                {open ? (
+                                  <div className="wf-agent-tool__params">
+                                    <div className="wf-varlist wf-varlist--plugin">
+                                      <div className="wf-varlist__headers">
+                                        <span>字段</span><span>类型</span><span>取值</span>
+                                      </div>
+                                      {fields.map((field) => {
+                                        const hasOverride = Object.prototype.hasOwnProperty.call(overrides, field.name);
+                                        const raw = hasOverride ? overrides[field.name]
+                                          : Object.prototype.hasOwnProperty.call(defaults, field.name)
+                                            ? defaults[field.name] : field.default;
+                                        let control;
+                                        if (field.type === "boolean") {
+                                          const current = raw === true || raw === "true" ? "true"
+                                            : raw === false || raw === "false" ? "false" : "";
+                                          control = (
+                                            <select className="wf-input wf-input--sm" value={current}
+                                              onChange={(e) => setToolParam(token, field.name,
+                                                e.target.value === "" ? "" : e.target.value === "true")}>
+                                              <option value="">未设置</option>
+                                              <option value="true">true</option>
+                                              <option value="false">false</option>
+                                            </select>
+                                          );
+                                        } else if (field.type === "enum" && Array.isArray(field.options)) {
+                                          control = (
+                                            <select className="wf-input wf-input--sm" value={str(raw)}
+                                              onChange={(e) => setToolParam(token, field.name, e.target.value)}>
+                                              <option value="">未设置</option>
+                                              {field.options.map((o) => (
+                                                <option key={String(o)} value={String(o)}>{String(o)}</option>
+                                              ))}
+                                            </select>
+                                          );
+                                        } else {
+                                          control = (
+                                            <ValueInput value={raw == null ? "" : String(raw)} showVars={false}
+                                              placeholder={field.description || `请输入 ${field.label || field.name}`}
+                                              onChange={(v) => setToolParam(token, field.name, v)} />
+                                          );
+                                        }
+                                        return (
+                                          <div className="wf-varrow" key={field.name}>
+                                            <div className="wf-plugin-fieldname"
+                                              title={[field.name, field.description].filter(Boolean).join(" · ")}>
+                                              <span>{field.label || field.name}</span>
+                                              {field.required ? <span className="wf-req">必填</span> : null}
+                                            </div>
+                                            <span className="wf-plugin-type" title={field.type}>
+                                              {field.type || "string"}
+                                            </span>
+                                            {control}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                    <div className="wf-agent-tool__paramactions">
+                                      <span>仅当前子 Agent 生效</span>
+                                      <button type="button" className="wf-btn wf-btn--sm"
+                                        onClick={() => resetToolParams(token)}>
+                                        恢复默认
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </section>
+
+                {/* MCP 服务 */}
+                <section className="wf-ai-section">
+                  <div className="wf-agent-tools__head">
+                    <div className="wf-ai-section__head">
+                      MCP 服务 · 已选 {draft.tools.filter((t) => t.startsWith("mcp:")).length}
+                    </div>
+                    {draft.tools_mode === "custom" ? (
+                      <div className="wf-agent-tools__headactions">
+                        <AgentMcpPicker servers={mcpServers} selected={selectedMcpServerIds}
+                          loading={mcpServersLoading} toolsLoading={mcpToolsLoading}
+                          onToggle={(server, checked) => void toggleMcpServer(server, checked)} />
+                        <button type="button" className="wf-btn wf-btn--sm" onClick={() => setMcpOpen(true)}>
+                          <Settings size={13} /> 管理
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                  {draft.tools_mode === "inherit" ? (
+                    <div className="wf-field__hint">
+                      当前继承主 Agent 的 MCP 工具；切换「工具来源」为自定义后可单独配置。
+                    </div>
+                  ) : (
+                    <>
+                      <div className="wf-field__hint">
+                        选择要启用的 MCP 服务；勾选服务会启用其全部工具，可再按需取消单个工具。
+                      </div>
+                      <div className="wf-agent-tools">
+                      {mcpServers.length === 0 ? (
+                        <div className="wf-agent-tools__empty">暂无 MCP 服务，点击「管理」添加</div>
+                      ) : selectedMcpServers.length === 0 ? (
+                        <div className="wf-agent-tools__empty">尚未添加 MCP 服务</div>
+                      ) : selectedMcpServers.map((server) => {
+                        const list = mcpTools[server.id];
+                        const err = mcpToolErrors[server.id];
+                        return (
+                          <div className="wf-agent-tools__plugin" key={server.id}>
+                            <div className="wf-agent-tools__plugin-name" title={server.description || server.name}>
+                              {server.name}
+                              <span className="wf-agent-tools__transport">{server.transport}</span>
+                              <button type="button" className="wf-agent-tools__load"
+                                onClick={() => void loadMcpTools(server.id, Boolean(list))}>
+                                {mcpToolsLoading[server.id] ? "连接中…" : list ? "刷新工具" : "加载工具"}
+                              </button>
+                            </div>
+                            {err ? <div className="wf-agent-tools__empty">{err}</div> : null}
+                            {list && list.length === 0 && !err ? (
+                              <div className="wf-agent-tools__empty">该服务没有可用工具</div>
+                            ) : null}
+                            {(list ?? []).map((tool) => {
+                              const value = `mcp:${server.id}:${tool.name}`;
+                              return (
+                                <label className="wf-agent-tool" key={value} title={tool.description || tool.name}>
+                                  <input type="checkbox" checked={selectedTools.has(value)}
+                                    onChange={(e) => toggleTool(value, e.target.checked)} />
+                                  <span className="wf-agent-tool__name">{tool.name}</span>
+                                  <span className="wf-agent-tool__desc">{tool.description || ""}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
+                      </div>
+                    </>
+                  )}
+                </section>
+
+                {/* Skill */}
+                <section className="wf-ai-section">
+                  <div className="wf-agent-tools__head">
+                    <div className="wf-ai-section__head">Skill · 已挂载 {draft.skills.length}</div>
+                    <div className="wf-agent-tools__headactions">
+                      <AgentSkillPicker skills={skills} selected={selectedSkillIds}
+                        loading={skillsLoading} onToggle={toggleSkill} />
+                      <button type="button" className="wf-btn wf-btn--sm" onClick={() => setSkillLibOpen(true)}>
+                        <Settings size={13} /> 管理
+                      </button>
+                    </div>
+                  </div>
+                  <div className="wf-field__hint">
+                    为空时继承主 Agent 的 Skill；系统提示词只注入技能概要，正文由子 Agent 按需加载。
+                  </div>
+                  <div className="wf-agent-knowledge">
+                    {draft.skills.length === 0 ? (
+                      <div className="wf-agent-tools__empty">未挂载 Skill</div>
+                    ) : draft.skills.map((id) => {
+                      const skill = skills.find((s) => s.id === id);
+                      const missing = skillsLoaded && !skill;
+                      return (
+                        <div className={"wf-agent-knowledge__row" + (missing ? " is-missing" : "")}
+                          key={id} title={skill?.description || id}>
+                          <span className="wf-agent-knowledge__path">
+                            {skill ? skill.name : `Skill 已失效（${id}）`}
+                            {skill ? <em className="wf-agent-knowledge__sub">{skill.description || skill.category}</em> : null}
+                          </span>
+                          <button type="button" className="wf-agent-knowledge__del" title="移除"
+                            onClick={() => toggleSkill(id, false)}>
+                            <X size={12} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* 知识库 */}
+                <section className="wf-ai-section">
+                  <div className="wf-agent-tools__head">
+                    <div className="wf-ai-section__head">
+                      知识库 · 已挂载 {draft.knowledge.length + draft.knowledgeBases.length}
+                    </div>
+                    <div className="wf-agent-tools__headactions">
+                      <AgentKnowledgePicker bases={kbBases} selected={selectedKbIds}
+                        loading={kbLoading} onToggle={toggleKb} />
+                      <button type="button" className="wf-btn wf-btn--sm" onClick={() => setKbOpen(true)}>
+                        <Settings size={13} /> 管理
+                      </button>
+                    </div>
+                  </div>
+                  <div className="wf-field__hint">
+                    为空时继承主 Agent 的知识库；子 Agent 会自动获得 knowledge_search 工具，只在这些范围内检索。
+                  </div>
+                  <div className="wf-agent-knowledge">
+                    {draft.knowledgeBases.length === 0 && draft.knowledge.length === 0 ? (
+                      <div className="wf-agent-tools__empty">未挂载知识库</div>
+                    ) : (
+                      <>
+                        {draft.knowledgeBases.map((id) => {
+                          const base = kbBases.find((b) => b.id === id);
+                          const missing = kbLoaded && !base;
+                          return (
+                            <div className={"wf-agent-knowledge__row" + (missing ? " is-missing" : "")}
+                              key={id} title={base?.path || id}>
+                              <span className="wf-agent-knowledge__path">
+                                {base ? base.name : `知识库已失效（${id}）`}
+                                {base ? <em className="wf-agent-knowledge__sub">{base.path}</em> : null}
+                              </span>
+                              <button type="button" className="wf-agent-knowledge__del" title="移除"
+                                onClick={() => toggleKb(id, false)}>
+                                <X size={12} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                        {draft.knowledge.map((path) => (
+                          <div className="wf-agent-knowledge__row" key={path} title={path}>
+                            <span className="wf-agent-knowledge__path">
+                              {path}
+                              <em className="wf-agent-knowledge__sub">本地路径</em>
+                            </span>
+                            <button type="button" className="wf-agent-knowledge__del" title="移除"
+                              onClick={() => removeKnowledgePath(path)}>
+                              <X size={12} />
+                            </button>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </div>
+                </section>
+
+                {/* 输出 */}
+                <section className="wf-ai-section">
+                  <div className="wf-ai-section__head">输出</div>
+                  <div className="wf-ai-outputs">
+                    {[
+                      { name: "content", type: "string" },
+                      { name: "model", type: "string" },
+                      { name: "steps_count", type: "integer" },
+                      { name: "truncated", type: "boolean" },
+                      { name: "warnings", type: "array<string>" },
+                    ].map((o) => (
+                      <div className="wf-ai-output" key={o.name}>
+                        <span className="wf-ai-output__name">{o.name}</span>
+                        <span className="wf-ai-output__type">{o.type}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="wf-field__hint">
+                    主 Agent 调用子 Agent 后只会拿到上述摘要；子 Agent 的 usage 会合并到主 Agent。
+                  </div>
+                </section>
+
+                <div className="wf-mcpform__actions">
+                  <button className="wf-btn primary" disabled={busy} onClick={() => void save()}>
+                    保存
+                  </button>
+                  {editing ? (
+                    <button className="wf-btn danger" disabled={busy} onClick={() => void remove()}>
+                      删除
+                    </button>
+                  ) : null}
+                </div>
+                <div className="wf-pluginlib__hint">
+                  子 Agent 会以独立上下文运行并把摘要返回主 Agent；默认继承主 Agent 工具，但不会自动获得其他子 Agent，避免意外递归。
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+    </>
+  );
+}
+
 function NodeForm({ type, data, inSubflow, onChange, onEditSubflow }: {
   type: WorkflowNodeType;
   data: Record<string, unknown>;
@@ -5184,11 +6501,13 @@ function AiRow({ name, label, type, required, onTypeChange, children }: {
   );
 }
 
-function AiTextArea({ value, placeholder, rows = 3, onChange }: {
+function AiTextArea({ value, placeholder, rows = 3, onChange, showVars = true }: {
   value: string;
   placeholder?: string;
   rows?: number;
   onChange: (v: string) => void;
+  /** 子 Agent 等全局配置没有上游变量上下文，可关闭变量选择入口 */
+  showVars?: boolean;
 }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
   return (
@@ -5202,7 +6521,7 @@ function AiTextArea({ value, placeholder, rows = 3, onChange }: {
         spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
       />
-      <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} />
+      {showVars ? <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} /> : null}
     </div>
   );
 }
@@ -5426,10 +6745,12 @@ function AiModelForm({ type, data, onChange }: {
 }
 
 /** 变量值输入（支持插入上游变量） */
-function ValueInput({ value, placeholder, onChange }: {
+function ValueInput({ value, placeholder, onChange, showVars = true }: {
   value: string;
   placeholder?: string;
   onChange: (v: string) => void;
+  /** 子 Agent 等全局配置没有上游变量上下文，可关闭变量选择入口 */
+  showVars?: boolean;
 }) {
   const ref = useRef<HTMLInputElement | null>(null);
   return (
@@ -5442,7 +6763,7 @@ function ValueInput({ value, placeholder, onChange }: {
         spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
       />
-      <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} />
+      {showVars ? <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} /> : null}
     </div>
   );
 }

@@ -3,15 +3,19 @@
 节点 data 契约：
   prompt / system_prompt / model / base_url / api_key / temperature / max_tokens /
   max_input_tokens / reasoning_effort / max_steps / timeout / tools / tool_params /
-  knowledge / skills / workspace
+  knowledge / skills / workspace / subagent_params
   tool_params 为节点级插件工具参数：{"plugin:<id>:<tool>": {字段: 值}}，
   只对当前节点生效，优先于插件级默认配置。
+  subagent_params 为节点级子 Agent 覆盖：{子Agent ID: {model / base_url /
+  api_key / temperature / max_tokens / max_steps / timeout / prompt_append}}，
+  空值表示沿用全局子 Agent 或主 Agent 配置。
 
 工具白名单 tools 的取值：
   - builtin:<run_command|read_file|write_file|list_files>
   - plugin:<plugin_id>:<tool>
   - browser:<browser_name>
   - mcp:<server_id>:<tool>
+  - subagent:<subagent_id>
   knowledge 为本地知识来源路径数组；非空时自动暴露 knowledge_search 工具。
   skills 为本地 Skill ID 数组；系统提示词只注入技能概要，正文由 Agent 通过
   skill_load 工具按需加载（不执行脚本）。
@@ -42,9 +46,10 @@ import time
 from pathlib import Path
 
 from . import (browser_automation, knowledge_service, llm_service, mcp_client,
-               plugin_service, skill_service, workflow_service)
+               plugin_service, skill_service, subagent_service, workflow_service)
 
 _MAX_STEPS_DEFAULT = 20
+_MAX_SUBAGENT_DEPTH = 3
 _DEFAULT_TOTAL_TIMEOUT = 300.0
 _DEFAULT_TEMPERATURE = 0.7
 _MAX_SKILL_CHARS = 32 * 1024
@@ -329,6 +334,30 @@ def _knowledge_schema(name: str) -> dict:
     return schema
 
 
+def _subagent_schema(name: str, config: dict) -> dict:
+    """把子 Agent 暴露成一个只接收 task 的工具。"""
+    desc = str(config.get("description") or config.get("name") or "").strip()
+    text = (desc + "\n" if desc else "") + \
+        "把完整、自包含的任务交给该子 Agent；它独立执行后返回最终结果。"
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": text,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "description": "交给子 Agent 的完整任务描述，需包含必要上下文",
+                    },
+                },
+                "required": ["task"],
+            },
+        },
+    }
+
+
 def _knowledge_paths(value) -> list:
     """兼容字符串数组与 [{path}] 两种知识来源写法。"""
     if isinstance(value, str):
@@ -573,11 +602,30 @@ def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
                 "tool": tool_name,
                 "defaults": defaults,
             })
+        elif text.startswith("subagent:"):
+            subagent_id = text.split(":", 1)[1].strip()
+            if not subagent_id:
+                raise AgentError(
+                    "NODE_AGENT_TOOL_INVALID",
+                    f"子 Agent 格式错误：{text}（应为 subagent:<id>）")
+            try:
+                config = subagent_service.get_subagent(subagent_id)
+            except subagent_service.SubagentError:
+                warnings.append(f"子 Agent {subagent_id} 不存在，已跳过")
+                continue
+            name = _unique_tool_name(f"subagent_{subagent_id}", used)
+            entries.append({
+                "name": name,
+                "schema": _subagent_schema(name, config),
+                "kind": "subagent",
+                "subagent_id": subagent_id,
+                "config": config,
+            })
         else:
             raise AgentError(
                 "NODE_AGENT_TOOL_INVALID",
                 f"工具格式错误：{text}（应为 builtin:<name>、plugin:<id>:<tool>、"
-                f"browser:<name> 或 mcp:<server>:<tool>）")
+                f"browser:<name>、mcp:<server>:<tool> 或 subagent:<id>）")
     sources = _knowledge_paths(knowledge_paths)
     if sources:
         name = _unique_tool_name("knowledge_search", used)
@@ -1073,7 +1121,8 @@ def list_workspace(raw_path: str, limit: int = 500) -> dict:
 def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
               cancel_event=None, tab_id: str = "", workflow_id: str = "",
               run_id: str = "", node_id: str = "", chat_fn=None, tool_runner=None,
-              mcp_factory=None) -> dict:
+              mcp_factory=None, depth: int = 0, stack: tuple = (),
+              subagent_runner=None) -> dict:
     """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。"""
     if not isinstance(data, dict):
         raise AgentError("NODE_AGENT_INVALID", "Agent 节点数据必须是对象")
@@ -1142,14 +1191,142 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         if sys_text:
             messages.append({"role": "system", "content": sys_text})
         messages.append({"role": "user", "content": prompt})
-        if any(entry["kind"] == "builtin" for entry in entries):
-            hint = (f"当前工作区根目录：{workspace}\n"
-                    "内置文件工具的 path 参数均相对该目录，禁止访问工作区外路径；"
-                    "命令工具默认在该目录执行。")
-            if messages[0]["role"] == "system":
-                messages[0]["content"] = f"{messages[0]['content']}\n\n{hint}"
+
+        def _append_system(text: str) -> None:
+            if messages and messages[0]["role"] == "system":
+                messages[0]["content"] = f"{messages[0]['content']}\n\n{text}"
             else:
-                messages.insert(0, {"role": "system", "content": hint})
+                messages.insert(0, {"role": "system", "content": text})
+
+        if any(entry["kind"] == "builtin" for entry in entries):
+            _append_system(
+                f"当前工作区根目录：{workspace}\n"
+                "内置文件工具的 path 参数均相对该目录，禁止访问工作区外路径；"
+                "命令工具默认在该目录执行。")
+
+        subagent_entries = [entry for entry in entries if entry["kind"] == "subagent"]
+        if subagent_entries:
+            lines = []
+            for entry in subagent_entries:
+                cfg = entry.get("config") or {}
+                desc = str(cfg.get("description") or cfg.get("name")
+                           or entry["subagent_id"]).strip()
+                lines.append(f"- {entry['name']}：{desc}")
+            _append_system(
+                "可把可独立完成的子任务交给以下子 Agent（调用对应工具，并在 task "
+                "中给出完整、自包含的任务与必要上下文）：\n" + "\n".join(lines))
+
+        params_cfg = data.get("subagent_params")
+
+        def _run_subagent(entry: dict, args: dict, tool_timeout: float) -> dict:
+            """执行一次子 Agent 调用，返回摘要；usage 由调用方合并到父级。"""
+            config = entry.get("config") if isinstance(entry.get("config"), dict) else {}
+            sid = str(entry.get("subagent_id") or config.get("id") or "")
+            task = str(args.get("task") or "").strip()
+            if not task:
+                raise RuntimeError("子 Agent 调用缺少 task 参数")
+            if subagent_runner is not None:
+                return subagent_runner(entry, args, tool_timeout)
+            child_depth = int(depth) + 1
+            if child_depth > _MAX_SUBAGENT_DEPTH:
+                raise RuntimeError(f"子 Agent 嵌套深度超过上限 {_MAX_SUBAGENT_DEPTH}")
+            if sid and sid in stack:
+                raise RuntimeError(f"检测到子 Agent 循环调用：{sid}")
+
+            overrides = (params_cfg.get(sid)
+                         if isinstance(params_cfg, dict) else None)
+            overrides = overrides if isinstance(overrides, dict) else {}
+
+            def _pick(key: str, fallback=None):
+                value = overrides.get(key)
+                if value in (None, ""):
+                    value = config.get(key)
+                return fallback if value in (None, "") else value
+
+            child_prompt = task
+            base_prompt = str(config.get("prompt") or "").strip()
+            if base_prompt:
+                child_prompt = f"{base_prompt}\n\n{task}"
+            append = str(overrides.get("prompt_append") or "").strip()
+            if append:
+                child_prompt = f"{child_prompt}\n\n{append}"
+
+            if str(config.get("tools_mode") or "inherit").lower() == "custom":
+                child_tools = list(config.get("tools") or [])
+            else:
+                child_tools = [
+                    str(token) for token in (data.get("tools") or [])
+                    if isinstance(token, str) and token.strip()
+                    and not token.strip().startswith("subagent:")]
+
+            child_knowledge = (list(config.get("knowledge") or [])
+                               or list(data.get("knowledge") or []))
+            child_bases = (list(config.get("knowledge_bases") or [])
+                           or list(data.get("knowledge_bases") or []))
+            child_skills = (list(config.get("skills") or [])
+                            or list(data.get("skills") or []))
+            child_workspace = str(config.get("workspace") or "").strip() or str(workspace)
+
+            child_params: dict = {}
+            if isinstance(data.get("tool_params"), dict):
+                child_params.update(data["tool_params"])
+            if isinstance(config.get("tool_params"), dict):
+                child_params.update(config["tool_params"])
+
+            child_timeout = min(
+                float(tool_timeout),
+                _float_or(_pick("timeout", tool_timeout), tool_timeout))
+            child_data = {
+                "prompt": child_prompt,
+                "system_prompt": str(config.get("system_prompt") or ""),
+                "model": _pick("model", model),
+                "base_url": _pick("base_url", base_url),
+                "api_key": _pick("api_key", api_key),
+                "temperature": _pick("temperature", temperature),
+                "max_tokens": _pick("max_tokens", max_tokens),
+                "max_steps": _clamp_steps(_pick("max_steps")),
+                "max_input_tokens": _pick("max_input_tokens",
+                                          data.get("max_input_tokens")),
+                "reasoning_effort": _pick("reasoning_effort",
+                                          data.get("reasoning_effort")),
+                "tools": child_tools,
+                "tool_params": child_params,
+                "knowledge": child_knowledge,
+                "knowledge_bases": child_bases,
+                "skills": child_skills,
+                "workspace": child_workspace,
+                "subagent_params": params_cfg if isinstance(params_cfg, dict) else {},
+            }
+            try:
+                child = run_agent(
+                    child_data,
+                    timeout=child_timeout,
+                    cancel_event=cancel_event,
+                    tab_id=tab_id,
+                    workflow_id=workflow_id,
+                    run_id=run_id,
+                    node_id=node_id,
+                    chat_fn=chat_fn,
+                    mcp_factory=mcp_factory,
+                    depth=child_depth,
+                    stack=tuple(stack) + (sid,),
+                    subagent_runner=subagent_runner,
+                )
+            except AgentError as e:
+                # 取消必须向上传播，其余子 Agent 错误转成工具 observation
+                if e.code == "NODE_CANCELLED":
+                    raise
+                raise RuntimeError(e.message or str(e) or "子 Agent 执行失败") from None
+            except Exception as e:  # noqa: BLE001
+                raise RuntimeError(f"子 Agent 执行失败：{e}") from None
+            return {
+                "content": str(child.get("content") or ""),
+                "model": str(child.get("model") or ""),
+                "steps_count": len(child.get("steps") or []),
+                "truncated": bool(child.get("truncated")),
+                "usage": child.get("usage") if isinstance(child.get("usage"), dict) else {},
+                "warnings": list(child.get("warnings") or []),
+            }
 
         steps: list = []
         usage: dict = {}
@@ -1249,6 +1426,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         result = _run_plugin_tool(entry, args, tool_timeout, cancel_event)
                     elif entry["kind"] == "mcp":
                         result = _run_mcp_tool(entry, args, tool_timeout, clients)
+                    elif entry["kind"] == "subagent":
+                        result = _run_subagent(entry, args, tool_timeout)
                     elif entry["kind"] == "knowledge":
                         result = _run_knowledge_tool(entry, args)
                     elif entry["kind"] == "skill":
@@ -1274,6 +1453,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                                      "content": _serialize({"error": error_text})})
                     continue
                 _check_cancel()
+                if entry["kind"] == "subagent" and isinstance(result, dict):
+                    usage = _merge_usage(usage, result.pop("usage", None))
                 observation = _serialize(result)
                 steps.append({
                     "type": "tool", "name": name, "arguments": args,

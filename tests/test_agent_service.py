@@ -27,6 +27,7 @@ from bridge import knowledge_service as ks  # noqa: E402
 from bridge import mcp_client  # noqa: E402
 from bridge import plugin_service  # noqa: E402
 from bridge import skill_service  # noqa: E402
+from bridge import subagent_service  # noqa: E402
 from bridge import workflow_service as ws  # noqa: E402
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -638,6 +639,307 @@ def test_builtin_run_command_returns_output(iso_root):
         entry, {"command": "echo hello"}, 10, None, iso_root)
     assert result["exit_code"] == 0
     assert "hello" in result["stdout"].lower()
+
+
+# ---- 子 Agent ----
+@pytest.fixture
+def subagent_root(tmp_path):
+    """隔离子 Agent 配置目录。"""
+    subagent_service.set_root(tmp_path)
+    yield tmp_path
+    subagent_service.set_root(_REPO_ROOT)
+
+
+def _tool_call(call_id: str, name: str, arguments: dict) -> dict:
+    args = json.dumps(arguments, ensure_ascii=False)
+    return {"id": call_id, "type": "function",
+            "function": {"name": name, "arguments": args}}
+
+
+def _last_user(messages) -> str:
+    for message in reversed(messages):
+        if message.get("role") == "user":
+            return str(message.get("content") or "")
+    return ""
+
+
+def test_build_tools_skips_missing_subagent(subagent_root):
+    warnings: list = []
+    entries = agent_service._build_tools(["subagent:nope"], warnings=warnings)
+    assert entries == []
+    assert any("nope" in text for text in warnings)
+
+
+def test_build_tools_subagent_schema(subagent_root):
+    subagent_service.save_subagent({
+        "id": "demo", "name": "演示", "description": "负责做演示"})
+    entry = agent_service._build_tools(["subagent:demo"])[0]
+    assert entry["kind"] == "subagent"
+    assert entry["subagent_id"] == "demo"
+    fn = entry["schema"]["function"]
+    assert fn["name"] == "subagent_demo"
+    assert "负责做演示" in fn["description"]
+    assert list(fn["parameters"]["properties"]) == ["task"]
+    assert fn["parameters"]["required"] == ["task"]
+
+
+def test_subagent_call_merges_usage_and_returns_summary(subagent_root):
+    subagent_service.save_subagent({"id": "demo", "name": "演示", "max_steps": 2})
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        if _last_user(messages) == "子任务：统计":
+            return {"content": "子 Agent 结果", "tool_calls": [],
+                    "message": {"role": "assistant", "content": "子 Agent 结果"},
+                    "model": "child-model", "usage": _usage(4, 3)}
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "子任务：统计"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "parent-model", "usage": _usage(2, 1)}
+        return {"content": "父 Agent 完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "父 Agent 完成"},
+                "model": "parent-model", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "调度子 Agent", "model": "m", "tools": ["subagent:demo"],
+         "max_steps": 4},
+        chat_fn=fake_chat,
+    )
+
+    assert out["content"] == "父 Agent 完成"
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert len(tool_steps) == 1
+    summary = json.loads(tool_steps[0]["result"])
+    assert summary["content"] == "子 Agent 结果"
+    assert summary["model"] == "child-model"
+    assert summary["steps_count"] == 1
+    assert "usage" not in summary
+    assert out["usage"]["total_tokens"] == 3 + 7 + 2
+
+
+def test_subagent_inherits_parent_tools_without_subagent(subagent_root):
+    subagent_service.save_subagent({"id": "demo", "max_steps": 1})
+    captured: dict = {}
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        if _last_user(messages) == "任务":
+            captured["child_tools"] = [
+                t["function"]["name"] for t in (kwargs.get("tools") or [])]
+            return {"content": "完成", "tool_calls": [],
+                    "message": {"role": "assistant", "content": "完成"},
+                    "model": "m", "usage": _usage(1, 1)}
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "任务"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    agent_service.run_agent(
+        {"prompt": "p", "model": "m",
+         "tools": ["builtin:read_file", "subagent:demo"], "max_steps": 3},
+        chat_fn=fake_chat,
+    )
+
+    # 继承父级工具，但必须剔除 subagent: 以避免默认递归
+    assert captured["child_tools"] == ["read_file"]
+
+
+def test_subagent_custom_tools_replace_inheritance(subagent_root):
+    subagent_service.save_subagent({
+        "id": "demo", "max_steps": 1, "tools_mode": "custom",
+        "tools": ["builtin:list_files"]})
+    captured: dict = {}
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        if _last_user(messages) == "任务":
+            captured["child_tools"] = [
+                t["function"]["name"] for t in (kwargs.get("tools") or [])]
+            return {"content": "完成", "tool_calls": [],
+                    "message": {"role": "assistant", "content": "完成"},
+                    "model": "m", "usage": _usage(1, 1)}
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "任务"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    agent_service.run_agent(
+        {"prompt": "p", "model": "m",
+         "tools": ["builtin:read_file", "subagent:demo"], "max_steps": 3},
+        chat_fn=fake_chat,
+    )
+
+    assert captured["child_tools"] == ["list_files"]
+
+
+def test_subagent_node_override_and_prompt_append(subagent_root):
+    subagent_service.save_subagent({
+        "id": "demo", "model": "cfg-model", "prompt": "固定前缀"})
+    captured: dict = {}
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        if kwargs.get("model") == "override-model":
+            captured["child_messages"] = [dict(m) for m in messages]
+            return {"content": "完成", "tool_calls": [],
+                    "message": {"role": "assistant", "content": "完成"},
+                    "model": "override-model", "usage": _usage(1, 1)}
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "做点事"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "parent-model", "usage": _usage(1, 1)}
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": "parent-model", "usage": _usage(1, 1)}
+
+    agent_service.run_agent(
+        {"prompt": "p", "model": "parent-model", "tools": ["subagent:demo"],
+         "max_steps": 3,
+         "subagent_params": {"demo": {"model": "override-model",
+                                      "prompt_append": "补充要求"}}},
+        chat_fn=fake_chat,
+    )
+
+    user_text = _last_user(captured["child_messages"])
+    assert user_text == "固定前缀\n\n做点事\n\n补充要求"
+
+
+def test_subagent_generation_options_from_config(subagent_root):
+    """子 Agent 的最大输入 / 最大输出 / 思考等级可独立配置，节点覆盖优先。"""
+    subagent_service.save_subagent({
+        "id": "demo", "max_steps": 1,
+        "max_input_tokens": 20000, "max_tokens": 2048,
+        "reasoning_effort": "medium",
+    })
+    captured: dict = {}
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        if _last_user(messages) == "任务":
+            captured.update(kwargs)
+            return {"content": "完成", "tool_calls": [],
+                    "message": {"role": "assistant", "content": "完成"},
+                    "model": "m", "usage": _usage(1, 1)}
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "任务"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["subagent:demo"], "max_steps": 3,
+         "subagent_params": {"demo": {"max_input_tokens": 5000}}},
+        chat_fn=fake_chat,
+    )
+
+    assert captured["max_input_tokens"] == 5000
+    assert captured["max_tokens"] == 2048
+    assert captured["reasoning_effort"] == "medium"
+
+
+def test_subagent_depth_guard_becomes_observation(subagent_root):
+    subagent_service.save_subagent({"id": "demo", "max_steps": 1})
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "x"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["subagent:demo"],
+         "max_steps": 2},
+        chat_fn=fake_chat, depth=agent_service._MAX_SUBAGENT_DEPTH,
+    )
+
+    errors = [s for s in out["steps"] if s["type"] == "tool" and s.get("error")]
+    assert errors and "嵌套深度" in errors[0]["error"]
+
+
+def test_subagent_cycle_guard_becomes_observation(subagent_root):
+    subagent_service.save_subagent({"id": "demo", "max_steps": 1})
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "x"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["subagent:demo"],
+         "max_steps": 2},
+        chat_fn=fake_chat, stack=("demo",),
+    )
+
+    errors = [s for s in out["steps"] if s["type"] == "tool" and s.get("error")]
+    assert errors and "循环调用" in errors[0]["error"]
+
+
+def test_subagent_failure_becomes_observation(subagent_root):
+    subagent_service.save_subagent({"id": "demo", "max_steps": 1})
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        if _last_user(messages) == "失败任务":
+            raise RuntimeError("子模型崩溃")
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "失败任务"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "父级兜底", "tool_calls": [],
+                "message": {"role": "assistant", "content": "父级兜底"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["subagent:demo"],
+         "max_steps": 3},
+        chat_fn=fake_chat,
+    )
+
+    assert out["content"] == "父级兜底"
+    errors = [s for s in out["steps"] if s["type"] == "tool" and s.get("error")]
+    assert errors and "子模型崩溃" in errors[0]["error"]
+
 
 
 def test_builtin_tool_dispatch_and_workspace_hint(iso_root):

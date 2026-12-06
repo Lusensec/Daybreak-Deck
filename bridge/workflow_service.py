@@ -190,19 +190,22 @@ def create_workflow(name: str) -> dict:
     return wf
 
 
-def save_workflow(workflow: dict) -> dict:
+def save_workflow(workflow: dict, *, strict: bool = True) -> dict:
     """保存工作流：id 合法且已存在；保留 created_at，刷新 updated_at；原子写。
 
     保存时做结构与图校验（check_tools=False）：工具引用失效允许先保存再修复，
     运行前由 workflow.validate（check_tools=True）拦截。
+    strict=False 供自动保存使用：允许编辑中的中间态（如临时缺结束节点、成环），
+    运行前仍会走严格校验，避免打断用户编辑。
     """
     if not isinstance(workflow, dict):
         raise WorkflowError("WORKFLOW_INVALID", "工作流数据必须是对象")
     wid = _check_id(workflow.get("id"))
     existing = get_workflow(wid)
-    errors = validate_workflow(workflow, check_tools=False)
-    if errors:
-        raise WorkflowError("WORKFLOW_INVALID", "；".join(errors))
+    if strict:
+        errors = validate_workflow(workflow, check_tools=False)
+        if errors:
+            raise WorkflowError("WORKFLOW_INVALID", "；".join(errors))
     now = _now()
     nodes = workflow.get("nodes")
     edges = workflow.get("edges")

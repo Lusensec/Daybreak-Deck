@@ -132,6 +132,19 @@ def test_atomic_write_no_temp_left(iso_root):
     assert [p.name for p in files if not p.name.endswith(".json")] == []
 
 
+def test_autosave_allows_editing_intermediate(iso_root):
+    """自动保存允许编辑中间态；严格保存仍然拦截。"""
+    wf = ws.create_workflow("自动保存")
+    wf["nodes"] = [n for n in wf["nodes"] if n["type"] != "end"]
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.save_workflow(wf)
+    assert e.value.code == "WORKFLOW_INVALID"
+
+    saved = ws.save_workflow(wf, strict=False)
+    assert [n["type"] for n in saved["nodes"]] == ["start"]
+    assert ws.get_workflow(wf["id"])["nodes"] == saved["nodes"]
+
+
 def test_save_preserves_created_at(iso_root):
     wf = ws.create_workflow("A")
     created = wf["created_at"]

@@ -111,7 +111,6 @@ export function WorkflowTabBar() {
             onClick={() => void openWorkflow(t.id, t.name)}
           >
             <span className="wf-tab__label">{t.name || "未命名工作流"}</span>
-            {active && dirty ? <span className="wf-tab__dot" title="有未保存的修改" /> : null}
             <button
               className="wf-tab__close"
               title="关闭标签（不会删除工作流）"

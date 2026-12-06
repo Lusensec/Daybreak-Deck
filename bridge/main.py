@@ -60,6 +60,7 @@ from .workflow_service import (list_workflows, get_workflow, create_workflow,
 from . import schedule_service
 from . import plugin_service
 from . import mcp_client
+from . import subagent_service
 from . import knowledge_service
 from . import skill_service
 from . import skill_market
@@ -302,6 +303,12 @@ def _register_builtin_commands() -> None:
         await _bus.broadcast("workflow.changed", {"id": str(wf.get("id", ""))})
         return {"ok": True, "workflow": wf}
 
+    async def _workflow_autosave(p, _ws) -> dict:
+        # 自动保存：允许编辑中间态，且不广播 workflow.changed，避免列表频繁刷新
+        wf = await asyncio.to_thread(_workflow_call, save_workflow,
+                                     p.get("workflow"), strict=False)
+        return {"ok": True, "updated_at": str(wf.get("updated_at", ""))}
+
     async def _workflow_rename(p, _ws) -> dict:
         wf = await asyncio.to_thread(_workflow_call, rename_workflow,
                                      str(p.get("id", "")), str(p.get("name", "")))
@@ -349,6 +356,7 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.get", _workflow_get)
     _bus.register("workflow.create", _workflow_create)
     _bus.register("workflow.save", _workflow_save)
+    _bus.register("workflow.autosave", _workflow_autosave)
     _bus.register("workflow.rename", _workflow_rename)
     _bus.register("workflow.delete", _workflow_delete)
     _bus.register("workflow.validate", _workflow_validate)
@@ -562,6 +570,35 @@ def _register_builtin_commands() -> None:
     _bus.register("mcp.defaults.set", _mcp_defaults_set)
     _bus.register("mcp.delete", _mcp_delete)
     _bus.register("mcp.tools", _mcp_tools)
+
+    # ---- 子 Agent 配置（config/subagents.json）----
+    def _subagent_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except subagent_service.SubagentError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _subagent_list(_p, _ws) -> dict:
+        return {"subagents": await asyncio.to_thread(
+            _subagent_call, subagent_service.list_subagents)}
+
+    async def _subagent_save(p, _ws) -> dict:
+        item = await asyncio.to_thread(
+            _subagent_call, subagent_service.save_subagent,
+            p.get("subagent") if isinstance(p.get("subagent"), dict) else p)
+        await _bus.broadcast("subagent.changed", {})
+        return {"ok": True, "subagent": item}
+
+    async def _subagent_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _subagent_call, subagent_service.delete_subagent,
+            str(p.get("id", "")))
+        await _bus.broadcast("subagent.changed", {})
+        return result
+
+    _bus.register("subagent.list", _subagent_list)
+    _bus.register("subagent.save", _subagent_save)
+    _bus.register("subagent.delete", _subagent_delete)
 
     # ---- 知识库注册表（config/knowledge_bases.json）----
     def _knowledge_call(fn, *a, **kw):
@@ -908,6 +945,13 @@ def _register_builtin_commands() -> None:
         except nb.NativeBrowserError as e:
             raise BridgeError(e.code, e.message)
 
+    async def _browser_hide_for(p, _ws):
+        nb = _nb()
+        try:
+            return await asyncio.to_thread(nb.hide_session, str(p.get("tab_id", "")))
+        except nb.NativeBrowserError as e:
+            raise BridgeError(e.code, e.message)
+
     async def _browser_reload(p, _ws):
         nb = _nb()
         try:
@@ -957,6 +1001,7 @@ def _register_builtin_commands() -> None:
     _bus.register("browser.set_rect_for", _browser_set_rect_for)
     _bus.register("browser.activate", _browser_activate)
     _bus.register("browser.hide", _browser_hide)
+    _bus.register("browser.hide_for", _browser_hide_for)
 
     # ---- 用系统默认浏览器打开任意 URL（地址栏「新标签页」标签的外部打开）----
     async def _shell_open_url(p, _ws):

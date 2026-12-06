@@ -45,6 +45,23 @@ export interface Workflow {
   updated_at?: string;
 }
 
+export type WorkflowSaveState = "idle" | "saving" | "saved" | "error";
+
+/** 自动保存与手动保存共用串行队列：避免旧快照后完成覆盖新快照 */
+let _saveChain: Promise<unknown> = Promise.resolve();
+
+function enqueueSave<T>(task: () => Promise<T>): Promise<T> {
+  const next = _saveChain.then(task, task);
+  _saveChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+function timeLabel(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 /** workflow.list 的列表项 */
 export interface WorkflowSummary {
   id: string;
@@ -326,6 +343,12 @@ interface WorkflowStore {
   loading: boolean;
   saving: boolean;
   dirty: boolean;
+  /** 自动保存状态（工具栏展示；saving 时不禁用运行按钮） */
+  saveState: WorkflowSaveState;
+  lastSavedAt: string;
+  saveError: string;
+  /** 修改版本号：保存期间有新修改时，成功后仍保留 dirty */
+  revision: number;
   /** 最近一次操作/校验的错误（列表页与编辑页共用展示） */
   errors: string[];
   /** 当前/最近一次运行 */
@@ -342,6 +365,10 @@ interface WorkflowStore {
   remove: (id: string) => Promise<boolean>;
   /** 保存当前工作流（可合并画布最新 nodes/edges/viewport/name） */
   saveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport">>) => Promise<boolean>;
+  /** 静默自动保存：不广播、不刷新列表，允许编辑中间态 */
+  autoSaveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport">>) => Promise<boolean>;
+  /** 等待排队中的保存全部完成（不发起新保存） */
+  waitForSaveIdle: () => Promise<void>;
   /** 调用后端图校验（check_tools=true；工具引用失效也会被指出） */
   validateCurrent: (workflow?: Workflow) => Promise<string[]>;
   /** 启动运行：先清空上一轮状态，返回是否成功拿到 run 任务；inputs 为开始节点运行参数 */
@@ -401,6 +428,10 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   loading: false,
   saving: false,
   dirty: false,
+  saveState: "idle",
+  lastSavedAt: "",
+  saveError: "",
+  revision: 0,
   errors: [],
   runId: null,
   runStatus: "",
@@ -424,7 +455,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     try {
       const r = await sendCommand("workflow.get", { id });
       const wf = normalizeWorkflow(r.workflow as Workflow);
-      set({ current: wf, dirty: false });
+      set({ current: wf, dirty: false, revision: 0, saveState: "idle", lastSavedAt: "", saveError: "" });
       return wf;
     } catch (e) {
       set({ current: null, errors: [`打开工作流失败：${errorText(e)}`] });
@@ -436,7 +467,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     try {
       const r = await sendCommand("workflow.create", { name: name.trim() });
       const wf = normalizeWorkflow(r.workflow as Workflow);
-      set({ current: wf, dirty: false, errors: [] });
+      set({ current: wf, dirty: false, revision: 0, saveState: "idle", lastSavedAt: "", saveError: "", errors: [] });
       await get().loadList();
       return wf;
     } catch (e) {
@@ -461,7 +492,9 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   remove: async (id) => {
     try {
       await sendCommand("workflow.delete", { id });
-      if (get().current?.id === id) set({ current: null, dirty: false });
+      if (get().current?.id === id) {
+        set({ current: null, dirty: false, revision: 0, saveState: "idle", lastSavedAt: "", saveError: "" });
+      }
       await get().loadList();
       return true;
     } catch (e) {
@@ -470,20 +503,81 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     }
   },
 
-  saveCurrent: async (patch) => {
+  saveCurrent: (patch) => {
     const cur = get().current;
-    if (!cur) return false;
+    if (!cur) return Promise.resolve(false);
+    const wid = cur.id;
+    const rev = get().revision;
     const workflow: Workflow = { ...cur, ...(patch ?? {}) };
-    set({ saving: true, errors: [] });
-    try {
-      const r = await sendCommand("workflow.save", { workflow });
-      const saved = normalizeWorkflow(r.workflow as Workflow);
-      set({ current: saved, saving: false, dirty: false });
-      await get().loadList();
-      return true;
-    } catch (e) {
-      set({ saving: false, errors: [`保存失败：${errorText(e)}`] });
-      return false;
+    set({ saving: true, saveState: "saving", errors: [], saveError: "" });
+    return enqueueSave(async () => {
+      set({ saving: true, saveState: "saving", saveError: "" });
+      try {
+        const r = await sendCommand("workflow.save", { workflow });
+        const saved = normalizeWorkflow(r.workflow as Workflow);
+        const now = get();
+        if (now.current?.id === wid) {
+          set({
+            current: saved,
+            dirty: now.revision !== rev,
+            saving: false,
+            saveState: "saved",
+            lastSavedAt: timeLabel(),
+            saveError: "",
+          });
+        } else {
+          set({ saving: false });
+        }
+        await get().loadList();
+        return true;
+      } catch (e) {
+        const msg = `保存失败：${errorText(e)}`;
+        set({ saving: false, saveState: "error", saveError: msg, errors: [msg] });
+        return false;
+      }
+    });
+  },
+
+  autoSaveCurrent: (patch) => {
+    const cur = get().current;
+    if (!cur) return Promise.resolve(false);
+    const wid = cur.id;
+    const rev = get().revision;
+    const workflow: Workflow = { ...cur, ...(patch ?? {}) };
+    return enqueueSave(async () => {
+      set({ saveState: "saving", saveError: "" });
+      try {
+        const r = await sendCommand("workflow.autosave", { workflow });
+        const now = get();
+        const curNow = now.current;
+        if (curNow && curNow.id === wid) {
+          set({
+            current: {
+              ...curNow,
+              updated_at: String(r.updated_at ?? curNow.updated_at ?? ""),
+            },
+            dirty: now.revision !== rev,
+            saveState: "saved",
+            lastSavedAt: timeLabel(),
+            saveError: "",
+          });
+        }
+        return true;
+      } catch (e) {
+        const now = get();
+        const msg = errorText(e);
+        if (now.current?.id === wid) set({ saveState: "error", saveError: msg });
+        return false;
+      }
+    });
+  },
+
+  waitForSaveIdle: async () => {
+    let tail = _saveChain;
+    await tail.catch(() => undefined);
+    while (tail !== _saveChain) {
+      tail = _saveChain;
+      await tail.catch(() => undefined);
     }
   },
 
@@ -587,31 +681,48 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     }
   },
 
-  setCurrent: (workflow) => set({ current: workflow, dirty: false }),
+  setCurrent: (workflow) => set({
+    current: workflow, dirty: false, revision: 0, saveState: "idle", lastSavedAt: "", saveError: "",
+  }),
 
-  markDirty: () => set({ dirty: true }),
+  markDirty: () => set((s) => ({ dirty: true, revision: s.revision + 1 })),
 }));
 
 /** 编辑页注册的「用画布最新状态保存」实现：画布节点/连线在编辑页本地 state，
  *  store 里的 current 可能落后，离开确认的「保存跳转」必须走这里。 */
 let _canvasSaver: (() => Promise<boolean>) | null = null;
+/** 编辑页注册的静默自动保存实现：离开前先尝试落盘，成功则不再打断用户 */
+let _canvasAutoSaver: (() => Promise<boolean>) | null = null;
 
 /** 编辑页挂载时注册、卸载时传 null 注销 */
 export function setWorkflowCanvasSaver(fn: (() => Promise<boolean>) | null): void {
   _canvasSaver = fn;
 }
 
+/** 注册静默自动保存器（离开守卫优先使用） */
+export function setWorkflowCanvasAutoSaver(fn: (() => Promise<boolean>) | null): void {
+  _canvasAutoSaver = fn;
+}
+
 /**
  * 离开工作流前的未保存修改守卫：
- * 有未保存修改时弹确认框，三种选择：
- *  - 「继续编辑」→ 返回 false（留在原页）
- *  - 「放弃修改」→ 清除 dirty 并返回 true
- *  - 「保存跳转」→ 用画布最新状态保存成功后返回 true（保存失败则返回 false）
+ *  - 无修改：等待排队中的自动保存完成后直接离开；
+ *  - 有修改：先尝试静默自动保存，成功则直接离开；
+ *  - 自动保存失败时才弹确认框：
+ *    「继续编辑」停留、「放弃修改」清除 dirty、「保存跳转」严格保存后跳转。
  * 顶栏/侧栏/动态菜单等所有离开工作流编辑页的入口在跳转前都调用它。
  */
 export async function confirmLeaveWorkflow(): Promise<boolean> {
   const { dirty, current } = useWorkflowStore.getState();
-  if (!dirty || !current) return true;
+  if (!current) return true;
+  if (!dirty) {
+    await useWorkflowStore.getState().waitForSaveIdle();
+    return true;
+  }
+  if (_canvasAutoSaver) {
+    const ok = await _canvasAutoSaver();
+    if (ok && !useWorkflowStore.getState().dirty) return true;
+  }
   const choice = await confirmChoice({
     title: "放弃未保存的修改？",
     message: "当前工作流有未保存的修改，继续操作后这些修改会丢失。",
