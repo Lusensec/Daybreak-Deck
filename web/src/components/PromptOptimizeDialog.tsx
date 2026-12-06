@@ -29,7 +29,7 @@ type OptimizeResult = {
 
 function varTokens(text: string): string[] {
   const out: string[] = [];
-  const re = /\$\{([^}]+)\}/g;
+  const re = /\$\{([^}]*[A-Za-z0-9_\u4e00-\u9fff][^}]*)\}/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(text)) !== null) out.push(`\${${match[1]}}`);
   return out;

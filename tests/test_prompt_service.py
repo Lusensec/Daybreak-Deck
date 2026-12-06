@@ -64,6 +64,38 @@ def test_optimize_reports_variable_changes(monkeypatch):
     assert any("新增" in w for w in result["warnings"])
 
 
+def test_optimize_ignores_literal_ellipsis_placeholder(monkeypatch):
+    _patch_chat(
+        monkeypatch,
+        "你是新闻分析助手。\n- 原样保留所有 ${...} 变量占位符，不得改名、删除或新增。")
+
+    result = prompt_service.optimize("agent_system", "你是热点新闻记者")
+
+    assert result["added_variables"] == []
+    assert not any("新增" in w for w in result["warnings"])
+    assert "${...}" in result["optimized"]
+
+
+def test_optimize_still_detects_real_added_variable(monkeypatch):
+    _patch_chat(monkeypatch, "请输出 ${foo.bar}")
+
+    result = prompt_service.optimize("agent_task", "请输出结果")
+
+    assert result["added_variables"] == ["${foo.bar}"]
+    assert any("新增" in w for w in result["warnings"])
+
+
+def test_system_prompt_forbids_meta_rules(monkeypatch):
+    captured = _patch_chat(monkeypatch, "你是系统提示词")
+
+    prompt_service.optimize("agent_system", "你是助手")
+
+    system = captured["messages"][0]["content"]
+    assert "元说明" in system
+    assert "示例占位符" in system
+    assert "只输出系统提示词正文" in system
+
+
 def test_optimize_requires_global_model(monkeypatch):
     monkeypatch.setattr(
         llm_service, "get_config", lambda: _fake_config(api_key=""))

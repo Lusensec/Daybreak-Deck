@@ -1,3 +1,3 @@
 ; CI 构建前由 release.yml 覆盖写入当前版本（本地构建时手工改这里）
-#define AppVersion "v3.1.18"
-#define AppVerNum  "3.1.18"
+#define AppVersion "v3.1.19"
+#define AppVerNum  "3.1.19"
