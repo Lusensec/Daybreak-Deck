@@ -2,24 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import { ArrowLeft, ArrowRight, ExternalLink, Plus, RefreshCw } from "lucide-react";
 import { sendCommand } from "../services/ws";
-import { BROWSER_MENU, useBrowserStore } from "../features/browser/store";
+import { BROWSER_MENU, normalizeUrl, useBrowserStore } from "../features/browser/store";
 import { useSettingsModal } from "../store/settingsModal";
 import { usePromptStore } from "../components/PromptDialog";
 import { useToast } from "../components/toast";
 import { useDetachStore } from "../features/floating/detachStore";
 import { closeFloat } from "../features/floating/floatClient";
 import "./BrowserPage.css";
-
-/** 地址栏输入归一化：补协议、兼容 // 与 localhost；已有协议原样保留 */
-function normalizeUrl(raw: string): string {
-  const s = raw.trim();
-  if (!s) return "";
-  if (/^(https?|file|about|data|mailto|ftp):/i.test(s)) return s;
-  if (s.startsWith("//")) return `https:${s}`;
-  // 本地调试地址默认 http，其它默认 https
-  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(s)) return `http://${s}`;
-  return `https://${s}`;
-}
 
 /**
  * 内置浏览器页（/browser/:menu/:name）：
@@ -51,6 +40,8 @@ export function BrowserPage() {
   const [navState, setNavState] = useState({ canBack: false, canForward: false });
   // 主动导航后的短暂窗口：避免轮询把加载中的旧 URL 写回地址栏
   const urlSyncHoldUntil = useRef(0);
+  // 轮询请求序号：丢弃过期响应，避免旧 URL 覆盖新 URL
+  const navSeqRef = useRef(0);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const knownTabsRef = useRef<string[]>([]);
 
@@ -73,6 +64,12 @@ export function BrowserPage() {
     if (addressFocused.current) return;
     setAddress(activeTab?.url ?? "");
   }, [activeTabId, activeTab?.url]);
+
+  // 标签切换/新开标签：给 attach 与首次导航留出时间，期间不把 about:blank 回写
+  useEffect(() => {
+    if (!activeTabId) return;
+    urlSyncHoldUntil.current = Date.now() + 1500;
+  }, [activeTabId]);
 
   // 询问运行形态：只有窗口模式 + Windows 才尝试原生嵌入
   useEffect(() => {
@@ -101,17 +98,23 @@ export function BrowserPage() {
   /** 读取原生页面的真实 URL 与前进/后退状态，并回写地址栏 */
   const refreshNavState = useCallback(async () => {
     if (!activeTabId) return;
+    const seq = ++navSeqRef.current;
     try {
       const r = await sendCommand("browser.state", { tab_id: activeTabId });
+      // 已有更新的轮询在途：丢弃本次过期响应
+      if (seq !== navSeqRef.current) return;
       const cb = !!r.can_back;
       const cf = !!r.can_forward;
       setNavState((prev) => (prev.canBack === cb && prev.canForward === cf ? prev : { canBack: cb, canForward: cf }));
       const url = typeof r.url === "string" ? r.url : "";
-      if (url && Date.now() >= urlSyncHoldUntil.current) {
-        const st = useBrowserStore.getState();
-        const tab = st.tabs.find((t) => t.id === activeTabId);
-        if (tab && tab.url !== url) st.syncTabUrl(activeTabId, url);
-      }
+      // 加载中、about:blank 与错误页不代表目标地址，不能回写覆盖标签 URL
+      if (r.is_loading === true) return;
+      if (!url || url === "about:blank") return;
+      if (/^(about:|chrome-error:\/\/|edge-error:\/\/)/i.test(url)) return;
+      if (Date.now() < urlSyncHoldUntil.current) return;
+      const st = useBrowserStore.getState();
+      const tab = st.tabs.find((t) => t.id === activeTabId);
+      if (tab && tab.url !== url) st.syncTabUrl(activeTabId, url);
     } catch {
       // 宿主尚未就绪/已释放：保持现状，下个轮询再试
     }

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.16"
+APP_VERSION = "3.1.17"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.17":
+"""
+内置浏览器地址与导航稳定性优化：
+1、统一地址规范化：链接工具与新建标签页输入的地址自动补全协议（localhost/127.0.0.1 默认 http，其余默认 https，兼容 // 与已有协议）
+2、浏览器状态新增 is_loading：加载中、about:blank 与浏览器错误页不再回写地址栏与标签 URL，修复地址栏被旧地址覆盖
+3、轮询增加请求序号校验，丢弃过期响应；切换或新开标签时短暂保留地址，避免首次加载期间地址被重置
+4、已打开标签停留在 about:blank 时，再次用工具打开会按配置地址自动恢复
+5、重写 README 中英文档并补充首页、工具箱、工作流与 Agent 等界面截图
+""",
     "v3.1.16":
 """
 Agent 工具路径与运行耗时优化：

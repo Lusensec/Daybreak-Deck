@@ -41,6 +41,17 @@ function makeTabId(menu: string, name: string): string {
   return `${menu}::${name}`;
 }
 
+/** 规范化用户/工具填写的地址：补全协议，空值返回空串 */
+export function normalizeUrl(raw: string): string {
+  const s = raw.trim();
+  if (!s) return "";
+  if (/^(https?|file|about|data|mailto|ftp):/i.test(s)) return s;
+  if (s.startsWith("//")) return `https:${s}`;
+  // 本地调试地址默认 http，其它默认 https
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(s)) return `http://${s}`;
+  return `https://${s}`;
+}
+
 /** 浏览器首页标签：固定在标签行首位，不可关闭 */
 function makeHomeTab(): BrowserTab {
   return {
@@ -59,13 +70,22 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   returnTo: "",
 
   openTab: (menu, name, url, returnTo) => {
+    url = normalizeUrl(url);
     // 空参数会生成 id 为 "::" 的幽灵标签（顶栏入口指向 /browser/ 且无法关闭对应页面），直接拒绝
     if (!menu || !name || !url) throw new Error("浏览器标签缺少菜单、工具名或 URL");
     const st = get();
     const id = makeTabId(menu, name);
     const existing = st.tabs.find((t) => t.id === id);
-    // 去重：已存在只激活，不重复添加
+    // 去重：已存在只激活，不重复添加；若上次停在 about:blank，用工具配置地址恢复
     if (existing) {
+      if (!existing.url || existing.url === "about:blank") {
+        const history = [url];
+        const tabs = st.tabs.map((t) =>
+          t.id === id ? { ...t, url, history, hIndex: 0 } : t,
+        );
+        set({ tabs, activeId: id });
+        return { ...existing, url, history, hIndex: 0 };
+      }
       if (st.activeId !== id) set({ activeId: id });
       return existing;
     }
@@ -84,6 +104,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
 
   /** 用当前窗口的新标签页打开任意链接（不绑定具体工具；外部打开走 shell.open_url） */
   openUrlTab: (url) => {
+    url = normalizeUrl(url);
     if (!url) throw new Error("新标签页缺少链接地址");
     const st = get();
     const used = new Set(

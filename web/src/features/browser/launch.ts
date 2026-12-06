@@ -1,6 +1,6 @@
 import { sendCommand } from "../../services/ws";
 import { useMenuStore } from "../menu/store";
-import { useBrowserStore } from "./store";
+import { normalizeUrl, useBrowserStore } from "./store";
 
 /** 启动参数：已知道具元数据时可直接传入，省一次菜单元数据查找 */
 export interface LaunchOptions { runType?: string; url?: string }
@@ -30,8 +30,9 @@ export async function launchTool(
   }
 
   if (runType === "链接打开") {
-    if (!url) throw new Error("该链接工具未配置 URL");
-    useBrowserStore.getState().openTab(menu, name, url);
+    const target = normalizeUrl(url);
+    if (!target) throw new Error("该链接工具未配置 URL");
+    useBrowserStore.getState().openTab(menu, name, target);
     navigate(`/browser/${encodeURIComponent(menu)}/${encodeURIComponent(name)}`);
     return { internal: true, message: `已在内置浏览器打开「${name}」` };
   }

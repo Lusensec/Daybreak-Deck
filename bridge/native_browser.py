@@ -614,7 +614,7 @@ def state(tab_id: str) -> dict:
     form = _require_form()
     with _LOCK:
         host = _HOSTS.get(tab_id)
-    out = {"url": "", "can_back": False, "can_forward": False}
+    out = {"url": "", "can_back": False, "can_forward": False, "is_loading": False}
     if host is None:
         return out
 
@@ -626,6 +626,7 @@ def state(tab_id: str) -> dict:
             out["url"] = core.Source or ""
             out["can_back"] = bool(core.CanGoBack)
             out["can_forward"] = bool(core.CanGoForward)
+            out["is_loading"] = bool(core.IsLoading)
         except Exception:
             pass
 
