@@ -15,10 +15,8 @@ import tempfile
 import threading
 from pathlib import Path
 
-_DEFAULT_MAX_STEPS = 12
-_DEFAULT_TIMEOUT = 120.0
-_MAX_TIMEOUT = 1800.0
-_MAX_STEPS = 100
+_DEFAULT_MAX_STEPS = 20
+_DEFAULT_TIMEOUT = 300.0
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -88,14 +86,14 @@ def _clamp_steps(value) -> int:
     number = _optional_int(value)
     if number is None:
         return _DEFAULT_MAX_STEPS
-    return max(1, min(_MAX_STEPS, number))
+    return max(1, number)
 
 
 def _clamp_timeout(value) -> float:
     number = _optional_float(value)
     if number is None:
         return _DEFAULT_TIMEOUT
-    return max(1.0, min(_MAX_TIMEOUT, number))
+    return max(1.0, number)
 
 
 def _tool_params(value) -> dict:

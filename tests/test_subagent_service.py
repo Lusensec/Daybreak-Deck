@@ -99,13 +99,19 @@ def test_bad_id_and_mode(iso_root):
     assert exc.value.code == "SUBAGENT_INVALID"
 
 
-def test_clamps_steps_and_timeout(iso_root):
+def test_no_upper_limit_for_steps_and_timeout(iso_root):
     item = subagent_service.save_subagent({
         "id": "x", "max_steps": 9999, "timeout": 99999, "temperature": 9,
     })
-    assert item["max_steps"] == subagent_service._MAX_STEPS
-    assert item["timeout"] == subagent_service._MAX_TIMEOUT
+    assert item["max_steps"] == 9999
+    assert item["timeout"] == 99999
     assert item["temperature"] == 2.0
+
+    item = subagent_service.save_subagent({
+        "id": "x", "max_steps": 0, "timeout": 0,
+    })
+    assert item["max_steps"] == 1
+    assert item["timeout"] == 1
 
 
 def test_corrupt_config_is_ignored(iso_root):

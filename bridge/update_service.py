@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.19"
+APP_VERSION = "3.1.20"
 
 #: 默认更新源（GitHub）；用户可在「工具箱设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.20":
+"""
+子 Agent 默认参数与上限调整：
+1、最大步数默认值由 12 提升到 20，超时默认值由 120 秒提升到 300 秒
+2、取消最大步数 100 与超时 1800 秒的硬上限，仅保留不小于 1 的下限
+3、节点参数覆盖与子 Agent 管理界面的默认值提示同步更新
+""",
     "v3.1.19":
 """
 提示词优化结果与变量校验修正：

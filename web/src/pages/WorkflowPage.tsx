@@ -4888,7 +4888,7 @@ function AgentForm({ data, onChange }: {
                         <span className="wf-plugin-type">integer</span>
                         <input className="wf-input wf-input--sm" type="number" min={1} step={1}
                           value={overrides.max_steps == null ? "" : String(overrides.max_steps)}
-                          placeholder={String(config?.max_steps ?? 12)}
+                          placeholder={String(config?.max_steps ?? 20)}
                           onChange={(e) => setSubagentParam(id, "max_steps",
                             e.target.value === "" ? "" : Math.max(1, Math.trunc(Number(e.target.value) || 1)))} />
                       </div>
@@ -4897,7 +4897,7 @@ function AgentForm({ data, onChange }: {
                         <span className="wf-plugin-type">number</span>
                         <input className="wf-input wf-input--sm" type="number" min={1} step={10}
                           value={overrides.timeout == null ? "" : String(overrides.timeout)}
-                          placeholder={String(config?.timeout ?? 120)}
+                          placeholder={String(config?.timeout ?? 300)}
                           onChange={(e) => setSubagentParam(id, "timeout",
                             e.target.value === "" ? "" : Math.max(1, Math.trunc(Number(e.target.value) || 1)))} />
                       </div>
@@ -5672,9 +5672,9 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
         ? null : Math.max(1, Math.trunc(Number(draft.max_tokens) || 1)),
       reasoning_effort: draft.reasoning_effort,
       max_steps: draft.max_steps === ""
-        ? 12 : Math.max(1, Math.trunc(Number(draft.max_steps) || 1)),
+        ? 20 : Math.max(1, Math.trunc(Number(draft.max_steps) || 1)),
       timeout: draft.timeout === ""
-        ? 120 : Math.max(1, Math.trunc(Number(draft.timeout) || 1)),
+        ? 300 : Math.max(1, Math.trunc(Number(draft.timeout) || 1)),
       tools_mode: draft.tools_mode,
       // 继承模式下后端会忽略 tools，但保留自定义选择，方便切回时恢复
       tools: draft.tools,
@@ -5958,13 +5958,13 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
                     <AiRow name="max_steps" label="最大步数" type="integer">
                       <input className="wf-input wf-input--sm" type="number" min={1} step={1}
                         value={draft.max_steps}
-                        placeholder="12"
+                        placeholder="20"
                         onChange={(e) => patch({ max_steps: e.target.value })} />
                     </AiRow>
                     <AiRow name="timeout" label="超时（秒）" type="number">
                       <input className="wf-input wf-input--sm" type="number" min={1} step={10}
                         value={draft.timeout}
-                        placeholder="120"
+                        placeholder="300"
                         onChange={(e) => patch({ timeout: e.target.value })} />
                     </AiRow>
                   </div>
