@@ -14,7 +14,7 @@ interface ToastItem {
 
 interface ToastStore {
   items: ToastItem[];
-  push: (kind: ToastKind, text: string) => void;
+  push: (kind: ToastKind, text: string, ttl?: number) => void;
   remove: (id: number) => void;
 }
 
@@ -23,10 +23,10 @@ const TOAST_TTL = 3600; // 自动消失毫秒
 
 export const useToastStore = create<ToastStore>((set) => ({
   items: [],
-  push: (kind, text) => {
+  push: (kind, text, ttl) => {
     const id = ++_seq;
     set((s) => ({ items: [...s.items.slice(-4), { id, kind, text }] })); // 最多堆叠 5 条
-    setTimeout(() => set((s) => ({ items: s.items.filter((i) => i.id !== id) })), TOAST_TTL);
+    setTimeout(() => set((s) => ({ items: s.items.filter((i) => i.id !== id) })), ttl ?? TOAST_TTL);
   },
   remove: (id) => set((s) => ({ items: s.items.filter((i) => i.id !== id) })),
 }));
@@ -40,7 +40,7 @@ export function useToast() {
   return useMemo(
     () => ({
       ok: (t: string) => push("ok", t),
-      err: (t: string) => push("err", t),
+      err: (t: string, ttl?: number) => push("err", t, ttl),
       info: (t: string) => push("info", t),
     }),
     [push],

@@ -7,6 +7,7 @@ import { ToolIcon } from "./ToolIcon";
 import { useToast } from "./toast";
 import { useSettingsModal } from "../store/settingsModal";
 import { useMenuStore } from "../features/menu/store";
+import { BROWSER_HOME_URL } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeChoice } from "../theme/ThemeProvider";
@@ -41,6 +42,16 @@ const LLM_DEFAULTS: LlmConfig = {
 };
 
 type McpInfo = { endpoint?: string; token?: string; tools?: string[]; tool_count?: number };
+
+/** 默认浏览器首页 URL 归一化：补协议、兼容 // 与 localhost；空串回落默认首页 */
+function normalizeHomeUrl(raw: string): string {
+  const s = raw.trim();
+  if (!s) return BROWSER_HOME_URL;
+  if (/^(https?|file|about|data|mailto|ftp):/i.test(s)) return s;
+  if (s.startsWith("//")) return `https:${s}`;
+  if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(s)) return `http://${s}`;
+  return `https://${s}`;
+}
 
 /** 更新检查的固定 GitHub 仓库（「更新设置」已无仓库配置 UI；
  *  必须与 bridge/update_service.DEFAULT_REPO 保持一致 —— 后端回退链的最终兜底）。 */
@@ -100,6 +111,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [closeToTray, setCloseToTray] = useState<boolean | null>(null);
   // 「允许调试内置浏览器网页」：原生 WebView2 的 AreDevToolsEnabled + 右键「调试页面…」
   const [browserDevtools, setBrowserDevtools] = useState<boolean | null>(null);
+  // 「默认浏览器首页」：内置浏览器固定「首页」标签打开的网址（browser_home_url）
+  const [browserHomeUrl, setBrowserHomeUrl] = useState(BROWSER_HOME_URL);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -487,13 +500,19 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (!open) return;
     sendCommand("settings.get", {})
       .then((r) => {
-        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean };
+        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string };
         setCloseToTray(Boolean(cfg.close_to_tray));
         setBrowserDevtools(Boolean(cfg.browser_devtools));
+        setBrowserHomeUrl(
+          typeof cfg.browser_home_url === "string" && cfg.browser_home_url.trim()
+            ? cfg.browser_home_url
+            : BROWSER_HOME_URL,
+        );
       })
       .catch(() => {
         setCloseToTray(false);
         setBrowserDevtools(false);
+        setBrowserHomeUrl(BROWSER_HOME_URL);
       });
   }, [open]);
 
@@ -553,6 +572,15 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }, next
       ? "已允许调试内置浏览器（网页右键菜单将出现「调试页面…」）"
       : "已关闭内置浏览器调试");
+  }
+
+  /** 默认浏览器首页地址（browser_home_url 存桥接侧 config/settings.json，保存后首页标签立即切换） */
+  async function saveBrowserHomeUrl() {
+    const url = normalizeHomeUrl(browserHomeUrl);
+    await run(async () => {
+      await sendCommand("settings.set", { browser_home_url: url });
+      setBrowserHomeUrl(url);
+    }, `默认浏览器首页已设为：${url}`);
   }
 
   function patchLlm(patch: Partial<LlmConfig>) {
@@ -749,6 +777,38 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     />
                     <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
                   </label>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">默认浏览器首页</div>
+                    <div className="settings-row__desc">
+                      设置浏览器标签行固定「首页」标签打开的网址；保存后立即生效，已打开的首页标签会切换到新地址。留空将恢复默认首页。
+                    </div>
+                  </div>
+                  <div className="settings-row__ctrl settings-url">
+                    <input
+                      type="text"
+                      value={browserHomeUrl}
+                      placeholder={BROWSER_HOME_URL}
+                      spellCheck={false}
+                      autoComplete="off"
+                      onChange={(e) => setBrowserHomeUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          void saveBrowserHomeUrl();
+                        }
+                      }}
+                      title="默认浏览器首页网址"
+                    />
+                    <button
+                      className="form-btn primary"
+                      disabled={busy}
+                      onClick={() => void saveBrowserHomeUrl()}
+                    >
+                      保存
+                    </button>
+                  </div>
                 </div>
               </section>
             </div>

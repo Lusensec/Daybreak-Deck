@@ -39,7 +39,15 @@
 .toast--info { border-left-color: var(--accent); }
 .toast--info > svg { color: var(--accent); }
 
-.toast__text { flex: 1 1 auto; overflow-wrap: break-word; }
+.toast__text {
+  flex: 1 1 auto;
+  overflow-wrap: break-word;
+  /* 校验等详情提示支持逐条换行；过多时在提示框内滚动，避免撑出视口 */
+  white-space: pre-wrap;
+  line-height: 1.55;
+  max-height: 45vh;
+  overflow-y: auto;
+}
 .toast__close {
   flex: 0 0 auto;
   display: inline-flex;

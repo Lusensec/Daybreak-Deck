@@ -10,7 +10,7 @@ import { confirmOpen } from "./ConfirmDialog";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
 import { detachToFloat, closeFloat } from "../features/floating/floatClient";
-import { useBrowserStore, type BrowserTab } from "../features/browser/store";
+import { useBrowserStore, BROWSER_HOME_ID, type BrowserTab } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
 
 /** 右键菜单目标：动态菜单栏 或 导航栏按钮 */
@@ -596,13 +596,17 @@ function BrowserTabsRow({ rowRef, tabs }: {
   }
 
   function closeTab(tab: BrowserTab) {
+    // 首页标签固定在首位，不可关闭
+    if (tab.id === BROWSER_HOME_ID) return;
     // 该标签若已拖出为独立子窗口，关闭标签时一并收起（否则会留下还在显示网页的孤儿窗口）
     closeFloat(`browser::${tab.id}`);
     // 先记住关闭前是否激活：closeTab 会改写 activeId，关闭后再判断就晚了
     const wasActive = tab.menu === route.menu && tab.name === route.name;
     const st = useBrowserStore.getState();
     const r = st.closeTab(tab.id);
-    if (r.remaining === 0) {
+    // 关闭后已无非首页标签 → 返回打开浏览器前的来源页（首页标签保留）
+    const remainingToolTabs = useBrowserStore.getState().tabs.filter((t) => t.id !== BROWSER_HOME_ID).length;
+    if (remainingToolTabs === 0 && wasActive) {
       restoreToolCanvasState(st.returnTo);
       navigate(st.returnTo || "/");
       return;
@@ -630,6 +634,7 @@ function BrowserTabsRow({ rowRef, tabs }: {
             key={tab.id}
             tab={tab}
             active={active}
+            pinned={tab.id === BROWSER_HOME_ID}
             barRef={rowRef}
             onOpen={() => openTab(tab)}
             onClose={() => closeTab(tab)}
@@ -640,16 +645,20 @@ function BrowserTabsRow({ rowRef, tabs }: {
   );
 }
 
-/** 浏览器标签（v2.3.2）：点击切换；拖出标签栏 → 独立子窗口（窗口内嵌原生 WebView2 显示该网页）。 */
-function BrowserTabButton({ tab, active, barRef, onOpen, onClose }: {
+/** 浏览器标签（v2.3.2）：点击切换；拖出标签栏 → 独立子窗口（窗口内嵌原生 WebView2 显示该网页）。
+ *  pinned：固定在首位的首页标签 —— 不可拖动脱离、不可关闭。 */
+function BrowserTabButton({ tab, active, pinned, barRef, onOpen, onClose }: {
   tab: BrowserTab;
   active: boolean;
+  pinned?: boolean;
   barRef: React.RefObject<HTMLElement | null>;
   onOpen: () => void;
   onClose: () => void;
 }) {
   const key = `browser::${tab.id}`;
-  const detached = useDetachStore((s) => key in s.detached);
+  // Hook 必须无条件调用；pinned 标签恒为非脱离态
+  const detachedStored = useDetachStore((s) => key in s.detached);
+  const detached = !pinned && detachedStored;
   const { startDrag, suppressClick, ghost, hoverMe } = useDetachDrag({
     name: tab.name,
     key,
@@ -675,18 +684,21 @@ function BrowserTabButton({ tab, active, barRef, onOpen, onClose }: {
       className={
         "browser-tab" +
         (active ? " is-active" : "") +
-        (detached ? " browser-tab--detached" : "")
+        (detached ? " browser-tab--detached" : "") +
+        (pinned ? " browser-tab--pinned" : "")
       }
     >
       <button
         className={"nav-bar-row__btn" + (active ? " active" : "") + (hoverMe ? " drop-target" : "")}
-        data-detach-btn={key}
+        data-detach-btn={pinned ? undefined : key}
         title={
-          detached
-            ? `${tab.url}\n已脱离为子窗口（点击仅切换到该标签页，子窗口保持不变；关闭子窗口或点页面内「还原」才会收回）`
-            : `${tab.url}\n拖动可脱离为子窗口`
+          pinned
+            ? "浏览器首页（https://cn.bing.com/）"
+            : detached
+              ? `${tab.url}\n已脱离为子窗口（点击仅切换到该标签页，子窗口保持不变；关闭子窗口或点页面内「还原」才会收回）`
+              : `${tab.url}\n拖动可脱离为子窗口`
         }
-        onPointerDown={startDrag}
+        onPointerDown={pinned ? undefined : startDrag}
         onClick={(e) => {
           if (suppressClick()) { e.preventDefault(); return; }
           // v2.3.27：已脱离的标签点击只切到该标签页（主窗口显示「已脱离」占位），
@@ -697,15 +709,20 @@ function BrowserTabButton({ tab, active, barRef, onOpen, onClose }: {
         {tab.name}
         {detached ? <span className="nav-link__detached-tag">已脱离</span> : null}
       </button>
-      <button
-        className="browser-tab__close"
-        title="关闭标签"
-        aria-label={`关闭标签 ${tab.name}`}
-        onClick={onClose}
-      >
-        <X size={11} />
-      </button>
-      {ghost}
+      {/* 首页标签不可关闭：不渲染 × 与 ghost */}
+      {pinned ? null : (
+        <>
+          <button
+            className="browser-tab__close"
+            title="关闭标签"
+            aria-label={`关闭标签 ${tab.name}`}
+            onClick={onClose}
+          >
+            <X size={11} />
+          </button>
+          {ghost}
+        </>
+      )}
     </span>
   );
 }

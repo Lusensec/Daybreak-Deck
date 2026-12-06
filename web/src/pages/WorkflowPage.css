@@ -283,21 +283,6 @@
 .wf-run-badge--failed { border-color: var(--error); color: var(--error); }
 .wf-run-badge--cancelled { border-color: var(--muted); color: var(--muted); }
 
-.wf-errors {
-  flex: 0 0 auto;
-  max-height: 96px;
-  margin: 8px 16px 0;
-  overflow: auto;
-  padding: 8px 11px;
-  border: 1px solid var(--error);
-  border-radius: 9px;
-  color: var(--error);
-  font-size: 12px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 /* ---- 列表 ---- */
 .wf-list {
   display: flex;

@@ -385,6 +385,20 @@
 .settings-row__desc { margin-top: 4px; font-size: 12px; line-height: 1.65; color: var(--muted); }
 .settings-row__ctrl { flex: 0 1 auto; }
 .settings-row__ctrl.radio-group { margin-bottom: 0; }
+/* 通用设置：默认浏览器首页 URL（输入框 + 保存按钮） */
+.settings-url { display: flex; align-items: center; gap: 8px; }
+.settings-url input {
+  width: 300px;
+  max-width: 46vw;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 13px;
+  font-family: var(--font-mono);
+}
+.settings-url input:focus { outline: none; border-color: var(--accent); }
 
 /* 开关（复选框形态） */
 .settings-switch { display: inline-flex; align-items: center; cursor: pointer; flex: 0 0 auto; margin-top: 2px; }

@@ -29,7 +29,11 @@ def iso_root(tmp_path, monkeypatch):
 
 
 def test_missing_file_defaults(iso_root):
-    assert settings_service.get_all() == {"close_to_tray": False, "browser_devtools": False}
+    assert settings_service.get_all() == {
+        "close_to_tray": False,
+        "browser_devtools": False,
+        "browser_home_url": "https://cn.bing.com/",
+    }
 
 
 def test_set_bool_roundtrip(iso_root):
@@ -49,6 +53,18 @@ def test_set_devtools_roundtrip(iso_root):
     assert settings_service.get_all()["browser_devtools"] is True
 
 
+def test_set_home_url_roundtrip(iso_root):
+    """browser_home_url 为非空字符串键，写入前去首尾空白。"""
+    r = settings_service.set({"browser_home_url": "  https://example.com/  "})
+    assert r["browser_home_url"] == "https://example.com/"
+    assert settings_service.get_all()["browser_home_url"] == "https://example.com/"
+    # 空字符串 / 非字符串拒绝
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"browser_home_url": "   "})
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"browser_home_url": 123})
+
+
 def test_set_rejects_invalid(iso_root):
     with pytest.raises(settings_service.SettingsError) as e1:
         settings_service.set({"close_to_tray": "true"})  # 字符串噪声拒绝
@@ -66,7 +82,11 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
     p = iso_root / "config" / "settings.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("{not json", encoding="utf-8")
-    assert settings_service.get_all() == {"close_to_tray": False, "browser_devtools": False}
+    assert settings_service.get_all() == {
+        "close_to_tray": False,
+        "browser_devtools": False,
+        "browser_home_url": "https://cn.bing.com/",
+    }
     # 损坏文件仍可被 set 覆盖修复
     assert settings_service.set({"close_to_tray": True})["close_to_tray"] is True
 

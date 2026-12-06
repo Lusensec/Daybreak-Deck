@@ -229,6 +229,8 @@
   flex: 0 0 auto;
 }
 .browser-tab .nav-bar-row__btn { padding-right: 22px; }
+/* 固定首页标签没有关闭按钮，不需要为 × 预留右侧内边距 */
+.browser-tab--pinned .nav-bar-row__btn { padding-right: 10px; }
 .browser-tab__close {
   position: absolute;
   right: 3px;

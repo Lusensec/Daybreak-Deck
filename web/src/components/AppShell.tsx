@@ -13,7 +13,7 @@ import { ConfirmDialogHost } from "./ConfirmDialog";
 import { useSettingsModal } from "../store/settingsModal";
 import { bindMenuEvents, useMenuStore, isFixedVisible } from "../features/menu/store";
 import { FIXED_MENUS } from "../features/menu/fixedMenus";
-import { useBrowserStore } from "../features/browser/store";
+import { useBrowserStore, BROWSER_MENU, BROWSER_HOME_NAME } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
 import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
@@ -113,11 +113,15 @@ export default function AppShell() {
   const [fixedCtx, setFixedCtx] = useState<CtxState | null>(null);
   // 顶部菜单栏/导航栏空白处右键 → 新增入口
   const [blankCtx, setBlankCtx] = useState<CtxState | null>(null);
-  // 内置浏览器的已打开标签：存在标签时才在顶栏出现「浏览器」入口。
+  // 内置浏览器常驻入口：有激活标签时指向激活标签，否则指向默认首页标签。
   // 该入口是普通 NavLink —— 不参与拖出脱离、不写 config.json（纯 UI 状态）。
   const browserTabs = useBrowserStore((s) => s.tabs);
   const browserActiveId = useBrowserStore((s) => s.activeId);
   const browserTab = browserTabs.find((t) => t.id === browserActiveId) ?? browserTabs[0];
+  // 浏览器顶栏入口的跳转地址：有标签指向激活标签，否则指向默认首页标签
+  const browserTo = browserTab
+    ? `/browser/${encodeURIComponent(browserTab.menu)}/${encodeURIComponent(browserTab.name)}`
+    : `/browser/${encodeURIComponent(BROWSER_MENU)}/${encodeURIComponent(BROWSER_HOME_NAME)}`;
   // 「工作流」入口回到上次停留的工作流页面（与其它顶部菜单记忆上次导航页一致）
   const workflowTabId = useWorkflowTabs((s) => s.activeId);
   const workflowTo = workflowEntryPath(workflowTabId);
@@ -392,11 +396,21 @@ export default function AppShell() {
       })
       .catch(() => {});
     // v2.0.15：关闭行为提示（X 按钮 tooltip）——设置即时生效，改键时经 settings.changed 同步
+    // browser_home_url：默认浏览器首页地址，同步到浏览器固定「首页」标签
+    const applyBrowserHomeUrl = (url?: unknown) => {
+      if (typeof url === "string" && url.trim()) useBrowserStore.getState().setHomeUrl(url.trim());
+    };
     sendCommand("settings.get", {})
-      .then((r) => setCloseToTray(Boolean((r as { close_to_tray?: boolean }).close_to_tray)))
+      .then((r) => {
+        const cfg = r as { close_to_tray?: boolean; browser_home_url?: string };
+        setCloseToTray(Boolean(cfg.close_to_tray));
+        applyBrowserHomeUrl(cfg.browser_home_url);
+      })
       .catch(() => {});
     const unsubSettings = subscribeEvent("settings.changed", (p) => {
-      setCloseToTray(Boolean((p as { close_to_tray?: boolean }).close_to_tray));
+      const cfg = p as { close_to_tray?: boolean; browser_home_url?: string };
+      setCloseToTray(Boolean(cfg.close_to_tray));
+      applyBrowserHomeUrl(cfg.browser_home_url);
     });
     return () => {
       disconnectBridge();
@@ -460,6 +474,25 @@ export default function AppShell() {
               onCtx={(e, name) => setFixedCtx({ x: e.clientX, y: e.clientY, target: { kind: "menu", name } })}
             />
           ) : null}
+          {/* 内置浏览器入口（常驻，位于首页与工作流之间）：指向激活标签，否则指向默认首页标签，
+              便于从任意页面一键切回。固定顺序、不可拖拽、不参与脱离子窗口（普通 NavLink，不经过 FixedNavButton）。 */}
+          <NavLink
+            to={browserTo}
+            className={
+              "nav-link" + (location.pathname.startsWith("/browser") ? " active" : "")
+            }
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
+            title="内置浏览器（有激活标签指向激活标签，否则打开首页）"
+            onClick={(e) => {
+              e.preventDefault();
+              void (async () => {
+                if (await confirmLeaveWorkflow()) navigate(browserTo);
+              })();
+            }}
+          >
+            浏览器
+          </NavLink>
           {/* 固定入口「工作流」：独立路由 /workflows，不参与拖出脱离、不写 config.json */}
           <NavLink
             to={workflowTo}
@@ -477,28 +510,6 @@ export default function AppShell() {
           >
             工作流
           </NavLink>
-          {/* 内置浏览器入口（有标签时才显示）：指向当前激活标签，便于从任意页面一键切回。
-              固定顺序、不可拖拽、不参与脱离子窗口（普通 NavLink，不经过 FixedNavButton）。 */}
-          {browserTab ? (
-            <NavLink
-              to={`/browser/${encodeURIComponent(browserTab.menu)}/${encodeURIComponent(browserTab.name)}`}
-              className={
-                "nav-link" + (location.pathname.startsWith("/browser") ? " active" : "")
-              }
-              draggable={false}
-              onDragStart={(e) => e.preventDefault()}
-              title="内置浏览器（已打开的链接工具）"
-              onClick={(e) => {
-                e.preventDefault();
-                const to = `/browser/${encodeURIComponent(browserTab.menu)}/${encodeURIComponent(browserTab.name)}`;
-                void (async () => {
-                  if (await confirmLeaveWorkflow()) navigate(to);
-                })();
-              }}
-            >
-              浏览器
-            </NavLink>
-          ) : null}
           <DynamicMenuNav barRef={topBarRef} />
           {/* v2.2.1：显式拖动垫片 —— 顶栏中部（菜单按钮右侧 → 右侧窗口控件之间）的空白区
               可按住拖动窗口。用独立元素而非「放行 .menu-nav 容器」实现，是为了保住 v2.1.2 的修复：

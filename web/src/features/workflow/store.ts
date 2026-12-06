@@ -586,13 +586,10 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     if (!target) return ["当前没有打开的工作流"];
     try {
       const r = await sendCommand("workflow.validate", { workflow: target });
-      const errors = (Array.isArray(r.errors) ? r.errors : []).map(String);
-      set({ errors });
-      return errors;
+      // 校验结果由调用方以右上角 toast 详情展示，不写入 errors（避免画布顶部再出现红色面板）
+      return (Array.isArray(r.errors) ? r.errors : []).map(String);
     } catch (e) {
-      const msg = `校验失败：${errorText(e)}`;
-      set({ errors: [msg] });
-      return [msg];
+      return [`校验失败：${errorText(e)}`];
     }
   },
 

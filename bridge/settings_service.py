@@ -6,6 +6,8 @@
   browser_devtools 「允许调试内置浏览器网页」——开启时原生 WebView2 的 AreDevToolsEnabled
                  为 True，且目标网页右键菜单追加「调试页面…」（打开 DevTools 窗口）。
                  默认 False；仅 Windows 窗口模式（原生 WebView2）生效。
+  browser_home_url 「默认浏览器首页」——内置浏览器固定「首页」标签打开的网址。
+                 默认 https://cn.bing.com/；保存后立即生效。
 
 设计对齐 shortcut_service / menu_service：
   - 相对项目根（frozen → exe 旁；开发 → 仓库根），set_root 供测试隔离
@@ -33,6 +35,7 @@ _SETTINGS_PATH = _PROJECT_ROOT / "config" / "settings.json"
 _DEFAULTS: Dict[str, Any] = {
     "close_to_tray": False,
     "browser_devtools": False,
+    "browser_home_url": "https://cn.bing.com/",
 }
 
 
@@ -88,6 +91,10 @@ def _coerce(key: str, value: Any) -> Any:
         if not isinstance(value, bool):
             raise SettingsError("SETTINGS_INVALID", f"设置项 {key} 需要布尔值")
         return value
+    if isinstance(default, str):
+        if not isinstance(value, str) or not value.strip():
+            raise SettingsError("SETTINGS_INVALID", f"设置项 {key} 需要非空字符串")
+        return value.strip()
     return value
 
 

@@ -607,13 +607,36 @@ function insertAtCursor(
 }
 
 
+/** 工作流 store 的 errors 统一走右上角详情 toast：多条逐行列出，8 秒后自动消失。
+ *  校验错误由调用方直接弹 toast（不写入 errors），这里覆盖加载/保存/运行等其余错误。 */
+function useWorkflowErrorToast() {
+  const errors = useWorkflowStore((s) => s.errors);
+  const toast = useToast();
+  const lastSig = useRef("");
+  useEffect(() => {
+    if (errors.length === 0) {
+      lastSig.current = "";
+      return;
+    }
+    const sig = errors.join("\n");
+    if (sig === lastSig.current) return; // 同一批错误只提示一次
+    lastSig.current = sig;
+    toast.err(
+      errors.length > 1
+        ? `操作失败（${errors.length} 项）：\n${errors.map((e) => `• ${e}`).join("\n")}`
+        : errors[0],
+      8000,
+    );
+  }, [errors, toast]);
+}
+
 /** ============ 工作流列表（/workflows） ============ */
 export function WorkflowListPage() {
   const navigate = useNavigate();
   const toast = useToast();
+  useWorkflowErrorToast();
   const list = useWorkflowStore((s) => s.list);
   const loading = useWorkflowStore((s) => s.loading);
-  const errors = useWorkflowStore((s) => s.errors);
   const loadList = useWorkflowStore((s) => s.loadList);
   const create = useWorkflowStore((s) => s.create);
   const rename = useWorkflowStore((s) => s.rename);
@@ -676,10 +699,7 @@ export function WorkflowListPage() {
     setBusy(true);
     const wf = await create(newName.trim() || "未命名工作流");
     setBusy(false);
-    if (!wf) {
-      toast.err("新建工作流失败");
-      return;
-    }
+    if (!wf) return; // 详细失败原因由 errors → 右上角 toast 统一提示
     setCreating(false);
     toast.ok(`已创建工作流「${wf.name}」`);
     void openWorkflow(wf.id, wf.name);
@@ -692,8 +712,6 @@ export function WorkflowListPage() {
     if (ok) {
       useWorkflowTabs.getState().rename(item.id, nn);
       toast.ok(`已重命名为「${nn}」`);
-    } else {
-      toast.err("重命名失败");
     }
   }
 
@@ -715,8 +733,6 @@ export function WorkflowListPage() {
     if (ok) {
       toast.ok(`已删除工作流「${delTarget.name || "未命名工作流"}」`);
       void loadSchedules();
-    } else {
-      toast.err("删除失败");
     }
   }
 
@@ -733,12 +749,6 @@ export function WorkflowListPage() {
           <Plus size={14} /> 新建工作流
         </button>
       </div>
-
-      {errors.length ? (
-        <div className="wf-errors">
-          {errors.map((e, i) => <div key={i}>{e}</div>)}
-        </div>
-      ) : null}
 
       <div className="wf-list">
         {loading && list.length === 0 ? (
@@ -935,6 +945,7 @@ export function WorkflowEditorPage() {
   const loadLatestRun = useWorkflowStore((s) => s.loadLatestRun);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState("");
+  useWorkflowErrorToast();
 
   useEffect(() => {
     let alive = true;
@@ -1054,7 +1065,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const dirty = useWorkflowStore((s) => s.dirty);
   const revision = useWorkflowStore((s) => s.revision);
   const saveState = useWorkflowStore((s) => s.saveState);
-  const errors = useWorkflowStore((s) => s.errors);
   const markDirty = useWorkflowStore((s) => s.markDirty);
   const saveCurrent = useWorkflowStore((s) => s.saveCurrent);
   const validateCurrent = useWorkflowStore((s) => s.validateCurrent);
@@ -1427,7 +1437,17 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       name: wf.name, nodes: wf.nodes, edges: wf.edges, viewport: wf.viewport,
     });
     if (ok) toast.ok("工作流已保存");
-    else toast.err("保存失败，请查看错误信息");
+    // 失败详情由 errors → 右上角 toast 统一提示；仅无错误对象时兜底
+    else if (useWorkflowStore.getState().errors.length === 0) toast.err("保存失败，请查看错误信息");
+  }
+
+  /** 校验失败：右上角 toast 直接展示全部错误详情（不再占用画布顶部红色面板） */
+  function toastValidationErrors(errs: string[], fallback = "校验未通过") {
+    const list = errs.length ? errs : [fallback];
+    const text = list.length > 1
+      ? `校验未通过（${list.length} 项）：\n${list.map((e) => `• ${e}`).join("\n")}`
+      : `校验未通过：${list[0]}`;
+    toast.err(text, 8000);
   }
 
   async function handleValidate() {
@@ -1435,7 +1455,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     if (!base) return;
     const errs = await validateCurrent(buildWorkflow(base));
     if (errs.length === 0) toast.ok("校验通过");
-    else toast.err(errs[0] || "校验未通过");
+    else toastValidationErrors(errs);
   }
 
   async function handleRun() {
@@ -1448,13 +1468,14 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       // 运行前校验（环、缺失节点、工具引用失效等）
       const errs = await validateCurrent(wf);
       if (errs.length > 0) {
-        toast.err(errs[0] || "校验未通过，无法运行");
+        toastValidationErrors(errs, "校验未通过，无法运行");
         return;
       }
       // 自动保存可能是 1 秒防抖中的最新状态：运行前强制落盘
       const flushed = await flushAutoSave();
       if (!flushed && useWorkflowStore.getState().dirty) {
-        toast.err("自动保存失败，无法运行");
+        const saveErr = useWorkflowStore.getState().saveError;
+        toast.err(saveErr ? `自动保存失败，无法运行：${saveErr}` : "自动保存失败，无法运行");
         return;
       }
       // 开始节点声明了变量 → 先弹出运行参数（支持多个开始节点，按变量名去重）
@@ -1470,7 +1491,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         return;
       }
       const ok = await startRun(base.id);
-      if (!ok) toast.err(useWorkflowStore.getState().errors[0] || "启动运行失败，请查看错误信息");
+      // 失败详情由 errors → 右上角 toast 统一提示；仅无错误对象时兜底
+      if (!ok && useWorkflowStore.getState().errors.length === 0) {
+        toast.err("启动运行失败，请查看错误信息");
+      }
     } finally {
       setRunBusy(false);
     }
@@ -1480,7 +1504,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     const base = useWorkflowStore.getState().current;
     if (!base) return;
     const ok = await startRun(base.id, inputs);
-    if (!ok) toast.err(useWorkflowStore.getState().errors[0] || "启动运行失败，请查看错误信息");
+    // 失败详情由 errors → 右上角 toast 统一提示；仅无错误对象时兜底
+    if (!ok && useWorkflowStore.getState().errors.length === 0) {
+      toast.err("启动运行失败，请查看错误信息");
+    }
   }
 
   async function handleStop() {
@@ -1770,12 +1797,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   return (
     <div className="wf-page">
       <WorkflowTabBar />
-
-      {errors.length ? (
-        <div className="wf-errors">
-          {errors.map((e, i) => <div key={i}>{e}</div>)}
-        </div>
-      ) : null}
 
       <div className="wf-editor">
         <div className="wf-canvas" ref={canvasRef}>
@@ -8824,7 +8845,10 @@ function ScheduleDialog({ workflowId, startVars, onSaveWorkflow, onClose }: {
       if (onSaveWorkflow) {
         const saved = await onSaveWorkflow();
         if (!saved) {
-          toast.err("保存工作流失败，定时配置未保存");
+          // 失败详情由 errors → 右上角 toast 统一提示；仅无错误对象时兜底
+          if (useWorkflowStore.getState().errors.length === 0) {
+            toast.err("保存工作流失败，定时配置未保存");
+          }
           return;
         }
       }

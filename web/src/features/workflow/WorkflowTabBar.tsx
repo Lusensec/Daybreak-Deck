@@ -78,7 +78,8 @@ export function WorkflowTabBar() {
     const wf = await create(newName.trim() || "未命名工作流");
     setBusy(false);
     if (!wf) {
-      toast.err("新建工作流失败");
+      // 失败详情由 errors → 右上角 toast 统一提示；仅无错误对象时兜底
+      if (useWorkflowStore.getState().errors.length === 0) toast.err("新建工作流失败");
       return;
     }
     useWorkflowTabs.getState().ensure(wf.id, wf.name);

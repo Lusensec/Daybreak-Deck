@@ -3,6 +3,11 @@ import { create } from "zustand";
 /** 内置浏览器固定菜单名（路由 /browser/:menu/:name 的第一段） */
 export const BROWSER_MENU = "浏览器";
 
+/** 浏览器首页标签（固定在标签行首位，不可关闭） */
+export const BROWSER_HOME_NAME = "首页";
+export const BROWSER_HOME_URL = "https://cn.bing.com/";
+export const BROWSER_HOME_ID = `${BROWSER_MENU}::${BROWSER_HOME_NAME}`;
+
 /** 内置浏览器标签页 */
 export interface BrowserTab {
   id: string;      // `${menu}::${name}`
@@ -21,6 +26,8 @@ interface BrowserState {
   openUrlTab: (url: string) => BrowserTab;
   closeTab: (id: string) => { remaining: number; nextId: string };
   setActive: (id: string) => void;
+  /** 更新固定「首页」标签的地址（来自通用设置 browser_home_url） */
+  setHomeUrl: (url: string) => void;
   /** 地址栏跳转：只改 URL，标签身份（menu/name）不变 */
   updateTabUrl: (id: string, url: string) => void;
   /** 页面自行跳转（网页内点击链接等）后回写真实 URL：只更新地址，不写入应用内历史 */
@@ -34,8 +41,20 @@ function makeTabId(menu: string, name: string): string {
   return `${menu}::${name}`;
 }
 
+/** 浏览器首页标签：固定在标签行首位，不可关闭 */
+function makeHomeTab(): BrowserTab {
+  return {
+    id: BROWSER_HOME_ID,
+    menu: BROWSER_MENU,
+    name: BROWSER_HOME_NAME,
+    url: BROWSER_HOME_URL,
+    history: [BROWSER_HOME_URL],
+    hIndex: 0,
+  };
+}
+
 export const useBrowserStore = create<BrowserState>((set, get) => ({
-  tabs: [],
+  tabs: [makeHomeTab()],
   activeId: "",
   returnTo: "",
 
@@ -52,8 +71,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     }
     const tab: BrowserTab = { id, menu, name, url, history: [url], hIndex: 0 };
     // 首个标签：记录返回路径（传入优先；否则取当前路径，已在浏览器页则回首页）
+    // 首页标签常驻，判定「首个标签」需排除首页标签
     let nextReturnTo = st.returnTo;
-    if (st.tabs.length === 0) {
+    const hasToolTab = st.tabs.some((t) => t.id !== BROWSER_HOME_ID);
+    if (!hasToolTab) {
       const fallback = window.location.pathname;
       nextReturnTo = returnTo ?? (fallback.startsWith("/browser") ? "/" : fallback);
     }
@@ -80,7 +101,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
       hIndex: 0,
     };
     let nextReturnTo = st.returnTo;
-    if (st.tabs.length === 0) {
+    // 首页标签常驻，判定「首个标签」需排除首页标签
+    const hasToolTab = st.tabs.some((t) => t.id !== BROWSER_HOME_ID);
+    if (!hasToolTab) {
       const fallback = window.location.pathname;
       nextReturnTo = fallback.startsWith("/browser") ? "/" : fallback;
     }
@@ -90,6 +113,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
 
   closeTab: (id) => {
     const st = get();
+    // 首页标签固定在首位，不可关闭
+    if (id === BROWSER_HOME_ID) return { remaining: st.tabs.length, nextId: st.activeId };
     const idx = st.tabs.findIndex((t) => t.id === id);
     if (idx < 0) return { remaining: st.tabs.length, nextId: st.activeId };
 
@@ -110,6 +135,18 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   },
 
   setActive: (id) => set({ activeId: id }),
+
+  setHomeUrl: (url) => {
+    if (!url) return;
+    set((st) => ({
+      tabs: st.tabs.map((t) =>
+        t.id === BROWSER_HOME_ID && t.url !== url
+          // 首页地址变更 = 一次全新打开：清空该标签的应用内历史
+          ? { ...t, url, history: [url], hIndex: 0 }
+          : t,
+      ),
+    }));
+  },
 
   updateTabUrl: (id, url) => {
     if (!id || !url) return;
