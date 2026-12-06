@@ -12,16 +12,56 @@ Daybreak Deck brings local tools, web entries, scripts, workflows, and AI agents
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](web/)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/Lusensec/Daybreak-Deck/blob/main/LICENSE)
 
-## Features
+![Daybreak Deck home](docs/screenshots/home.png)
 
-- **Three-level menus**: menu → navigation → tool, all defined in `config.json`. Edit the file or restart to reorganize—no code changes required.
-- **Tool entries**: local executables, scripts, folders, URLs, and an embedded WebView2 browser. Add, remove, and reorder tools directly in the app.
-- **Workflow canvas**: arrange tool and AI nodes on an infinite canvas, then chain multiple tools into repeatable flows.
-- **AI agents**: per-node model configuration with support for multiple OpenAI-compatible providers, extendable through MCP and Skills.
+## Why Daybreak Deck
+
+- **One surface for every entry point**: local executables, scripts, folders, web links, and embedded browser tabs live on menu-driven tool canvases.
+- **Configuration is the UI**: menus, navigation, and tools come from `config.json`. Edit the file, restart, or manage them in-app—no code changes.
+- **Tools work together**: a visual workflow canvas chains tools and AI nodes into repeatable flows with variables, conditions, loops, concurrency, and schedules.
+- **AI that actually acts**: Agent nodes bind models, tools, MCP servers, skills, knowledge bases, and a workspace to operate your machine and browser.
+- **Local-first**: menus, logs, and run data stay on your machine; AI requests go straight to the provider configured per node.
+
+## Organize Your Workbench
+
+![Tool canvas](docs/screenshots/tools.png)
+
+- **Three-level menus**: menu → navigation → tool, with colors and visibility defined in configuration.
+- **Five launch modes**: open directly, run as a command, open a folder, open a link, or download a link.
+- **Tool cards**: remarks, icons, right-click rename/path/launch-mode editing, drag-to-reorder, and pinning to the home page.
+- **Embedded browser**: link tools open in in-app WebView2 tabs with multiple tabs, an address bar, and detach-to-window support.
+- **Search and detach**: search menus from the sidebar; drag menus or navigation bars out into floating windows.
+
+## Visual Workflows
+
+![Workflow canvas](docs/screenshots/workflow-editor.png)
+
+- **Rich node set**: start/end, code execution (Python / Node), IF selector, loop, batch, variable aggregation, async tasks.
+- **Tool and AI nodes**: tool, command, HTTP request, delay, AI chat, image / video / audio models, and a full browser automation set (open, wait, click, type, extract, run JS, screenshot).
+- **Canvas interaction**: infinite canvas, zoom and pan, box selection, batch unlink/delete, minimap, grid snapping, and 1-second debounced auto-save.
+- **Orchestration**: global and per-canvas variables (`${global.x}` / `${local.x}`), calling other workflows with input/output mapping, scheduled runs, and run logs.
+
+## Per-node AI Agents
+
+![Agent node configuration](docs/screenshots/workflow-agent.png)
+
+- **Model flexibility**: any OpenAI-compatible provider, with per-node overrides for model, endpoint, key, temperature, and output limits.
+- **Composable capabilities**: enable local file I/O, command execution, browser automation, plugins, MCP servers, skills, and knowledge bases per node.
 - **Skill community**: browse SkillHub rankings, search, install, and update community skills in one click.
-- **Global hotkeys**: bind shortcuts to launch frequently used tools.
-- **System tray**: stay resident in the tray, with quick open and exit from the context menu.
-- **Local-first**: menus, logs, and runtime data stay on your machine; AI requests go directly to the provider configured for each node.
+- **Sub-agents**: register sub-agents globally and expose them to a parent agent as tools, with depth, cycle, and timeout guards.
+- **Observability**: per-node run logs and durations, expandable in place and locatable on disk; failures surface full details in a toast.
+
+## Global Variables and Reuse
+
+- **Global variables** shared across workflows (endpoints, tokens, common parameters) with name and type validation.
+- **Local variables** owned by each workflow; loop, batch, and other sub-canvases inherit them from the parent.
+- **Variable picker** inserts global, local, or upstream node variables into parameters, conditions, and input mappings.
+
+## Workbench Settings
+
+![Workbench settings](docs/screenshots/settings.png)
+
+Menus, navigation, tools, AI models, hotkeys, updates, and general options are managed in one place, with light / dark / system themes and minimize-to-tray support.
 
 ## Installation
 
