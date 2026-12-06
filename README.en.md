@@ -6,7 +6,7 @@ Daybreak Deck brings local tools, web entries, scripts, workflows, and AI agents
 
 [中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-v3.1.20-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
+[![Version](https://img.shields.io/badge/version-v3.1.21-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](web/)
@@ -69,10 +69,10 @@ Download from [GitHub Releases](https://github.com/Lusensec/Daybreak-Deck/releas
 
 | Artifact | Description |
 | --- | --- |
-| `Daybreak-Deck-<version>-win-setup.exe` | Installer. Installs to `%LOCALAPPDATA%\DaybreakToolbox` by default; no admin rights required. |
+| `Daybreak-Deck-<version>-win-setup.exe` | Installer. Installs to `%LOCALAPPDATA%\DaybreakDeck` by default; no admin rights required. |
 | `Daybreak-Deck-<version>-win-x64.zip` | Portable build. Extract and run `DaybreakDeck.exe`. |
 
-The install directory is shared with previous versions. Upgrades automatically remove the old `DaybreakToolbox.exe` and shortcuts while preserving your existing `config/`.
+The installer uses a new product directory and AppId. It performs a fresh install and does not migrate data from older directories.
 
 ## Run from Source
 

@@ -3,8 +3,8 @@
 ; 本地构建（可选）：先 pnpm build + PyInstaller --onedir 出 dist\DaybreakDeck\，再 ISCC 本文件。
 ;
 ; 设计要点：
-;  - 沿用旧版 AppId 与默认安装目录 %LOCALAPPDATA%\DaybreakToolbox，保证 3.1.4 及更早版本可原地升级、配置不丢
-;  - 升级时清理旧版 DaybreakToolbox.exe、旧开始菜单目录与旧桌面快捷方式
+;  - 新产品身份：使用全新的 AppId 与默认安装目录 %LOCALAPPDATA%\DaybreakDeck
+;  - 不沿用旧品牌目录，不做旧数据迁移，全新安装
 ;  - 产物：Daybreak-Deck-<AppVersion>-win-setup.exe（per-user 安装，卸载项在 HKCU）
 
 ; 版本常量来自 _defines.inc（CI 构建前覆盖写入当前 tag；本地构建直接改该文件）。
@@ -15,12 +15,12 @@
 #define DistDir    "..\..\dist\DaybreakDeck"
 
 [Setup]
-AppId={{9C7D5E2A-4B1F-4C6E-8A3D-B2E7F05A1C48}}
+AppId={{34D47D38-67E6-459B-8907-E1176F896578}}
 AppName=破晓工作台
 AppVersion={#AppVerNum}
 AppVerName=破晓工作台 {#AppVersion}
 AppPublisher=Lusensec
-DefaultDirName={localappdata}\DaybreakToolbox
+DefaultDirName={localappdata}\DaybreakDeck
 DefaultGroupName=破晓工作台
 OutputDir=out
 OutputBaseFilename=Daybreak-Deck-{#AppVersion}-win-setup
@@ -52,11 +52,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "data\*,config\*,daybreak.log,daybreak.log.*"
 
 [InstallDelete]
-; 3.1.5 品牌升级：清理旧版可执行文件、旧开始菜单目录与旧桌面快捷方式。
-; AppId 与安装目录保持不变，用户 config/ 与 data/ 不受影响。
-Type: files; Name: "{app}\DaybreakToolbox.exe"
-Type: files; Name: "{autodesktop}\Daybreak Toolbox.lnk"
-Type: filesandordirs; Name: "{autoprograms}\Daybreak Toolbox"
+; 新产品使用全新 AppId 与安装目录，无需清理旧品牌文件。
 
 [Icons]
 Name: "{group}\破晓工作台"; Filename: "{app}\DaybreakDeck.exe"

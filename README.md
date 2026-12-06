@@ -6,7 +6,7 @@
 
 [English](README.en.md)
 
-[![版本](https://img.shields.io/badge/version-v3.1.20-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
+[![版本](https://img.shields.io/badge/version-v3.1.21-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](web/)
@@ -69,10 +69,10 @@
 
 | 产物 | 说明 |
 | --- | --- |
-| `Daybreak-Deck-<版本>-win-setup.exe` | 安装版，默认装到 `%LOCALAPPDATA%\DaybreakToolbox`，无需管理员权限 |
-| `Daybreak-Deck-<版本>-win-x64.zip` | 绿色版，解压后运行 `DaybreakDeck.exe` |
+| `Daybreak-Deck-<版本>-win-setup.exe` | 安装版，默认装到 `%LOCALAPPDATA%\DaybreakDeck`，无需管理员权限 |
+| `Daybreak-Deck-<version>-win-x64.zip` | 绿色版，解压后运行 `DaybreakDeck.exe` |
 
-安装目录与旧版保持一致，升级时自动清理旧的 `DaybreakToolbox.exe` 和旧快捷方式，原有 `config/` 配置不会丢失。
+安装版使用全新的产品目录与 AppId，全新安装，不迁移旧目录数据。
 
 ## 从源码运行
 

@@ -29,7 +29,6 @@ web/.vite/
 
 # PyInstaller 打包产物（根级）
 /dist/
-/DaybreakToolbox*
 /DaybreakDeck*
 packaging/out/
 # 原始高清 logo（1024×1024，仅本地留档；线上用 web/public 的 128px 压缩版）
@@ -40,8 +39,6 @@ packaging/logo-src/
 
 # 本地 Release 打包产物
 packaging/*.zip
-Daybreak-Toolbox-*.zip
-Daybreak-Toolbox-*.exe
 Daybreak-Deck-*.zip
 Daybreak-Deck-*.exe
 daybreak.log

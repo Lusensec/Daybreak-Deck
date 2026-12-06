@@ -43,8 +43,8 @@ python -m PyInstaller --name DaybreakDeck --clean --noconfirm ^
 ```
 
 - 版本号写 `packaging\windows\_defines.inc`；产物在 `packaging\windows\out\Daybreak-Deck-<版本>-win-setup.exe`。
-- 安装目录沿用 `%LOCALAPPDATA%\DaybreakToolbox`，AppId 保持不变，保证旧版本可原地升级。
-- 安装包排除 `data\`、`config\` 与日志；升级时自动清理旧版 `DaybreakToolbox.exe` 和旧快捷方式。
+- 安装目录为 `%LOCALAPPDATA%\DaybreakDeck`，使用全新的 AppId，按新产品独立安装。
+- 安装包排除 `data\`、`config\` 与日志；首次启动自动生成 `config/` 与 `data/`。
 
 ## 运行行为（打包版）
 

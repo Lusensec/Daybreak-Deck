@@ -1050,7 +1050,7 @@ def test_llm_node_interpolates_prompt_and_returns_content(iso_root, monkeypatch)
 
 
 def test_llm_node_requires_own_config(iso_root):
-    """AI 对话节点不再回退工具箱设置：缺少节点自己的接口配置时直接失败。"""
+    """AI 对话节点不再回退工作台设置：缺少节点自己的接口配置时直接失败。"""
     nodes = [
         _node("s", "start"),
         _node("a", "llm", prompt="你好"),
