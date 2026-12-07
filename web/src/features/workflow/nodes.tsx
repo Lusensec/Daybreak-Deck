@@ -972,10 +972,11 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
             />
           ) : <Icon size={13} />}
           <span className="wf-node__label">{cardLabel}</span>
-          {refMissing || varRefMissing ? (
-            <span className="wf-node__badge">
-              {refMissing ? (type === "plugin" ? "插件失效" : "引用失效") : "变量失效"}
-            </span>
+          {refMissing ? (
+            <span className="wf-node__badge">{type === "plugin" ? "插件失效" : "引用失效"}</span>
+          ) : null}
+          {varRefMissing ? (
+            <span className="wf-node__dot" title="包含失效的变量引用（引用的上游节点已删除），展开运行面板查看标红的变量" />
           ) : null}
         </div>
         <div className="wf-node__summary">{summary}</div>

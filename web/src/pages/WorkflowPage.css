@@ -938,6 +938,15 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   font-weight: 400;
   white-space: nowrap;
 }
+/* 变量引用失效提示：只显示小圆点，hover 出 tooltip，不显示文字 */
+.wf-node__dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--error);
+  cursor: help;
+}
 .wf-node__summary {
   margin-top: 4px;
   color: var(--muted);

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.22"
+APP_VERSION = "3.1.23"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.23":
+"""
+工作流节点失效提示优化：
+1、变量引用失效的节点不再显示「变量失效」文字标签，改为节点标题旁的小圆点
+2、hover 圆点显示说明（引用的上游节点已删除，展开运行面板查看标红的变量），减少画布干扰
+3、插件/引用失效仍保留文字标签，两类提示互不影响
+""",
     "v3.1.22":
 """
 HTTP 请求工具与工作流变量引用校验：
