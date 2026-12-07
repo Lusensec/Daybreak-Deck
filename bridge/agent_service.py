@@ -71,6 +71,7 @@ _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9_-]")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 _HTTP_TIMEOUT_DEFAULT = 30.0
 _HTTP_TIMEOUT_MAX = 60.0
+_BROWSER_TOOL_TIMEOUT_MAX = 30.0
 _HTTP_MAX_BYTES = 1024 * 1024
 _HTTP_MAX_REDIRECTS = 3
 _HTTP_BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
@@ -1164,8 +1165,10 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
     if browser_name == "browser_open":
         url = _require_str(args, "url")
         browser_automation.ensure_session(tab_id, url)
+        # 单工具超时：页面加载不再占用 Agent 全部剩余时间
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
         info = browser_automation.navigate(
-            tab_id, url, timeout=remaining, cancel_event=cancel_event)
+            tab_id, url, timeout=timeout, cancel_event=cancel_event)
         info = info if isinstance(info, dict) else {}
         return {"url": str(info.get("url") or url),
                 "title": str(info.get("title") or "")}
@@ -1173,34 +1176,42 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         selector = _require_str(args, "selector")
         visible = args.get("visible")
         visible = True if visible is None else bool(visible)
+        # 单工具超时：与 browser_extract 一致，避免非匹配选择器空轮询占满 Agent 全部剩余时间
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
         browser_automation.wait_element(
-            tab_id, selector, timeout=remaining, visible=visible,
+            tab_id, selector, timeout=timeout, visible=visible,
             cancel_event=cancel_event)
         return {"found": True, "selector": selector}
     if browser_name == "browser_click":
         selector = _require_str(args, "selector")
+        # 单工具超时：避免非匹配选择器在剩余全部时间内空轮询挂起
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
         browser_automation.click(
             tab_id, selector, use_cdp=bool(args.get("use_cdp", False)),
-            timeout=remaining, cancel_event=cancel_event)
+            timeout=timeout, cancel_event=cancel_event)
         return {"ok": True}
     if browser_name == "browser_input":
         selector = _require_str(args, "selector")
         text = args.get("text")
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
         browser_automation.type_text(
             tab_id, selector, "" if text is None else str(text),
-            timeout=remaining, cancel_event=cancel_event)
+            timeout=timeout, cancel_event=cancel_event)
         return {"ok": True}
     if browser_name == "browser_extract":
         selector = _require_str(args, "selector")
         mode = str(args.get("mode") or "text").strip().lower()
         attr = str(args.get("attr") or "").strip()
+        # 单工具超时：读取型 extract 不占用 Agent 全部剩余时间，避免非匹配选择器长时间挂起
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
         result = browser_automation.extract(
-            tab_id, selector, mode=mode, attr=attr, timeout=remaining)
+            tab_id, selector, mode=mode, attr=attr, timeout=timeout)
         value = result.get("value") if isinstance(result, dict) else result
         return {"value": value}
     if browser_name == "browser_js":
         script = _require_str(args, "script")
-        return {"result": browser_automation.eval_js(tab_id, script, timeout=remaining)}
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        return {"result": browser_automation.eval_js(tab_id, script, timeout=timeout)}
     if browser_name == "browser_screenshot":
         rel = (Path("data") / "workflows" / "screenshots"
                / _safe_segment(ctx.get("workflow_id"))
@@ -1208,8 +1219,10 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
                / f"agent-{int(ctx.get('step_no') or 1)}.png")
         target = workflow_service.project_root() / rel
         target.parent.mkdir(parents=True, exist_ok=True)
+        # 单工具超时：截图（CDP 捕获）不再占用 Agent 全部剩余时间
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
         browser_automation.screenshot(
-            tab_id, str(target), timeout=remaining,
+            tab_id, str(target), timeout=timeout,
             full_page=bool(args.get("full_page", False)),
             cancel_event=cancel_event)
         return {

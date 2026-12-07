@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.23"
+APP_VERSION = "3.1.24"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.24":
+"""
+浏览器工具单步超时与选择器校验：
+1、Agent 浏览器工具（open/wait/click/input/extract/js/screenshot）单步超时统一钳到 30 秒，不再占用 Agent 全部剩余时间
+2、browser_extract 等待元素出现设 10 秒上限，避免非匹配选择器在 Agent 剩余时间内空轮询挂起
+3、新增 CSS 选择器校验：长度上限 200、括号配平、拒绝反斜杠转义引号，命中即抛 BAD_SELECTOR 让 Agent 明确重构造
+4、补全对应单元测试
+""",
     "v3.1.23":
 """
 工作流节点失效提示优化：

@@ -69,6 +69,49 @@ def _js_literal(value: Any) -> str:
     return json.dumps(value if isinstance(value, str) else str(value), ensure_ascii=False)
 
 
+_SELECTOR_MAX_LEN = 200
+_SELECTOR_PAIRS = {"(": ")", "[": "]", "{": "}"}
+_SELECTOR_CLOSERS = {")", "]", "}"}
+_EXTRACT_WAIT_CAP = 10.0
+
+
+def _validate_selector(selector: Any, tab_id: str) -> str:
+    """校验 CSS 选择器，对畸形/过复杂选择器快速失败，避免 querySelector 抛异常或长时间空轮询。
+
+    纯逻辑检查，不做任何原生调用；可跨平台直接测试。命中即抛 BAD_SELECTOR（fatal），
+    让 Agent 收到明确错误观察并重新构造选择器。
+    """
+    sel = str(selector or "").strip()
+    if not sel:
+        raise BrowserAutomationError("BAD_SELECTOR", f"选择器为空 (tab={tab_id})")
+    if len(sel) > _SELECTOR_MAX_LEN:
+        raise BrowserAutomationError(
+            "BAD_SELECTOR",
+            f"选择器过长（{len(sel)} 字符，上限 {_SELECTOR_MAX_LEN}），请简化 (tab={tab_id}, selector={sel})",
+        )
+    # 括号 / 方括号 / 花括号配平检查：不配平的选择器令 querySelector 抛语法异常
+    depth = 0
+    for ch in sel:
+        if ch in _SELECTOR_PAIRS:
+            depth += 1
+        elif ch in _SELECTOR_CLOSERS:
+            depth -= 1
+            if depth < 0:
+                break
+    if depth != 0:
+        raise BrowserAutomationError(
+            "BAD_SELECTOR",
+            f"选择器括号不配平，请检查 (tab={tab_id}, selector={sel})",
+        )
+    # 模型常把属性选择器里的引号过度转义成 \" 传给工具，导致 querySelector 匹配失败或异常
+    if '\\"' in sel or "\\'" in sel:
+        raise BrowserAutomationError(
+            "BAD_SELECTOR",
+            f"选择器包含反斜杠转义引号，请改用普通引号（如 a[href='x']）(tab={tab_id}, selector={sel})",
+        )
+    return sel
+
+
 # ---- Task 等待：UI 线程发起，调用线程阻塞 ----
 
 def _wait_task(task, timeout_ms: int) -> bool:
@@ -519,6 +562,7 @@ def extract(
 ) -> dict:
     """提取元素文本 / 属性 / 内部 HTML，返回 {"value": ...}。"""
     _require_supported()
+    selector = _validate_selector(selector, tab_id)
     if mode not in ("text", "attr", "html"):
         raise BrowserAutomationError(
             "BAD_MODE", f"提取模式无效: {mode!r} (tab={tab_id})"
@@ -529,7 +573,9 @@ def extract(
         )
     _ms(timeout)
     deadline = time.monotonic() + float(timeout)
-    wait_element(tab_id, selector, timeout=timeout, visible=False)
+    # 读取型操作：为元素出现设一个有界等待，避免非匹配选择器在剩余全部时间内空轮询挂起
+    wait_element(tab_id, selector, timeout=min(float(timeout), _EXTRACT_WAIT_CAP),
+                 visible=False)
     sel = _js_literal(selector)
     if mode == "html":
         expr = "el.innerHTML"

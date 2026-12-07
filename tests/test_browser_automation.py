@@ -53,6 +53,67 @@ def test_js_literal_escapes_embedded_quotes():
 
 
 @pytest.mark.parametrize(
+    "sel",
+    [
+        "#a",
+        "a[href='x']",
+        'a[data-x="1"]',
+        "a[href*=\"works-overall\"], a[href*=\"analysis\"]",
+        ".recent-works-wrap table tr",
+    ],
+)
+def test_validate_selector_accepts_valid(sel):
+    assert ba._validate_selector(sel, "t1") == sel.strip()
+
+
+@pytest.mark.parametrize(
+    "sel,reason",
+    [
+        ("", "empty"),
+        ("   ", "blank"),
+        ("a[href=", "unbalanced-open"),
+        ("a]", "unbalanced-close"),
+        (r'a[href*=\"x\"]', "escaped-quote"),
+        ("a" * 250, "too-long"),
+    ],
+)
+def test_validate_selector_rejects_malformed(sel, reason):
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba._validate_selector(sel, "t1")
+    assert e.value.code == "BAD_SELECTOR"
+
+
+def test_extract_caps_wait_to_extract_cap(monkeypatch):
+    """extract 内部对元素出现的等待被钳到 _EXTRACT_WAIT_CAP，不再吃满整个 timeout。"""
+    captured = {}
+
+    def _fake_wait(tab_id, selector, timeout=30, visible=True, **_kw):
+        captured["wait_timeout"] = timeout
+        return {"found": True, "visible": True}
+
+    def _fake_eval(tab_id, script, timeout=30):
+        return "v"
+
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    monkeypatch.setattr(ba, "wait_element", _fake_wait)
+    monkeypatch.setattr(ba, "eval_js", _fake_eval)
+    ba.extract("t1", "#a", timeout=300)
+    assert captured["wait_timeout"] == ba._EXTRACT_WAIT_CAP
+
+
+def test_extract_rejects_malformed_selector_before_wait(monkeypatch):
+    """畸形选择器在进入 wait 之前即快速失败。"""
+    calls = []
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    monkeypatch.setattr(ba, "wait_element", lambda *a, **k: calls.append(1))
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba.extract("t1", r'a[href*=\"x\"]', timeout=30)
+    assert e.value.code == "BAD_SELECTOR"
+    assert not calls
+
+
+
+@pytest.mark.parametrize(
     "raw,expected",
     [
         (None, None),
