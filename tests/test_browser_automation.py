@@ -112,6 +112,43 @@ def test_extract_rejects_malformed_selector_before_wait(monkeypatch):
     assert not calls
 
 
+@pytest.mark.parametrize(
+    "title,text,expect",
+    [
+        ("Bad Request", "HTTP Error 400. A request header field is too long.", True),
+        ("cn.bing.com", "HTTP Error 400. A request header field is too long.", True),
+        ("", "HTTP Error 400. A request header field is too long.", True),
+        ("", "This site can't be reached", True),
+        ("", "ERR_CONNECTION_RESET", True),
+        ("Not Found", "", True),
+        ("", "正常页面内容，搜索结果若干条", False),
+        ("Bing", "Search results about python", False),
+    ],
+)
+def test_detect_http_error(title, text, expect):
+    assert bool(ba._detect_http_error(title, text)) is expect
+
+
+def test_detect_http_error_rejects_numbered_title_with_long_body():
+    """标题以状态码开头但正文很长（正常文章）时不误判。"""
+    assert ba._detect_http_error("404 Not Found: A History", "x" * 3000) == ""
+
+
+def test_raise_on_http_error_raises_nav_http_error(monkeypatch):
+    monkeypatch.setattr(ba, "eval_js", lambda *a, **k: "HTTP Error 400. A request header field is too long.")
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba._raise_on_http_error(
+            "t1", "https://cn.bing.com/search?q=x",
+            {"title": "Bad Request"}, 5)
+    assert e.value.code == "NAV_HTTP_ERROR"
+    assert "400" in e.value.message
+
+
+def test_raise_on_http_error_passes_normal_page(monkeypatch):
+    monkeypatch.setattr(ba, "eval_js", lambda *a, **k: "正常页面内容")
+    ba._raise_on_http_error("t1", "https://example.com", {"title": "Example"}, 5)
+
+
 
 @pytest.mark.parametrize(
     "raw,expected",

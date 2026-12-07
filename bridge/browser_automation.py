@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -361,6 +362,68 @@ def _cancelled(cancel_event, tab_id: str) -> bool:
     return False
 
 
+# ---- HTTP 错误页识别 ----
+# 站点（如必应）在请求头过长/限流时会返回 400 等错误页；navigate 只等 readyState=complete
+# 会把这类错误页当成功，导致 Agent 随后对不存在的元素空等。这里做内容级识别。
+_HTTP_ERROR_BODY_RE = re.compile(
+    r"(?i)(?:"
+    r"http error \d{3}\b|"
+    r"request header field is too long|"
+    r"this site can.?t be reached|"
+    r"this page isn.?t working|"
+    r"\berr_(?:connection|name_not_resolved|timed_out|internet_disconnected|ssl|"
+    r"address_unreachable|cert|empty_response|aborted|network_changed|"
+    r"proxy_connection_failed)\w*"
+    r")"
+)
+_HTTP_ERROR_TITLES = {
+    "bad request", "forbidden", "not found", "unauthorized",
+    "internal server error", "service unavailable", "bad gateway",
+    "gateway timeout", "too many requests", "method not allowed",
+}
+_HTTP_ERROR_TITLE_CODE_RE = re.compile(r"^\s*(\d{3})\s*(?:[-–:]\s*)?(.*)$")
+_HTTP_ERROR_CODES = {
+    "400", "401", "403", "404", "405", "408", "410", "429", "500", "502", "503", "504",
+}
+
+
+def _detect_http_error(title: str, text: str) -> str:
+    """内容级识别 HTTP/浏览器错误页，命中返回可读片段，否则返回空串。"""
+    t = (title or "").strip()
+    body = (text or "").strip()
+    if _HTTP_ERROR_BODY_RE.search(body[:1000]):
+        return body[:200].replace("\n", " ")
+    low = t.lower()
+    if low in _HTTP_ERROR_TITLES:
+        return t + (f" · {body[:120]}".replace("\n", " ") if body else "")
+    code = _HTTP_ERROR_TITLE_CODE_RE.match(t)
+    # 仅当正文很短时才采信“标题以状态码开头”，避免误伤标题含数字的正常长文
+    if code and code.group(1) in _HTTP_ERROR_CODES and len(body) < 2000:
+        return t + (f" · {body[:120]}".replace("\n", " ") if body else "")
+    return ""
+
+
+def _raise_on_http_error(tab_id: str, url: str, info: dict, timeout: float) -> None:
+    """导航完成后检查是否为错误页，是则抛 NAV_HTTP_ERROR 让上层立即感知失败。"""
+    title = str((info or {}).get("title") or "")
+    text = ""
+    try:
+        raw = eval_js(
+            tab_id,
+            "(() => { const b = document.body; return b ? b.innerText.slice(0, 800) : ''; })()",
+            timeout=max(0.2, timeout),
+        )
+        text = raw if isinstance(raw, str) else ""
+    except BrowserAutomationError:
+        text = ""
+    detail = _detect_http_error(title, text)
+    if detail:
+        raise BrowserAutomationError(
+            "NAV_HTTP_ERROR",
+            f"页面加载到错误页：{detail} (tab={tab_id}, url={url})",
+        )
+
+
 def navigate(tab_id: str, url: str, timeout: float = 30, cancel_event=None,
              preserve_visible: bool = False) -> dict:
     """导航到 URL 并轮询等待 document.readyState == complete。
@@ -401,7 +464,11 @@ def navigate(tab_id: str, url: str, timeout: float = 30, cancel_event=None,
         except Exception:
             pass
         if state == "complete" and holder.get("src"):
-            return get_page_info(tab_id)
+            info = get_page_info(tab_id)
+            # 错误页（如必应 400 请求头过长）也算加载完成，必须显式识别，避免上层空等元素
+            _raise_on_http_error(
+                tab_id, url, info, timeout=max(0.2, deadline - time.monotonic()))
+            return info
         time.sleep(0.2)
     raise BrowserAutomationError(
         "NAV_TIMEOUT", f"页面加载超时 (tab={tab_id}, url={url}, {timeout}s)"

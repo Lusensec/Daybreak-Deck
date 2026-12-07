@@ -1333,3 +1333,54 @@ def test_missing_skill_raises(iso_root):
             chat_fn=lambda messages, **kwargs: {},
         )
     assert exc.value.code == "SKILL_NOT_FOUND"
+
+
+# ---- 无进展 / 重复动作 / browser_js 包装 / 子 Agent 超时 ----
+
+def test_wrap_browser_script_wraps_top_level_return():
+    wrapped = agent_service._wrap_browser_script(
+        "const items = document.querySelectorAll('li');\nreturn items.length;")
+    assert wrapped.startswith("(() => {")
+    assert wrapped.rstrip().endswith("})()")
+    assert "return items.length;" in wrapped
+
+
+def test_wrap_browser_script_keeps_expression_and_iife():
+    assert agent_service._wrap_browser_script("document.title") == "document.title"
+    iife = "(() => { return document.title; })()"
+    assert agent_service._wrap_browser_script(iife) == iife
+
+
+@pytest.mark.parametrize(
+    "name,result,expect",
+    [
+        ("browser_open", {"url": "https://x", "title": ""}, True),
+        ("browser_open", {"url": "https://x", "title": "首页"}, False),
+        ("browser_extract", {"value": None}, True),
+        ("browser_extract", {"value": "文本"}, False),
+        ("browser_js", {"result": None}, True),
+        ("browser_js", {"result": 3}, False),
+        ("browser_click", {"ok": True}, False),
+        ("browser_screenshot", {"path": "a.png"}, False),
+    ],
+)
+def test_browser_call_unproductive(name, result, expect):
+    assert agent_service._browser_call_unproductive(name, result) is expect
+
+
+def test_clamp_subagent_timeout_caps_and_bounds():
+    limit = agent_service._SUBAGENT_TIMEOUT_MAX
+    # 配置 3000s → 被单次上限截断
+    assert agent_service._clamp_subagent_timeout(10000, 3000) == limit
+    # 父级剩余时间更小 → 取父级剩余时间
+    assert agent_service._clamp_subagent_timeout(120, 3000) == 120
+    # 配置缺省 → 跟随父级剩余时间（且不超过上限）
+    assert agent_service._clamp_subagent_timeout(50, None) == 50
+
+
+def test_tool_signature_same_args_different_order():
+    a = agent_service._tool_signature("browser_open", {"a": 1, "b": 2})
+    b = agent_service._tool_signature("browser_open", {"b": 2, "a": 1})
+    assert a == b
+    assert a != agent_service._tool_signature("browser_open", {"a": 1, "b": 3})
+

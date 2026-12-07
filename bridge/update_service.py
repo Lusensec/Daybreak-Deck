@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.24"
+APP_VERSION = "3.1.25"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,16 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.25":
+"""
+Agent 死循环防护与浏览器错误页识别：
+1、子 Agent 单次执行超时钳制到 600 秒上限，避免一次调用占满父级全部预算
+2、无进展死循环检测：同名同参工具最近 12 步内重复 6 次、浏览器读取类工具连续 10 次无有效结果均判定为死循环并中止（AGENT_LOOP_DETECTED / AGENT_NO_PROGRESS）
+3、已超时/失败的子 Agent 加入本次运行黑名单，禁止静默重复调用
+4、browser_js 自动包裹含顶层 return 的脚本为 IIFE（WebView2 脚本求值下顶层 return 是语法错误，模型常误判为成功）
+5、navigate 完成后内容级识别 HTTP 错误页（4xx/5xx、必应请求头过长、Chromium err_* 等），命中即抛 NAV_HTTP_ERROR 让 Agent 立即感知失败
+6、原生浏览器预览在节点属性面板（.wf-props）打开时自动隐藏，避免 WinForms 子窗口盖住属性面板
+""",
     "v3.1.24":
 """
 浏览器工具单步超时与选择器校验：

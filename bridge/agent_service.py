@@ -72,6 +72,13 @@ _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 _HTTP_TIMEOUT_DEFAULT = 30.0
 _HTTP_TIMEOUT_MAX = 60.0
 _BROWSER_TOOL_TIMEOUT_MAX = 30.0
+# 子 Agent 单次执行超时上限：避免一次调用占满父级全部预算（如 50 分钟空转）
+_SUBAGENT_TIMEOUT_MAX = 600.0
+# 无进展检测：相同工具+参数在窗口内重复次数上限
+_REPEAT_SIGNATURE_LIMIT = 6
+_REPEAT_WINDOW = 12
+# 浏览器读取类工具连续无有效结果的次数上限
+_UNPRODUCTIVE_BROWSER_LIMIT = 10
 _HTTP_MAX_BYTES = 1024 * 1024
 _HTTP_MAX_REDIRECTS = 3
 _HTTP_BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
@@ -1157,6 +1164,55 @@ def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, r
     raise RuntimeError(f"未知内置工具：{name}")
 
 
+def _wrap_browser_script(script: str) -> str:
+    """把含顶层 return 的脚本包进自执行函数。
+
+    CoreWebView2.ExecuteScriptAsync 以脚本（而非函数体）求值，顶层 return 属于语法错误，
+    会产生一个恒为 null 的结果，模型误以为执行成功而反复重试。此处自动包裹，兼容两种写法。
+    """
+    text = str(script or "").strip()
+    if not text:
+        return text
+    # 已经是函数/自执行表达式，保持原样
+    if text.startswith("(function") or text.startswith("(()") or text.startswith(
+            "(async") or text.startswith("function "):
+        return text
+    # 存在顶层 return（行首出现 return）时包进 IIFE
+    if re.search(r"(?m)^\s*return\b", text):
+        return f"(() => {{\n{text}\n}})()"
+    return text
+
+
+def _browser_call_unproductive(browser_name: str, result) -> bool:
+    """判断读取类浏览器工具是否"没拿到任何有效内容"（用于无进展检测）。"""
+    if not isinstance(result, dict):
+        return result in (None, "")
+    if browser_name == "browser_open":
+        return not str(result.get("title") or "").strip()
+    if browser_name == "browser_extract":
+        return result.get("value") in (None, "")
+    if browser_name == "browser_js":
+        return result.get("result") in (None, "")
+    if browser_name == "browser_screenshot":
+        return not result.get("path")
+    return False
+
+
+def _tool_signature(name: str, args) -> str:
+    """工具调用签名：同名同参视为重复调用。"""
+    try:
+        payload = json.dumps(args, ensure_ascii=False, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        payload = str(args)
+    return f"{name}|{payload}"
+
+
+def _clamp_subagent_timeout(tool_timeout: float, configured) -> float:
+    """子 Agent 超时：受父级剩余时间与配置共同约束，并加上单次上限。"""
+    value = _float_or(configured, float(tool_timeout))
+    return min(float(tool_timeout), value, _SUBAGENT_TIMEOUT_MAX)
+
+
 def _run_browser_tool(browser_name: str, args: dict, remaining: float,
                       cancel_event, tab_id: str, ctx: dict):
     """执行浏览器工具；错误抛异常，由上层转成 error observation。"""
@@ -1211,7 +1267,15 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
     if browser_name == "browser_js":
         script = _require_str(args, "script")
         timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
-        return {"result": browser_automation.eval_js(tab_id, script, timeout=timeout)}
+        value = browser_automation.eval_js(
+            tab_id, _wrap_browser_script(script), timeout=timeout)
+        if value is None:
+            return {
+                "result": None,
+                "note": "脚本执行完成但没有返回值；若需 return，请写成自执行函数："
+                        "(() => { ... return x; })()",
+            }
+        return {"result": value}
     if browser_name == "browser_screenshot":
         rel = (Path("data") / "workflows" / "screenshots"
                / _safe_segment(ctx.get("workflow_id"))
@@ -1643,6 +1707,9 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
 
         params_cfg = data.get("subagent_params")
 
+        # 本次运行中已超时/失败的子 Agent：禁止静默重复调用，避免一个接一个地空转
+        failed_subagents: set = set()
+
         def _run_subagent(entry: dict, args: dict, tool_timeout: float) -> dict:
             """执行一次子 Agent 调用，返回摘要；usage 由调用方合并到父级。"""
             config = entry.get("config") if isinstance(entry.get("config"), dict) else {}
@@ -1650,8 +1717,17 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             task = str(args.get("task") or "").strip()
             if not task:
                 raise RuntimeError("子 Agent 调用缺少 task 参数")
+            if sid and sid in failed_subagents:
+                raise RuntimeError(
+                    f"子 Agent「{sid}」在本次运行中已超时/失败，禁止重复调用；"
+                    "请改用其他策略或直接完成当前任务")
             if subagent_runner is not None:
-                return subagent_runner(entry, args, tool_timeout)
+                try:
+                    return subagent_runner(entry, args, tool_timeout)
+                except Exception as e:  # noqa: BLE001
+                    if getattr(e, "code", "") != "NODE_CANCELLED" and sid:
+                        failed_subagents.add(sid)
+                    raise
             child_depth = int(depth) + 1
             if child_depth > _MAX_SUBAGENT_DEPTH:
                 raise RuntimeError(f"子 Agent 嵌套深度超过上限 {_MAX_SUBAGENT_DEPTH}")
@@ -1698,9 +1774,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             if isinstance(config.get("tool_params"), dict):
                 child_params.update(config["tool_params"])
 
-            child_timeout = min(
-                float(tool_timeout),
-                _float_or(_pick("timeout", tool_timeout), tool_timeout))
+            child_timeout = _clamp_subagent_timeout(
+                float(tool_timeout), _pick("timeout", tool_timeout))
             child_data = {
                 "prompt": child_prompt,
                 "system_prompt": str(config.get("system_prompt") or ""),
@@ -1743,8 +1818,12 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 # 取消必须向上传播，其余子 Agent 错误转成工具 observation
                 if e.code == "NODE_CANCELLED":
                     raise
+                if sid:
+                    failed_subagents.add(sid)
                 raise RuntimeError(e.message or str(e) or "子 Agent 执行失败") from None
             except Exception as e:  # noqa: BLE001
+                if sid:
+                    failed_subagents.add(sid)
                 raise RuntimeError(f"子 Agent 执行失败：{e}") from None
             return {
                 "content": str(child.get("content") or ""),
@@ -1761,6 +1840,12 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         final_model = model
         truncated = False
         ctx = {"workflow_id": workflow_id, "run_id": run_id}
+        recent_sigs: list = []
+        browser_streak = 0
+
+        def _abort_no_progress(code: str, message: str) -> None:
+            _emit_terminal("agent_error", code=code, message=message)
+            raise AgentError(code, message)
 
         for round_no in range(1, max_steps + 1):
             _check_cancel()
@@ -1854,6 +1939,17 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                                      "content": _serialize({"error": error_text})})
                     continue
 
+                # 重复动作检测：同名同参在最近窗口内出现过多，判定无进展并中止
+                sig = _tool_signature(name, args)
+                recent_sigs.append(sig)
+                if len(recent_sigs) > _REPEAT_WINDOW:
+                    recent_sigs.pop(0)
+                if recent_sigs.count(sig) >= _REPEAT_SIGNATURE_LIMIT:
+                    _abort_no_progress(
+                        "AGENT_LOOP_DETECTED",
+                        f"工具 {name} 以相同参数重复调用 {_REPEAT_SIGNATURE_LIMIT} 次，"
+                        "判定为无进展死循环，已中止")
+
                 tool_timeout = _remaining()
                 tool_started = time.monotonic()
                 _emit("tool_start", round=round_no, name=name,
@@ -1902,8 +1998,27 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     })
                     messages.append({"role": "tool", "tool_call_id": call_id,
                                      "content": _serialize({"error": error_text})})
+                    if entry.get("kind") == "browser":
+                        browser_streak += 1
+                        if browser_streak >= _UNPRODUCTIVE_BROWSER_LIMIT:
+                            _abort_no_progress(
+                                "AGENT_NO_PROGRESS",
+                                f"浏览器操作连续 {browser_streak} 次失败，"
+                                "疑似页面不可用或陷入死循环，已中止")
+                    else:
+                        browser_streak = 0
                     continue
                 _check_cancel()
+                if entry["kind"] == "browser":
+                    if _browser_call_unproductive(entry.get("browser"), result):
+                        browser_streak += 1
+                        if browser_streak >= _UNPRODUCTIVE_BROWSER_LIMIT:
+                            _abort_no_progress(
+                                "AGENT_NO_PROGRESS",
+                                f"浏览器操作连续 {browser_streak} 次未取得任何有效内容，"
+                                "疑似页面不可用或陷入死循环，已中止")
+                    else:
+                        browser_streak = 0
                 if entry["kind"] == "subagent" and isinstance(result, dict):
                     usage = _merge_usage(usage, result.pop("usage", None))
                 observation = _serialize(result)

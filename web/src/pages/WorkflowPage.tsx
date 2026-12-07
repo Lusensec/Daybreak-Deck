@@ -2511,7 +2511,10 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
   }, [sync]);
 
   useEffect(() => {
-    const selector = ".settings-mask, .confirm-mask, .prompt-mask, .wf-picker-mask, .wf-workflowpick-mask, .wf-subflow-mask, .wf-varmodal-mask";
+    // 原生预览是 WinForms 子窗口，会盖在所有 HTML（含节点属性面板）上方；
+    // 这些浮层/面板出现时必须先隐藏预览，否则它们会被预览挡住
+    const selector =
+      ".settings-mask, .confirm-mask, .prompt-mask, .wf-picker-mask, .wf-workflowpick-mask, .wf-subflow-mask, .wf-varmodal-mask, .wf-props";
     let raf = 0;
     const update = () => {
       if (raf) return;
@@ -2521,7 +2524,7 @@ function BrowserPreview({ workflowId }: { workflowId: string }) {
         if (open === modalOpenRef.current) return;
         modalOpenRef.current = open;
         if (open) {
-          // 原生浏览器是 WinForms 子窗口，会盖在网页弹框上方，必须先隐藏
+          // 原生浏览器是 WinForms 子窗口，会盖在网页弹框/属性面板上方，必须先隐藏
           void sendCommand("browser.hide_for", { tab_id: tabId }).catch(() => {});
         } else {
           void sync();
