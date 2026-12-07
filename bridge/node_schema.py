@@ -1,0 +1,300 @@
+"""工作流节点 schema 单一来源。
+
+后端校验、Agent 工具与前端节点面板都从这里取节点定义，避免三处各写一份
+默认参数后逐渐漂移。前端 TS 由 ``python -m bridge.node_schema`` 生成，
+生成文件为 ``web/src/features/workflow/nodeSchema.generated.ts``；
+``tests/test_node_schema.py`` 会校验生成文件与这里保持一致。
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+_CATEGORIES = ("preferred", "system", "tool", "ai", "browser")
+
+# 节点顺序同时决定前端添加面板的展示顺序。
+NODE_SCHEMA: list[dict] = [
+    {
+        "type": "plugin", "label": "插件", "category": "preferred",
+        "default_data": {"plugin_id": "", "tool": "", "inputs": {}, "output_types": {}},
+    },
+    {
+        "type": "agent", "label": "Agent", "category": "preferred",
+        "default_data": {
+            "agent_id": "",
+            "prompt": "", "system_prompt": "", "model": "", "base_url": "", "api_key": "",
+            "temperature": 0.7, "max_tokens": 65536, "max_input_tokens": 456704,
+            "reasoning_effort": "", "max_steps": 20, "timeout": 300, "tool_params": {},
+            "tools": [
+                "builtin:run_command", "builtin:read_file", "builtin:write_file",
+                "builtin:list_files", "builtin:http_request",
+                "browser:browser_open", "browser:browser_wait", "browser:browser_click",
+                "browser:browser_input", "browser:browser_extract", "browser:browser_js",
+                "browser:browser_screenshot",
+            ],
+            "knowledge": [], "knowledge_bases": [], "skills": [], "workspace": "",
+        },
+    },
+    {
+        "type": "workflow", "label": "工作流", "category": "preferred",
+        "default_data": {
+            "workflow_id": "", "workflow_name": "", "inputs": [],
+            "output_types": {}, "timeout": 600,
+        },
+    },
+    {
+        "type": "start", "label": "开始", "category": "system",
+        "default_data": {"variables": []},
+    },
+    {
+        "type": "end", "label": "结束", "category": "system",
+        "default_data": {"return_mode": "vars", "return_items": []},
+    },
+    {
+        "type": "code", "label": "代码运行", "category": "system",
+        "default_data": {
+            "language": "javascript",
+            "code": """async function main() {
+    // 构建输出对象
+    const ret = {
+        "key0": params.input + params.input, // 拼接两次入参 input 的值
+        "key1": ["hello", "world"], // 输出一个数组
+        "key2": { // 输出一个Object
+            "key21": "hi"
+        },
+    };
+
+    return ret;
+}""",
+            "timeout": 30,
+            "input_vars": [{"name": "input", "type": "string", "value": ""}],
+            "output_vars": [
+                {"name": "key0", "type": "string"},
+                {"name": "key1", "type": "array"},
+                {
+                    "name": "key2", "type": "object",
+                    "children": [{"name": "key21", "type": "string"}],
+                },
+            ],
+        },
+    },
+    {
+        "type": "if", "label": "IF 选择器", "category": "system",
+        "default_data": {"left": "", "operator": "==", "right": ""},
+    },
+    {
+        "type": "loop", "label": "循环", "category": "system",
+        "default_data": {
+            "loop_type": "array", "items": "", "count": 1, "max_iterations": 100,
+            "body": {"nodes": [], "edges": []},
+        },
+    },
+    {
+        "type": "batch", "label": "批处理", "category": "system",
+        "default_data": {"items": "", "concurrency": 3, "body": {"nodes": [], "edges": []}},
+    },
+    {
+        "type": "aggregate", "label": "变量聚合", "category": "system",
+        "default_data": {"items": [{"name": "Group1", "value": ""}]},
+    },
+    {
+        "type": "async_task", "label": "异步任务", "category": "system",
+        "default_data": {"timeout": 60, "body": {"nodes": [], "edges": []}},
+    },
+    {
+        "type": "tool", "label": "工具", "category": "tool",
+        "default_data": {"menu": "", "name": ""},
+    },
+    {
+        "type": "command", "label": "命令", "category": "tool",
+        "default_data": {"command": "", "cwd": "", "timeout": 30},
+    },
+    {
+        "type": "http", "label": "HTTP 请求", "category": "tool",
+        "default_data": {"method": "GET", "url": "", "headers": "", "body": "", "timeout": 15},
+    },
+    {
+        "type": "delay", "label": "延时", "category": "tool",
+        "default_data": {"seconds": 1},
+    },
+    {
+        "type": "llm", "label": "AI 对话", "category": "ai",
+        "default_data": {
+            "prompt": "", "system_prompt": "", "attachments": [], "model": "",
+            "temperature": 0.7, "max_input_tokens": 0, "max_tokens": 2048,
+            "reasoning_effort": "", "base_url": "", "api_key": "", "timeout": 120,
+        },
+    },
+    {
+        "type": "image_ai", "label": "图片模型", "category": "ai",
+        "default_data": {
+            "prompt": "", "model": "", "size": "1024x1024", "n": 1,
+            "base_url": "", "api_key": "", "timeout": 180,
+        },
+    },
+    {
+        "type": "video_ai", "label": "视频模型", "category": "ai",
+        "default_data": {
+            "prompt": "", "model": "", "size": "1280x720", "seconds": 4,
+            "base_url": "", "api_key": "", "timeout": 600,
+        },
+    },
+    {
+        "type": "audio_ai", "label": "音频模型", "category": "ai",
+        "default_data": {
+            "text": "", "voice": "alloy", "format": "mp3", "model": "",
+            "base_url": "", "api_key": "", "timeout": 180,
+        },
+    },
+    {
+        "type": "browser_open", "label": "打开网页", "category": "browser",
+        "default_data": {"url": "", "timeout": 30},
+    },
+    {
+        "type": "browser_wait", "label": "等待元素", "category": "browser",
+        "default_data": {"selector": "", "timeout": 15, "visible": True},
+    },
+    {
+        "type": "browser_click", "label": "点击元素", "category": "browser",
+        "default_data": {"selector": "", "timeout": 15, "use_cdp": False},
+    },
+    {
+        "type": "browser_input", "label": "输入文本", "category": "browser",
+        "default_data": {"selector": "", "text": "", "timeout": 15},
+    },
+    {
+        "type": "browser_extract", "label": "提取内容", "category": "browser",
+        "default_data": {"selector": "", "mode": "text", "attr": "", "timeout": 15},
+    },
+    {
+        "type": "browser_js", "label": "执行 JS", "category": "browser",
+        "default_data": {"script": "", "timeout": 15},
+    },
+    {
+        "type": "browser_screenshot", "label": "截图", "category": "browser",
+        "default_data": {"full_page": False},
+    },
+]
+
+# 运行前必填项：保存阶段不拦截，运行前由 validate_workflow(check_tools=True) 校验。
+NODE_REQUIRED_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
+    "llm": (("model", "模型"), ("base_url", "接口地址")),
+    "agent": (("prompt", "任务提示词"), ("model", "模型"), ("base_url", "接口地址")),
+    "http": (("url", "URL"),),
+    "command": (("command", "命令"),),
+    "code": (("code", "代码"),),
+    "workflow": (("workflow_id", "目标工作流"),),
+    "image_ai": (("prompt", "提示词"),),
+    "video_ai": (("prompt", "提示词"),),
+    "audio_ai": (("text", "文本"),),
+    "browser_open": (("url", "URL"),),
+    "browser_wait": (("selector", "选择器"),),
+    "browser_click": (("selector", "选择器"),),
+    "browser_input": (("selector", "选择器"),),
+    "browser_extract": (("selector", "选择器"),),
+    "browser_js": (("script", "脚本"),),
+}
+
+NODE_ORDER: list[str] = [item["type"] for item in NODE_SCHEMA]
+
+_BY_TYPE = {item["type"]: item for item in NODE_SCHEMA}
+
+
+def node_types() -> list[str]:
+    return list(NODE_ORDER)
+
+
+def get_node(type_name: str) -> dict | None:
+    return _BY_TYPE.get(str(type_name or ""))
+
+
+def default_data(type_name: str) -> dict:
+    item = get_node(type_name)
+    return dict(item["default_data"]) if item else {}
+
+
+def as_api() -> dict:
+    """返回给前端 / Agent 的完整 schema。"""
+    return {
+        "nodes": [
+            {
+                "type": item["type"],
+                "label": item["label"],
+                "category": item["category"],
+                "default_data": item["default_data"],
+                "required_fields": [
+                    {"name": name, "label": label}
+                    for name, label in NODE_REQUIRED_FIELDS.get(item["type"], ())
+                ],
+            }
+            for item in NODE_SCHEMA
+        ],
+        "order": list(NODE_ORDER),
+    }
+
+
+def _indent_json(value, level: int) -> str:
+    text = json.dumps(value, ensure_ascii=False, indent=2)
+    pad = "  " * level
+    return "\n".join(pad + line if line else line for line in text.splitlines())
+
+
+def render_typescript() -> str:
+    """生成前端可直接 import 的 TS 文件内容。"""
+    items = []
+    for item in NODE_SCHEMA:
+        items.append(
+            "  {\n"
+            f'    type: {json.dumps(item["type"], ensure_ascii=False)},\n'
+            f'    label: {json.dumps(item["label"], ensure_ascii=False)},\n'
+            f'    category: {json.dumps(item["category"], ensure_ascii=False)},\n'
+            "    defaultData: "
+            + _indent_json(item["default_data"], 2).lstrip()
+            + ",\n"
+            "  },"
+        )
+    required = {
+        key: [[name, label] for name, label in value]
+        for key, value in NODE_REQUIRED_FIELDS.items()
+    }
+    return (
+        "/* eslint-disable */\n"
+        "// AUTO-GENERATED by bridge/node_schema.py. Do not edit manually.\n"
+        "// 修改节点默认参数或必填项后，运行 `python -m bridge.node_schema` 重新生成。\n"
+        "\n"
+        'export type NodeCategory = "preferred" | "system" | "tool" | "ai" | "browser";\n'
+        "\n"
+        "export interface NodeSchemaItem {\n"
+        "  type: string;\n"
+        "  label: string;\n"
+        "  category: NodeCategory;\n"
+        "  defaultData: Record<string, unknown>;\n"
+        "}\n"
+        "\n"
+        "export const NODE_SCHEMA: NodeSchemaItem[] = [\n"
+        + "\n".join(items)
+        + "\n];\n\n"
+        "export const NODE_ORDER = "
+        + _indent_json(NODE_ORDER, 0)
+        + " as string[];\n\n"
+        "export const NODE_REQUIRED_FIELDS: Record<string, [string, string][]> = "
+        + _indent_json(required, 0)
+        + ";\n"
+    )
+
+
+GENERATED_PATH = (
+    Path(__file__).resolve().parent.parent
+    / "web" / "src" / "features" / "workflow" / "nodeSchema.generated.ts"
+)
+
+
+def write_generated(path: Path | None = None) -> Path:
+    target = path or GENERATED_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render_typescript(), encoding="utf-8")
+    return target
+
+
+if __name__ == "__main__":
+    print(write_generated())

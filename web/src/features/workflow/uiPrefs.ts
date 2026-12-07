@@ -1,4 +1,4 @@
-/** 工作流画布 UI 偏好：底部工具栏位置、缩略图、网格吸附、节点详情框宽度。
+/** 工作流画布 UI 偏好：底部工具栏位置、缩略图、网格吸附、节点详情框与 Agent 面板宽度。
  *
  * 仅保存在浏览器本地，不进入工作流数据；刷新或重新打开后恢复。
  */
@@ -7,18 +7,23 @@ export type WorkflowUiPrefs = {
   showMiniMap: boolean;
   snap: boolean;
   propsWidth: number;
+  agentWidth: number;
 };
 
 const STORAGE_KEY = "daybreak.workflow.ui.v1";
 export const PROPS_WIDTH_DEFAULT = 320;
 export const PROPS_WIDTH_MIN = 268;
 export const PROPS_WIDTH_MAX = 620;
+export const AGENT_WIDTH_DEFAULT = 380;
+export const AGENT_WIDTH_MIN = 320;
+export const AGENT_WIDTH_MAX = 760;
 
 const DEFAULT_PREFS: WorkflowUiPrefs = {
   toolbarOffset: { x: 0, y: 0 },
   showMiniMap: false,
   snap: false,
   propsWidth: PROPS_WIDTH_DEFAULT,
+  agentWidth: AGENT_WIDTH_DEFAULT,
 };
 
 function defaults(): WorkflowUiPrefs {
@@ -32,6 +37,10 @@ function num(value: unknown): number {
 
 export function clampPropsWidth(value: number): number {
   return Math.min(PROPS_WIDTH_MAX, Math.max(PROPS_WIDTH_MIN, value));
+}
+
+export function clampAgentWidth(value: number): number {
+  return Math.min(AGENT_WIDTH_MAX, Math.max(AGENT_WIDTH_MIN, value));
 }
 
 export function readWorkflowUiPrefs(): WorkflowUiPrefs {
@@ -48,6 +57,9 @@ export function readWorkflowUiPrefs(): WorkflowUiPrefs {
       propsWidth: data.propsWidth == null
         ? PROPS_WIDTH_DEFAULT
         : clampPropsWidth(num(data.propsWidth)),
+      agentWidth: data.agentWidth == null
+        ? AGENT_WIDTH_DEFAULT
+        : clampAgentWidth(num(data.agentWidth)),
     };
   } catch {
     return defaults();
@@ -66,6 +78,7 @@ export function writeWorkflowUiPrefs(prefs: WorkflowUiPrefs): void {
 export function updateWorkflowUiPrefs(patch: Partial<WorkflowUiPrefs>): WorkflowUiPrefs {
   const next = { ...readWorkflowUiPrefs(), ...patch };
   if (patch.propsWidth != null) next.propsWidth = clampPropsWidth(next.propsWidth);
+  if (patch.agentWidth != null) next.agentWidth = clampAgentWidth(next.agentWidth);
   writeWorkflowUiPrefs(next);
   return next;
 }

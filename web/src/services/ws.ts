@@ -15,6 +15,19 @@ import { create } from "zustand";
 
 export type WsStatus = "disconnected" | "connecting" | "online" | "reconnecting";
 
+/** 桥接命令错误：保留后端错误码，供调用方区分冲突、参数错误等场景。 */
+export class BridgeCommandError extends Error {
+  code: string;
+  payload: Record<string, unknown>;
+
+  constructor(code: string, message: string, payload: Record<string, unknown> = {}) {
+    super(message || code);
+    this.name = "BridgeCommandError";
+    this.code = code;
+    this.payload = payload;
+  }
+}
+
 interface ConnState {
   status: WsStatus;
   lastError: string | null;
@@ -146,14 +159,72 @@ export async function sendCommand(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const msg = (await resp.json()) as { type?: string; payload?: any };
     if (msg.type === "ack") return (msg.payload ?? {}) as Record<string, unknown>;
-    const detail = msg?.payload?.message || msg?.payload?.code || msg.type || `HTTP ${resp.status}`;
-    throw new Error(String(detail));
+    const errPayload = (msg?.payload && typeof msg.payload === "object")
+      ? msg.payload as Record<string, unknown>
+      : {};
+    const code = String(errPayload.code || "");
+    const detail = errPayload.message || code || msg.type || `HTTP ${resp.status}`;
+    throw new BridgeCommandError(code || "BRIDGE_ERROR", String(detail), errPayload);
   } catch (e) {
     if ((e as Error).name === "AbortError") throw new Error(`cmd ${type} timeout`);
     throw e;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Agent 附件：上传到本地桥接后返回的文件信息（path 为本地绝对路径） */
+export interface AgentUploadFile {
+  id: string;
+  name: string;
+  path: string;
+  size: number;
+  mime: string;
+}
+
+/** 上传 Agent 附件：body 为原始文件，文件名放在 query 上 */
+export async function uploadAgentFile(file: File): Promise<AgentUploadFile> {
+  await waitForOnline();
+  const resp = await fetch(
+    apiUrl(`/api/agent/upload?name=${encodeURIComponent(file.name)}`),
+    {
+      method: "POST",
+      headers: {
+        "X-Bridge-Token": _token,
+        "Content-Type": file.type || "application/octet-stream",
+      },
+      body: file,
+    },
+  );
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed = (await resp.json()) as unknown;
+    if (parsed && typeof parsed === "object") body = parsed as Record<string, unknown>;
+  } catch {
+    /* 非 JSON 响应：按 HTTP 状态兜底 */
+  }
+  const rawFile = (body.file && typeof body.file === "object")
+    ? body.file as Record<string, unknown>
+    : null;
+  if (!resp.ok || body.ok === false || !rawFile) {
+    const err = (body.error && typeof body.error === "object")
+      ? body.error as Record<string, unknown>
+      : {};
+    const code = String(err.code || body.code || `HTTP ${resp.status}`);
+    const detail = String(
+      err.message || body.message
+      || (typeof body.detail === "string" ? body.detail : "")
+      || `上传失败：HTTP ${resp.status}`,
+    );
+    throw new BridgeCommandError(code, detail, err);
+  }
+  return {
+    id: String(rawFile.id ?? ""),
+    name: String(rawFile.name ?? file.name),
+    path: String(rawFile.path ?? ""),
+    size: Number(rawFile.size ?? file.size),
+    mime: String(rawFile.mime ?? file.type),
+  };
 }
 
 /** 建立事件流（SSE 自带断线重连；这里只负责首次握手与状态同步） */

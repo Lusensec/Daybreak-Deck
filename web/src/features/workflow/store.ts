@@ -45,6 +45,8 @@ export interface WorkflowVariable {
 
 export interface Workflow {
   version: number;
+  /** 文档版本号：每次写入 +1，用于保存时的乐观并发校验 */
+  revision: number;
   id: string;
   name: string;
   nodes: WorkflowNode[];
@@ -364,6 +366,12 @@ interface WorkflowStore {
   saveError: string;
   /** 修改版本号：保存期间有新修改时，成功后仍保留 dirty */
   revision: number;
+  /** 外部更新重载计数：变化时编辑页重新挂载并读取最新画布 */
+  reloadToken: number;
+  /** 外部文档同步计数：变化时编辑器就地同步 nodes/edges，不重挂 */
+  syncToken: number;
+  /** 非空表示检测到并发修改，需要用户选择载入最新或覆盖 */
+  conflict: string;
   /** 最近一次操作/校验的错误（列表页与编辑页共用展示） */
   errors: string[];
   /** 当前/最近一次运行 */
@@ -378,10 +386,21 @@ interface WorkflowStore {
   create: (name: string) => Promise<Workflow | null>;
   rename: (id: string, name: string) => Promise<boolean>;
   remove: (id: string) => Promise<boolean>;
-  /** 保存当前工作流（可合并画布最新 nodes/edges/viewport/name/variables） */
-  saveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport" | "variables">>) => Promise<boolean>;
+  /** 保存当前工作流（可合并画布最新 nodes/edges/viewport/name/variables）；
+   *  force=true 时跳过 revision 校验，用当前画布覆盖外部修改 */
+  saveCurrent: (
+    patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport" | "variables">>,
+    opts?: { force?: boolean },
+  ) => Promise<boolean>;
   /** 静默自动保存：不广播、不刷新列表，允许编辑中间态 */
   autoSaveCurrent: (patch?: Partial<Pick<Workflow, "name" | "nodes" | "edges" | "viewport" | "variables">>) => Promise<boolean>;
+  /** 丢弃本地编辑并载入磁盘上的最新版本（重新挂载编辑器） */
+  reloadCurrent: () => Promise<boolean>;
+  /** 拉取磁盘最新版本但不重挂编辑器，由编辑器按 revision 增量同步 */
+  refreshCurrent: () => Promise<boolean>;
+  /** 直接应用一份服务端返回的工作流文档（Agent 应用/撤销后使用） */
+  applyWorkflowDocument: (workflow: Workflow) => void;
+  clearConflict: () => void;
   /** 等待排队中的保存全部完成（不发起新保存） */
   waitForSaveIdle: () => Promise<void>;
   /** 调用后端图校验（check_tools=true；工具引用失效也会被指出） */
@@ -400,10 +419,22 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+function errorCode(e: unknown): string {
+  if (!e || typeof e !== "object") return "";
+  return String((e as { code?: unknown }).code ?? "");
+}
+
+const CONFLICT_MESSAGE =
+  "工作流已在其他窗口或 Agent 中被修改。请载入最新版本，或用当前画布覆盖。";
+
+/** 自己写入后预期的 revision：用于识别并忽略自己的 workflow.changed 事件 */
+let _selfWriteRevision: number | null = null;
+
 /** 后端数据归一化：缺字段时补默认值，避免画布拿到 undefined 崩溃 */
 export function normalizeWorkflow(raw: Workflow): Workflow {
   return {
     version: Number(raw?.version ?? 1),
+    revision: Math.max(1, Number(raw?.revision ?? 1) || 1),
     id: String(raw?.id ?? ""),
     name: String(raw?.name ?? ""),
     nodes: (Array.isArray(raw?.nodes) ? raw.nodes : []).map((n) => ({
@@ -455,6 +486,9 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   lastSavedAt: "",
   saveError: "",
   revision: 0,
+  reloadToken: 0,
+  syncToken: 0,
+  conflict: "",
   errors: [],
   runId: null,
   runStatus: "",
@@ -478,7 +512,11 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     try {
       const r = await sendCommand("workflow.get", { id });
       const wf = normalizeWorkflow(r.workflow as Workflow);
-      set({ current: wf, dirty: false, revision: 0, saveState: "idle", lastSavedAt: "", saveError: "" });
+      set({
+        current: wf, dirty: false, revision: 0, saveState: "idle",
+        lastSavedAt: "", saveError: "", conflict: "",
+        reloadToken: get().reloadToken + 1,
+      });
       return wf;
     } catch (e) {
       set({ current: null, errors: [`打开工作流失败：${errorText(e)}`] });
@@ -490,7 +528,11 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     try {
       const r = await sendCommand("workflow.create", { name: name.trim() });
       const wf = normalizeWorkflow(r.workflow as Workflow);
-      set({ current: wf, dirty: false, revision: 0, saveState: "idle", lastSavedAt: "", saveError: "", errors: [] });
+      set({
+        current: wf, dirty: false, revision: 0, saveState: "idle",
+        lastSavedAt: "", saveError: "", errors: [], conflict: "",
+        reloadToken: get().reloadToken + 1,
+      });
       await get().loadList();
       return wf;
     } catch (e) {
@@ -501,9 +543,19 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
 
   rename: async (id, name) => {
     try {
-      await sendCommand("workflow.rename", { id, name: name.trim() });
       const cur = get().current;
-      if (cur && cur.id === id) set({ current: { ...cur, name: name.trim() } });
+      if (cur && cur.id === id) _selfWriteRevision = (cur.revision || 1) + 1;
+      const r = await sendCommand("workflow.rename", { id, name: name.trim() });
+      _selfWriteRevision = null;
+      if (cur && cur.id === id) {
+        set({
+          current: {
+            ...cur,
+            name: name.trim(),
+            revision: Math.max(1, Number(r.revision ?? cur.revision) || 1),
+          },
+        });
+      }
       await get().loadList();
       return true;
     } catch (e) {
@@ -516,7 +568,10 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     try {
       await sendCommand("workflow.delete", { id });
       if (get().current?.id === id) {
-        set({ current: null, dirty: false, revision: 0, saveState: "idle", lastSavedAt: "", saveError: "" });
+        set({
+          current: null, dirty: false, revision: 0, saveState: "idle",
+          lastSavedAt: "", saveError: "", conflict: "",
+        });
       }
       await get().loadList();
       return true;
@@ -526,17 +581,29 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     }
   },
 
-  saveCurrent: (patch) => {
+  saveCurrent: (patch, opts) => {
     const cur = get().current;
     if (!cur) return Promise.resolve(false);
     const wid = cur.id;
     const rev = get().revision;
     const workflow: Workflow = { ...cur, ...(patch ?? {}) };
-    set({ saving: true, saveState: "saving", errors: [], saveError: "" });
+    set({ saving: true, saveState: "saving", errors: [], saveError: "", conflict: "" });
     return enqueueSave(async () => {
+      // 期望版本在真正执行时读取：前一笔保存成功后 revision 已更新；
+      // 若期间被外部写入，store 不会更新 revision，CAS 会如实报冲突。
+      if (get().conflict && !opts?.force) {
+        set({ saving: false, saveState: "error" });
+        return false;
+      }
       set({ saving: true, saveState: "saving", saveError: "" });
       try {
-        const r = await sendCommand("workflow.save", { workflow });
+        const expected = opts?.force ? undefined : get().current?.revision;
+        _selfWriteRevision = typeof expected === "number" ? expected + 1 : null;
+        const r = await sendCommand("workflow.save", {
+          workflow,
+          expected_revision: expected,
+        });
+        _selfWriteRevision = null;
         const saved = normalizeWorkflow(r.workflow as Workflow);
         const now = get();
         if (now.current?.id === wid) {
@@ -547,6 +614,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
             saveState: "saved",
             lastSavedAt: timeLabel(),
             saveError: "",
+            conflict: "",
           });
         } else {
           set({ saving: false });
@@ -554,8 +622,16 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
         await get().loadList();
         return true;
       } catch (e) {
+        _selfWriteRevision = null;
         const msg = `保存失败：${errorText(e)}`;
-        set({ saving: false, saveState: "error", saveError: msg, errors: [msg] });
+        const conflict = errorCode(e) === "WORKFLOW_CONFLICT" ? CONFLICT_MESSAGE : "";
+        set({
+          saving: false,
+          saveState: "error",
+          saveError: msg,
+          errors: [msg],
+          ...(conflict ? { conflict } : {}),
+        });
         return false;
       }
     });
@@ -564,13 +640,19 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   autoSaveCurrent: (patch) => {
     const cur = get().current;
     if (!cur) return Promise.resolve(false);
+    // 已进入冲突状态：停止自动重试，等用户选择载入最新或覆盖
+    if (get().conflict) return Promise.resolve(false);
     const wid = cur.id;
     const rev = get().revision;
     const workflow: Workflow = { ...cur, ...(patch ?? {}) };
     return enqueueSave(async () => {
+      if (get().conflict) return false;
       set({ saveState: "saving", saveError: "" });
       try {
-        const r = await sendCommand("workflow.autosave", { workflow });
+        const r = await sendCommand("workflow.autosave", {
+          workflow,
+          expected_revision: get().current?.revision,
+        });
         const now = get();
         const curNow = now.current;
         if (curNow && curNow.id === wid) {
@@ -578,6 +660,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
             current: {
               ...curNow,
               updated_at: String(r.updated_at ?? curNow.updated_at ?? ""),
+              revision: Math.max(1, Number(r.revision ?? curNow.revision) || 1),
             },
             dirty: now.revision !== rev,
             saveState: "saved",
@@ -589,11 +672,70 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       } catch (e) {
         const now = get();
         const msg = errorText(e);
-        if (now.current?.id === wid) set({ saveState: "error", saveError: msg });
+        const conflict = errorCode(e) === "WORKFLOW_CONFLICT" ? CONFLICT_MESSAGE : "";
+        if (now.current?.id === wid) {
+          set({
+            saveState: "error",
+            saveError: msg,
+            ...(conflict ? { conflict } : {}),
+          });
+        }
         return false;
       }
     });
   },
+
+  reloadCurrent: async () => {
+    const cur = get().current;
+    if (!cur) return false;
+    try {
+      const r = await sendCommand("workflow.get", { id: cur.id });
+      const wf = normalizeWorkflow(r.workflow as Workflow);
+      set({
+        current: wf,
+        dirty: false,
+        revision: 0,
+        saveState: "idle",
+        lastSavedAt: "",
+        saveError: "",
+        conflict: "",
+        reloadToken: get().reloadToken + 1,
+      });
+      return true;
+    } catch (e) {
+      set({ errors: [`重新载入失败：${errorText(e)}`] });
+      return false;
+    }
+  },
+
+  refreshCurrent: async () => {
+    const cur = get().current;
+    if (!cur) return false;
+    try {
+      const r = await sendCommand("workflow.get", { id: cur.id });
+      const wf = normalizeWorkflow(r.workflow as Workflow);
+      if (get().current?.id !== cur.id) return false;
+      get().applyWorkflowDocument(wf);
+      return true;
+    } catch (e) {
+      set({ errors: [`同步最新版本失败：${errorText(e)}`] });
+      return false;
+    }
+  },
+
+  applyWorkflowDocument: (workflow) => set({
+    current: workflow,
+    dirty: false,
+    revision: 0,
+    saveState: "saved",
+    lastSavedAt: timeLabel(),
+    saveError: "",
+    conflict: "",
+    // 只通知编辑器就地同步，不触发重新挂载
+    syncToken: get().syncToken + 1,
+  }),
+
+  clearConflict: () => set({ conflict: "" }),
 
   waitForSaveIdle: async () => {
     let tail = _saveChain;
@@ -702,7 +844,9 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   },
 
   setCurrent: (workflow) => set({
-    current: workflow, dirty: false, revision: 0, saveState: "idle", lastSavedAt: "", saveError: "",
+    current: workflow, dirty: false, revision: 0, saveState: "idle",
+    lastSavedAt: "", saveError: "", conflict: "",
+    reloadToken: get().reloadToken + 1,
   }),
 
   markDirty: () => set((s) => ({ dirty: true, revision: s.revision + 1 })),
@@ -761,12 +905,48 @@ export async function confirmLeaveWorkflow(): Promise<boolean> {
   return true;
 }
 
-let _workflowBound = false;/** 订阅 workflow.changed 刷新列表（列表/编辑页挂载时调用，返回解绑函数） */
+let _workflowBound = false;
+
+/** 订阅 workflow.changed：刷新列表，并处理其他窗口 / Agent 对当前工作流的写入。
+ *  - 当前画布干净：自动载入最新版本（编辑页按 reloadToken 重新挂载）；
+ *  - 当前画布有未保存修改：只标记冲突，由用户选择载入最新或覆盖。
+ */
 export function bindWorkflowEvents(): () => void {
   if (_workflowBound) return () => {};
   _workflowBound = true;
-  const unsubscribe = subscribeEvent("workflow.changed", () => {
+  const unsubscribe = subscribeEvent("workflow.changed", (payload) => {
     void useWorkflowStore.getState().loadList();
+
+    const p = (payload ?? {}) as Record<string, unknown>;
+    const id = String(p.id ?? "");
+    const incoming = Number(p.revision ?? 0);
+    const st = useWorkflowStore.getState();
+    if (!st.current || st.current.id !== id) return;
+    // 自己保存后 store 已更新到同一 revision，事件不会再次触发重载
+    if (!incoming || incoming <= (st.current.revision || 1)) return;
+    // 自己的保存可能在 ack 之前就收到广播：按预期 revision 识别并忽略，避免误报冲突
+    if (_selfWriteRevision !== null && incoming === _selfWriteRevision) {
+      _selfWriteRevision = null;
+      return;
+    }
+
+    // 只有本地有未保存修改时才需要用户决策；否则直接载入最新版本
+    if (st.dirty) {
+      if (!st.conflict) useWorkflowStore.setState({ conflict: CONFLICT_MESSAGE });
+      return;
+    }
+
+    void (async () => {
+      await useWorkflowStore.getState().waitForSaveIdle();
+      const after = useWorkflowStore.getState();
+      if (!after.current || after.current.id !== id) return;
+      if (after.dirty) {
+        if (!after.conflict) useWorkflowStore.setState({ conflict: CONFLICT_MESSAGE });
+        return;
+      }
+      // 不重挂编辑器：Agent 面板与聊天记录保持，画布按 revision 增量同步
+      await useWorkflowStore.getState().refreshCurrent();
+    })();
   });
   return () => {
     unsubscribe();

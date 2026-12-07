@@ -175,6 +175,41 @@ def test_save_rejects_invalid_graph(iso_root):
     assert e.value.code == "WORKFLOW_INVALID"
 
 
+# ---- 乐观并发（revision）----
+def test_save_rejects_stale_revision(iso_root):
+    wf = ws.create_workflow("并发")
+    assert wf["revision"] == 1
+    saved = ws.save_workflow(wf, expected_revision=1)
+    assert saved["revision"] == 2
+
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.save_workflow(wf, expected_revision=1)
+    assert e.value.code == "WORKFLOW_CONFLICT"
+    # 冲突后不覆盖磁盘内容
+    assert ws.get_workflow(wf["id"])["revision"] == 2
+
+    again = ws.save_workflow(saved, expected_revision=2)
+    assert again["revision"] == 3
+
+
+def test_autosave_rejects_stale_revision(iso_root):
+    wf = ws.create_workflow("自动保存并发")
+    first = ws.save_workflow(wf, strict=False, expected_revision=1)
+    assert first["revision"] == 2
+    with pytest.raises(ws.WorkflowError) as e:
+        ws.save_workflow(wf, strict=False, expected_revision=1)
+    assert e.value.code == "WORKFLOW_CONFLICT"
+
+
+def test_get_workflow_defaults_revision_for_old_file(iso_root):
+    wf = ws.create_workflow("旧文件")
+    path = iso_root / "data" / "workflows" / f"{wf['id']}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.pop("revision", None)
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert ws.get_workflow(wf["id"])["revision"] == 1
+
+
 # ---- 非法 id ----
 @pytest.mark.parametrize("bad", ["../evil", "a/b", "", "x" * 65, "con*", "a b"])
 def test_bad_id_rejected(iso_root, bad):
@@ -1720,3 +1755,85 @@ def test_validate_workflow_call_skipped_when_check_tools_false(iso_root):
     assert ws.validate_workflow(wf, check_tools=False) == []
     errors = ws.validate_workflow(wf, check_tools=True)
     assert any("目标工作流不存在" in e for e in errors)
+
+def test_validate_agent_node_bound_skips_model(iso_root):
+    from bridge import agent_profile_service
+    profile = agent_profile_service.create_agent("客服")
+    wf = _wf(
+        [_node("s", "start"), _node("a", "agent", agent_id=profile["id"], prompt="回答问题"),
+         _node("e", "end")],
+        _chain("s", "a", "e"))
+    assert ws.validate_workflow(wf, check_tools=True) == []
+
+
+def test_validate_agent_node_missing_binding(iso_root):
+    wf = _wf(
+        [_node("s", "start"), _node("a", "agent", agent_id="missing", prompt="回答问题"),
+         _node("e", "end")],
+        _chain("s", "a", "e"))
+    errors = ws.validate_workflow(wf, check_tools=True)
+    assert any("引用的 Agent 不存在" in e for e in errors)
+    # 绑定后不再要求节点自己填模型与接口地址
+    assert not any("缺少模型" in e or "缺少接口地址" in e for e in errors)
+
+
+def test_validate_agent_node_unbound_requires_model(iso_root):
+    wf = _wf(
+        [_node("s", "start"), _node("a", "agent", prompt="回答问题"),
+         _node("e", "end")],
+        _chain("s", "a", "e"))
+    errors = ws.validate_workflow(wf, check_tools=True)
+    assert any("缺少模型" in e for e in errors)
+    assert any("缺少接口地址" in e for e in errors)
+
+
+def test_run_agent_node_inherits_profile(iso_root, monkeypatch):
+    import threading
+    from bridge import agent_profile_service, agent_service
+
+    profile = agent_profile_service.create_agent("客服")
+    captured: dict = {}
+
+    monkeypatch.setattr(agent_profile_service, "resolve", lambda aid: {
+        "agent_id": aid,
+        "agent_revision": 3,
+        "system_prompt": "你是客服",
+        "model": "profile-model",
+        "base_url": "https://profile.example/v1",
+        "api_key": "sk-profile",
+        "temperature": 0.2,
+        "max_tokens": 1000,
+        "max_input_tokens": 2000,
+        "reasoning_effort": "",
+        "max_steps": 5,
+        "timeout": 123.0,
+        "tools": ["builtin:read_file"],
+        "tool_params": {},
+        "knowledge": [],
+        "knowledge_bases": [],
+        "skills": [],
+        "workspace": "",
+    })
+
+    def fake_run(data, **kwargs):
+        captured["data"] = data
+        captured["timeout"] = kwargs.get("timeout")
+        return {"content": "ok", "steps": [], "usage": {}, "truncated": False,
+                "model": "profile-model", "warnings": []}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    run = {"workflow_id": "wf1", "run_id": "r1", "nodes": {"a": {}}}
+    node = {"id": "a", "type": "agent"}
+    result = ws._run_agent_node(
+        node, {"agent_id": profile["id"], "prompt": "节点任务"}, run, 60.0,
+        threading.Event())
+
+    assert result["content"] == "ok"
+    data = captured["data"]
+    assert data["prompt"] == "节点任务"
+    assert data["system_prompt"] == "你是客服"
+    assert data["model"] == "profile-model"
+    assert data["tools"] == ["builtin:read_file"]
+    assert captured["timeout"] == 123.0
+    assert run["nodes"]["a"]["agent_id"] == profile["id"]
+    assert run["nodes"]["a"]["agent_revision"] == 3

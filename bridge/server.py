@@ -57,6 +57,10 @@ UNTETHERED_COMMANDS = frozenset({
     "browser.attach_float", "browser.set_float_rect",
     # 工作流运行只启动后台线程并立即返回，不能占住串行锁
     "workflow.run", "workflow.cancel", "workflow.status",
+    # 画布 Agent 对话可能持续数十秒，不能阻塞菜单/工作流保存
+    "workflow.agent.chat",
+    # 全局 Agent 对话同理：长耗时模型调用不占全局串行锁
+    "agent.chat",
 })
 
 
@@ -212,6 +216,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/mcp":
             self._serve_mcp()
             return
+        if path == "/api/agent/upload":
+            self._serve_agent_upload()
+            return
         if path != "/api/rpc":
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return
@@ -245,6 +252,40 @@ class _Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001 —— 任何 handler 异常都回结构化错误
             self._send_json({"v": 1, "id": req_id, "type": "err",
                              "payload": {"code": E_INTERNAL, "message": str(e)}})
+
+    # ---- 画布 Agent 附件上传 ----
+    def _serve_agent_upload(self) -> None:
+        """POST /api/agent/upload：原始字节 body，文件名走 query 参数 name。
+
+        与 /api/rpc 的 JSON 信封不同，这里直接传文件二进制（前端 fetch body: File）；
+        文件名放 query 是浏览器 multipart 之外的零依赖方案，服务端仍按白名单清洗。
+        """
+        from . import upload_service
+
+        if not self._authed():
+            self._send_json({"ok": False, "code": E_TOKEN_INVALID}, status=401)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > upload_service.MAX_UPLOAD_BYTES:
+            self._send_json({"ok": False, "code": "UPLOAD_TOO_LARGE",
+                             "message": "empty or oversized body"}, status=413)
+            return
+        raw = self.rfile.read(length)
+        name = (parse_qs(urlparse(self.path).query).get("name") or [""])[0]
+        mime = self.headers.get("Content-Type") or ""
+        try:
+            saved = upload_service.save_agent_upload(name, raw, mime)
+        except upload_service.UploadError as e:
+            status = 413 if e.code == "UPLOAD_TOO_LARGE" else 400
+            self._send_json({"ok": False, "code": e.code, "message": e.message}, status=status)
+            return
+        except Exception as e:  # noqa: BLE001 —— 落盘异常同样回结构化错误
+            self._send_json({"ok": False, "code": E_INTERNAL, "message": str(e)}, status=500)
+            return
+        self._send_json({"ok": True, "file": saved})
 
     # ---- MCP（浏览器控制，JSON-RPC 2.0 over HTTP）----
     def _send_empty(self, status: int) -> None:

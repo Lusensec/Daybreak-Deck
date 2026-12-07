@@ -1,0 +1,221 @@
+.wf-agent-proposal {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.wf-agent-proposal.is-applied {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+}
+
+/* 自动执行：与手动应用区分，使用警示色边框与底色 */
+.wf-agent-proposal.is-auto-applied {
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--border));
+  background: color-mix(in srgb, var(--warn) 8%, var(--bg));
+}
+
+.wf-agent-proposal.is-auto-applied .wf-agent-proposal__icon {
+  background: color-mix(in srgb, var(--warn) 15%, transparent);
+  color: var(--warn);
+}
+
+.wf-agent-proposal__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.wf-agent-proposal__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+
+.wf-agent-proposal__title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wf-agent-proposal__title strong {
+  display: block;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.wf-agent-proposal__title p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wf-agent-proposal__status {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.wf-agent-proposal__status.muted {
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.wf-agent-proposal__status.is-auto {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.wf-agent-proposal__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.wf-agent-proposal__stats span {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 17px;
+}
+
+.wf-agent-proposal__empty {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.wf-agent-proposal__warn,
+.wf-agent-proposal__errors {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.wf-agent-proposal__warn {
+  border: 1px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  color: var(--warn);
+}
+
+.wf-agent-proposal__errors {
+  border: 1px solid var(--error);
+  background: color-mix(in srgb, var(--error) 7%, transparent);
+  color: var(--error);
+}
+
+.wf-agent-proposal__errors strong {
+  font-weight: 600;
+}
+
+.wf-agent-proposal__errors ul {
+  margin: 3px 0 0;
+  padding-left: 15px;
+}
+
+.wf-agent-proposal__errors li {
+  margin: 1px 0;
+  word-break: break-word;
+}
+
+.wf-agent-proposal__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wf-agent-proposal__toggle:hover {
+  color: var(--accent);
+}
+
+.wf-agent-proposal__changes {
+  max-height: 170px;
+  margin: 6px 0 0;
+  padding: 6px 8px 6px 22px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.wf-agent-proposal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.wf-agent-proposal__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.wf-agent-proposal__btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wf-agent-proposal__btn.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #fff;
+}
+
+.wf-agent-proposal__btn.primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  color: #fff;
+}
+
+.wf-agent-proposal__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wf-agent-proposal__hint {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}

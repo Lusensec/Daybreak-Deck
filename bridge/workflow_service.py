@@ -3,6 +3,7 @@
 数据模型（version 1）：
   {
     "version": 1,
+    "revision": 1,
     "id": "<uuid4 hex>",
     "name": "工作流名称",
     "nodes": [{"id", "type", "x", "y", "data"}],
@@ -12,6 +13,8 @@
     "created_at": "<ISO8601>",
     "updated_at": "<ISO8601>"
   }
+  - revision 每次写入 +1，保存时可携带 expected_revision 做乐观并发校验；
+    不一致时抛 WORKFLOW_CONFLICT，避免前端自动保存与 Agent 写入互相覆盖
   - 每个工作流独立一个 JSON 文件，绝不写入 config/config.json
   - variables 为画布局部变量（运行期命名空间为 local），由工作流自行持久化
   - 节点 id 不得为 global / local（两者是作用域变量命名空间）
@@ -52,7 +55,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import browser_automation, execute_service, global_variable_service
-from . import llm_service, menu_service
+from . import llm_service, menu_service, node_schema
 
 # 项目根（bridge/workflow_service.py → 上一级）；frozen = exe 旁
 if getattr(sys, "frozen", False):
@@ -109,6 +112,15 @@ def _path_for(wid) -> Path:
     return workflows_dir() / f"{_check_id(wid)}.json"
 
 
+def _revision_of(workflow: dict) -> int:
+    """读取 revision；旧文件没有该字段时视为 1。"""
+    try:
+        value = int(workflow.get("revision") or 1)
+    except (TypeError, ValueError):
+        value = 1
+    return max(1, value)
+
+
 def _atomic_write_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".wf_")
@@ -160,6 +172,8 @@ def get_workflow(wid) -> dict:
         raise WorkflowError("WORKFLOW_INVALID", f"工作流文件损坏：{e}")
     if not isinstance(data, dict):
         raise WorkflowError("WORKFLOW_INVALID", f"工作流 {wid} 数据格式非法")
+    # 旧文件没有 revision：读取时补一个默认值，不改写磁盘。
+    data["revision"] = _revision_of(data)
     return data
 
 
@@ -266,6 +280,7 @@ def create_workflow(name: str) -> dict:
     now = _now()
     wf = {
         "version": 1,
+        "revision": 1,
         "id": wid,
         "name": name,
         "nodes": [
@@ -294,8 +309,13 @@ def create_workflow(name: str) -> dict:
     return wf
 
 
-def save_workflow(workflow: dict, *, strict: bool = True) -> dict:
+def save_workflow(workflow: dict, *, strict: bool = True,
+                  expected_revision: int | None = None) -> dict:
     """保存工作流：id 合法且已存在；保留 created_at，刷新 updated_at；原子写。
+
+    expected_revision 用于乐观并发控制：与磁盘上的 revision 不一致时抛
+    WORKFLOW_CONFLICT，调用方应重新读取后合并或让用户选择。传 None 表示
+    不校验（兼容旧调用与命令行脚本）。
 
     保存时做结构与图校验（check_tools=False）：工具引用失效允许先保存再修复，
     运行前由 workflow.validate（check_tools=True）拦截。
@@ -306,6 +326,18 @@ def save_workflow(workflow: dict, *, strict: bool = True) -> dict:
         raise WorkflowError("WORKFLOW_INVALID", "工作流数据必须是对象")
     wid = _check_id(workflow.get("id"))
     existing = get_workflow(wid)
+    current_revision = _revision_of(existing)
+    if expected_revision is not None:
+        try:
+            expected = int(expected_revision)
+        except (TypeError, ValueError):
+            raise WorkflowError("WORKFLOW_INVALID", "expected_revision 必须是整数")
+        if expected != current_revision:
+            raise WorkflowError(
+                "WORKFLOW_CONFLICT",
+                f"工作流已被其他操作修改（磁盘版本 {current_revision}，"
+                f"提交版本 {expected}），请重新载入后再保存",
+            )
     if strict:
         errors = validate_workflow(workflow, check_tools=False)
         if errors:
@@ -316,6 +348,7 @@ def save_workflow(workflow: dict, *, strict: bool = True) -> dict:
     viewport = workflow.get("viewport")
     out = {
         "version": int(workflow.get("version") or 1),
+        "revision": current_revision + 1,
         "id": wid,
         "name": str(workflow.get("name") or existing.get("name") or "").strip(),
         "nodes": nodes if isinstance(nodes, list) else [],
@@ -336,10 +369,72 @@ def rename_workflow(wid, name: str) -> dict:
     if not name:
         raise WorkflowError("WORKFLOW_INVALID", "工作流名称不能为空")
     wf["name"] = name
+    wf["revision"] = _revision_of(wf) + 1
     wf["updated_at"] = _now()
     wf.setdefault("version", 1)
     _atomic_write_json(_path_for(wid), wf)
     return wf
+
+
+_SNAPSHOT_KEEP = 20
+_SNAPSHOT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
+
+
+def _snapshots_dir(wid) -> Path:
+    return workflows_dir() / ".snapshots" / _check_id(wid)
+
+
+def snapshot_workflow(wid, reason: str = "manual") -> str:
+    """写入前保存一份快照，返回快照 ID；保留最近 _SNAPSHOT_KEEP 份。"""
+    wf = get_workflow(wid)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    safe_reason = _FILE_STEM_RE.sub("", str(reason or "manual"))[:20] or "manual"
+    sid = f"{stamp}_r{_revision_of(wf)}_{safe_reason}"
+    folder = _snapshots_dir(wid)
+    folder.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(folder / f"{sid}.json", wf)
+    files = sorted(folder.glob("*.json"))
+    for old in files[:-_SNAPSHOT_KEEP]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return sid
+
+
+def get_snapshot(wid, snapshot_id) -> dict:
+    sid = str(snapshot_id or "").strip()
+    if not _SNAPSHOT_ID_RE.match(sid):
+        raise WorkflowError("WORKFLOW_INVALID", "快照 ID 非法")
+    path = _snapshots_dir(wid) / f"{sid}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise WorkflowError("WORKFLOW_NOT_FOUND", f"快照 {sid} 不存在")
+    except (OSError, json.JSONDecodeError) as e:
+        raise WorkflowError("WORKFLOW_INVALID", f"快照文件损坏：{e}")
+    if not isinstance(data, dict):
+        raise WorkflowError("WORKFLOW_INVALID", "快照数据格式非法")
+    return data
+
+
+def latest_snapshot_id(wid) -> str:
+    folder = _snapshots_dir(wid)
+    if not folder.is_dir():
+        return ""
+    files = sorted(folder.glob("*.json"))
+    return files[-1].stem if files else ""
+
+
+def restore_snapshot(wid, snapshot_id: str = "", *,
+                     expected_revision: int | None = None) -> dict:
+    """恢复快照到工作流；恢复本身也走 save_workflow，版本号继续递增。"""
+    sid = str(snapshot_id or "").strip() or latest_snapshot_id(wid)
+    if not sid:
+        raise WorkflowError("WORKFLOW_NOT_FOUND", "没有可恢复的快照")
+    snap = get_snapshot(wid, sid)
+    snap["id"] = _check_id(wid)
+    return save_workflow(snap, strict=False, expected_revision=expected_revision)
 
 
 def delete_workflow(wid) -> dict:
@@ -356,6 +451,7 @@ def delete_workflow(wid) -> dict:
         except Exception:  # noqa: BLE001 —— 释放失败不能影响删除本身
             pass
     shutil.rmtree(workflows_dir() / "screenshots" / path.stem, ignore_errors=True)
+    shutil.rmtree(_snapshots_dir(path.stem), ignore_errors=True)
     return {"deleted": path.stem}
 
 
@@ -655,23 +751,8 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
         return errors
 
     # 节点必填配置（运行前拦截空配置，避免执行到一半才失败）
-    required_fields = {
-        "llm": (("model", "模型"), ("base_url", "接口地址")),
-        "agent": (("prompt", "任务提示词"), ("model", "模型"), ("base_url", "接口地址")),
-        "http": (("url", "URL"),),
-        "command": (("command", "命令"),),
-        "code": (("code", "代码"),),
-        "workflow": (("workflow_id", "目标工作流"),),
-        "image_ai": (("prompt", "提示词"),),
-        "video_ai": (("prompt", "提示词"),),
-        "audio_ai": (("text", "文本"),),
-        "browser_open": (("url", "URL"),),
-        "browser_wait": (("selector", "选择器"),),
-        "browser_click": (("selector", "选择器"),),
-        "browser_input": (("selector", "选择器"),),
-        "browser_extract": (("selector", "选择器"),),
-        "browser_js": (("script", "脚本"),),
-    }
+    # 必填项来自 bridge/node_schema.py：前端节点面板与 Agent 工具共用同一份定义。
+    required_fields = node_schema.NODE_REQUIRED_FIELDS
     for n in raw_nodes:
         if not isinstance(n, dict):
             continue
@@ -679,7 +760,21 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
             continue
         ntype = str(n.get("type") or "")
         data = n.get("data") if isinstance(n.get("data"), dict) else {}
+        # 绑定全局 Agent 后模型/接口地址由定义统一提供，节点只校验任务提示词
+        bound_agent_id = ""
+        if ntype == "agent":
+            bound_agent_id = str(data.get("agent_id") or "").strip()
+            if bound_agent_id and check_tools:
+                from . import agent_profile_service
+                try:
+                    agent_profile_service.get_agent(bound_agent_id)
+                except agent_profile_service.AgentProfileError as e:
+                    errors.append(
+                        f"Agent 节点 {n.get('id')} 引用的 Agent 不存在：{bound_agent_id}")
+        skip_fields = {"model", "base_url"} if bound_agent_id else set()
         for key, label in required_fields.get(ntype, ()):
+            if key in skip_fields:
+                continue
             if not str(data.get(key) or "").strip():
                 errors.append(f"节点 {n.get('id')}（{ntype}）缺少{label}")
         if ntype == "llm":
@@ -1425,13 +1520,28 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
 def _run_agent_node(node: dict, data: dict, run: dict, timeout: float,
                     cancel_event: threading.Event) -> dict:
     """执行 Agent 节点（多轮模型 + 工具调用）；错误码透传给运行记录。"""
-    from . import agent_service
+    from . import agent_profile_service, agent_service
     node_id = str(node.get("id") or "")
     log_file = agent_service.default_log_path(
         str(run.get("workflow_id") or ""), str(run.get("run_id") or ""), node_id)
     rec = (run.get("nodes") or {}).get(node_id)
     if isinstance(rec, dict):
         rec["log_path"] = agent_service.display_log_path(log_file)
+    # 绑定全局 Agent：全量继承定义配置，节点只保留自己的任务提示词
+    bound_id = str(data.get("agent_id") or "").strip()
+    if bound_id:
+        try:
+            profile = agent_profile_service.resolve(bound_id)
+        except agent_profile_service.AgentProfileError as e:
+            raise WorkflowError(e.code or "AGENT_NOT_FOUND",
+                                e.message or str(e)) from None
+        node_prompt = str(data.get("prompt") or "")
+        data = {**profile, "prompt": node_prompt}
+        # 超时同样继承定义，避免节点残留的短超时截断长任务
+        timeout = max(1.0, float(profile.get("timeout") or timeout))
+        if isinstance(rec, dict):
+            rec["agent_id"] = bound_id
+            rec["agent_revision"] = int(profile.get("agent_revision") or 1)
     try:
         result = agent_service.run_agent(
             data,

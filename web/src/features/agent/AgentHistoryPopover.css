@@ -1,0 +1,123 @@
+/* Agent 详情页：对话区标题栏的历史会话浮层 */
+.agents-history {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 300;
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  max-height: 360px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.28);
+  animation: agents-history-in 0.12s ease-out;
+}
+
+@keyframes agents-history-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.agents-history__head {
+  flex: 0 0 auto;
+  padding: 4px 6px 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.agents-history__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.agents-history__state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 18px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.agents-history__state--error {
+  color: color-mix(in srgb, var(--warn) 70%, var(--text));
+  text-align: center;
+}
+
+.agents-history__item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.agents-history__item:hover {
+  background: var(--entry-bg);
+}
+
+.agents-history__item.is-current {
+  border-color: var(--accent);
+  background: var(--accent-lo);
+}
+
+.agents-history__row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agents-history__kind {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-lo);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.agents-history__kind--debug {
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+  color: color-mix(in srgb, var(--warn) 72%, var(--text));
+}
+
+.agents-history__title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents-history__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 10.5px;
+}

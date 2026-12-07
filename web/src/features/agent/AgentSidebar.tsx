@@ -1,0 +1,582 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import {
+  ArrowLeft, ArrowRight, ExternalLink, FileText, Folder, FolderOpen, Globe,
+  Loader2, RefreshCw, X,
+} from "lucide-react";
+import { BridgeCommandError, sendCommand } from "../../services/ws";
+import { normalizeUrl, useBrowserStore } from "../browser/store";
+import { useToast } from "../../components/toast";
+import "./AgentSidebar.css";
+
+/** 可直接预览的文本类扩展名（其余文件交给系统打开） */
+const TEXT_EXTENSIONS = new Set([
+  "txt", "md", "json", "csv", "yaml", "yml", "log", "js", "ts", "tsx", "jsx",
+  "py", "css", "html", "xml", "sh", "cmd", "ini", "toml",
+]);
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function isTextFile(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return TEXT_EXTENSIONS.has(ext);
+}
+
+/** workspace.list 返回的单个条目（后端按「目录优先 + 路径」排序） */
+interface WorkspaceEntry {
+  path: string;
+  type: "dir" | "file";
+  size: number;
+}
+
+interface PreviewState {
+  path: string;
+  content: string;
+  truncated: boolean;
+}
+
+interface AgentSidebarProps {
+  agentId: string;
+  /** 侧边栏宽度（px），由父级拖拽控制 */
+  width: number;
+  /** Agent 自定义工作区；为空时回退到默认目录 */
+  workspace: string;
+  /** 历史浮层/确认弹窗/拖拽调宽时为 true，原生浏览器需暂时隐藏 */
+  suspended: boolean;
+  onClose: () => void;
+}
+
+/**
+ * 全局 Agent 详情页右侧边栏：只读文件列表 + 内置浏览器。
+ * 浏览器复用 useBrowserStore 与 BrowserPage 的原生/iframe 双模式策略。
+ */
+export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: AgentSidebarProps) {
+  const toast = useToast();
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<"files" | "browser">("files");
+
+  /** ============================ 文件页签 ============================ */
+  // 相对路径由后端按项目根解析；为空时使用 Agent 默认工作区
+  const root = workspace.trim() || `data/workspaces/agents/${agentId}`;
+  const [rootAbs, setRootAbs] = useState("");
+  const [entries, setEntries] = useState<WorkspaceEntry[]>([]);
+  const [truncated, setTruncated] = useState(false);
+  // 首次挂载先展示加载态：列表请求带 250ms 防抖，避免闪一下「目录为空」
+  const [filesLoading, setFilesLoading] = useState(true);
+  const [filesError, setFilesError] = useState("");
+  // 目录不存在单独处理：Agent 还没运行过属于正常空状态，不弹错误
+  const [filesMissing, setFilesMissing] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [preview, setPreview] = useState<PreviewState | null>(null);
+  const [previewLoading, setPreviewLoading] = useState("");
+  const listSeqRef = useRef(0);
+  const previewSeqRef = useRef(0);
+
+  const loadFiles = useCallback(async () => {
+    const seq = ++listSeqRef.current;
+    setFilesLoading(true);
+    setFilesError("");
+    setFilesMissing(false);
+    try {
+      const r = await sendCommand("workspace.list", { path: root });
+      if (seq !== listSeqRef.current) return;
+      setRootAbs(String(r.path ?? "") || root);
+      const list = Array.isArray(r.entries) ? r.entries : [];
+      const nextEntries = list
+        .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object")
+        .map((item) => ({
+          path: String(item.path ?? ""),
+          type: item.type === "dir" ? "dir" as const : "file" as const,
+          size: Number(item.size) || 0,
+        }))
+        .filter((item) => item.path);
+      setEntries(nextEntries);
+      // 切换工作区/文件被删后，旧预览不再属于当前目录，直接收起
+      setPreview((cur) => (cur && !nextEntries.some((item) => item.path === cur.path) ? null : cur));
+      setTruncated(r.truncated === true);
+    } catch (e) {
+      if (seq !== listSeqRef.current) return;
+      setEntries([]);
+      setTruncated(false);
+      // 根路径未知时不再保留上一次的绝对路径，避免打开错误目录
+      setRootAbs("");
+      const code = e instanceof BridgeCommandError ? e.code : "";
+      // WORKSPACE_INVALID 且提示不存在：视为「目录尚未创建」的空状态
+      if (code === "WORKSPACE_INVALID" && errText(e).includes("不存在")) {
+        setFilesMissing(true);
+      } else {
+        setFilesError(errText(e));
+      }
+    } finally {
+      if (seq === listSeqRef.current) setFilesLoading(false);
+    }
+  }, [root]);
+
+  useEffect(() => {
+    if (tab !== "files") return;
+    // 配置栏编辑工作区会连续触发，做短防抖避免每个按键都发一次 list
+    const timer = window.setTimeout(() => { void loadFiles(); }, 250);
+    return () => window.clearTimeout(timer);
+  }, [tab, loadFiles]);
+
+  const filteredEntries = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter((entry) => entry.path.toLowerCase().includes(q));
+  }, [entries, filter]);
+
+  async function openRootFolder() {
+    if (!rootAbs) return;
+    try {
+      await sendCommand("shell.open_folder", { path: rootAbs });
+    } catch (e) {
+      toast.err(`打开文件夹失败：${errText(e)}`);
+    }
+  }
+
+  /** 点击条目：文本文件内联预览，其余（含二进制）交给系统打开 */
+  async function openEntry(entry: WorkspaceEntry) {
+    if (entry.type !== "file" || !rootAbs) return;
+    const absPath = `${rootAbs.replace(/[\\/]+$/, "")}/${entry.path}`;
+    if (!isTextFile(entry.path)) {
+      try {
+        await sendCommand("shell.open_folder", { path: absPath });
+      } catch (e) {
+        toast.err(`打开文件失败：${errText(e)}`);
+      }
+      return;
+    }
+    const seq = ++previewSeqRef.current;
+    setPreviewLoading(entry.path);
+    try {
+      const r = await sendCommand("workspace.read", {
+        path: rootAbs,
+        file: entry.path,
+        max_bytes: 65536,
+      });
+      if (seq !== previewSeqRef.current) return;
+      if (r.binary === true) {
+        // 扩展名像文本但内容是二进制：仍交给系统打开
+        setPreview(null);
+        await sendCommand("shell.open_folder", { path: absPath });
+        return;
+      }
+      setPreview({
+        path: entry.path,
+        content: String(r.content ?? ""),
+        truncated: r.truncated === true,
+      });
+    } catch (e) {
+      if (seq === previewSeqRef.current) toast.err(`读取文件失败：${errText(e)}`);
+    } finally {
+      if (seq === previewSeqRef.current) setPreviewLoading("");
+    }
+  }
+
+  /** ============================ 浏览器页签 ============================ */
+  const tabs = useBrowserStore((s) => s.tabs);
+  const activeId = useBrowserStore((s) => s.activeId);
+  const activeTab = tabs.find((t) => t.id === activeId);
+  const activeTabId = activeTab?.id ?? "";
+  const activeTabUrl = activeTab?.url ?? "";
+  const [nativeEnv, setNativeEnv] = useState<"unknown" | "yes" | "no">("unknown");
+  const [nativeFailed, setNativeFailed] = useState(false);
+  const nativeMode = nativeEnv === "yes" && !nativeFailed;
+  const nativeModeRef = useRef(false);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const [nonce, setNonce] = useState(0);
+  const [address, setAddress] = useState("");
+  const addressFocused = useRef(false);
+
+  useEffect(() => {
+    nativeModeRef.current = nativeMode;
+  }, [nativeMode]);
+
+  // 询问运行形态：非窗口模式/非 Windows 时退回 iframe
+  useEffect(() => {
+    let alive = true;
+    void sendCommand("app.env", {})
+      .then((r) => {
+        if (alive) setNativeEnv(r.native_browser === true ? "yes" : "no");
+      })
+      .catch(() => {
+        if (alive) setNativeEnv("no");
+      });
+    return () => { alive = false; };
+  }, []);
+
+  // 切换标签或页面 URL 变化时同步地址栏（正在输入时不覆盖）
+  useEffect(() => {
+    if (addressFocused.current) return;
+    setAddress(activeTabUrl);
+  }, [activeId, activeTabUrl]);
+
+  const readRect = useCallback(() => {
+    const el = frameRef.current;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return null;
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  }, []);
+
+  // 原生模式：激活当前标签并让 WebView2 子窗体覆盖占位区
+  useEffect(() => {
+    if (tab !== "browser" || !nativeMode || !activeTab || suspended) return;
+    const rect = readRect();
+    if (!rect) return;
+    let cancelled = false;
+    void sendCommand("browser.attach", {
+      tab_id: activeTab.id,
+      url: activeTab.url,
+      rect,
+      show: true,
+    }).catch((e) => {
+      if (cancelled) return;
+      // 先隐藏可能已创建的原生控件，避免盖住随后回退的 iframe
+      void sendCommand("browser.hide", {}).catch(() => {});
+      setNativeFailed(true);
+      toast.err(`原生浏览器不可用，已回退 iframe：${errText(e)}`);
+    });
+    return () => { cancelled = true; };
+  }, [tab, nativeMode, activeTab, activeTabId, activeTabUrl, suspended, readRect, toast]);
+
+  // 布局变化时同步原生控件矩形（CSS 像素，DPI 由后端换算）
+  useEffect(() => {
+    if (tab !== "browser" || !nativeMode || !activeTab || suspended) return;
+    const el = frameRef.current;
+    if (!el) return;
+    const sync = () => {
+      const rect = readRect();
+      if (rect) void sendCommand("browser.set_rect", { rect }).catch(() => {});
+    };
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    window.addEventListener("resize", sync);
+    sync();
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [tab, nativeMode, activeTab, activeTabId, suspended, readRect]);
+
+  // 切到文件页签或浮层打开时隐藏原生控件；条件解除后由 attach 副作用重新显示
+  useEffect(() => {
+    if (!nativeMode) return;
+    if (tab === "browser" && !suspended && activeTab) return;
+    void sendCommand("browser.hide", {}).catch(() => {});
+  }, [tab, nativeMode, suspended, activeTab]);
+
+  // 组件卸载：原生模式下释放控件，避免覆盖其它页面
+  useEffect(() => {
+    if (!nativeMode) return;
+    return () => {
+      if (nativeModeRef.current) void sendCommand("browser.hide", {}).catch(() => {});
+    };
+  }, [nativeMode]);
+
+  function goHistory(delta: number) {
+    if (!activeTab) return;
+    if (nativeMode) {
+      void sendCommand(delta < 0 ? "browser.back" : "browser.forward", { tab_id: activeTab.id })
+        .catch((e) => toast.err(`导航失败：${errText(e)}`));
+      return;
+    }
+    useBrowserStore.getState().goHistory(activeTab.id, delta);
+  }
+
+  function refresh() {
+    if (!activeTab) return;
+    if (nativeMode) {
+      void sendCommand("browser.reload", { tab_id: activeTab.id })
+        .catch((e) => toast.err(`刷新失败：${errText(e)}`));
+      return;
+    }
+    setNonce((n) => n + 1);
+  }
+
+  /** 地址栏回车：原生走 navigate（同址）或写回 store 触发重新 attach；iframe 改 store / 重建 */
+  function submitAddress() {
+    if (!activeTab) return;
+    const url = normalizeUrl(address);
+    if (!url) {
+      setAddress(activeTab.url);
+      return;
+    }
+    setAddress(url);
+    const st = useBrowserStore.getState();
+    if (nativeMode) {
+      if (url !== activeTab.url) {
+        st.updateTabUrl(activeTab.id, url);
+      } else {
+        void sendCommand("browser.navigate", { tab_id: activeTab.id, url })
+          .catch((e) => toast.err(`打开失败：${errText(e)}`));
+      }
+    } else if (url !== activeTab.url) {
+      st.updateTabUrl(activeTab.id, url);
+    } else {
+      // iframe 同址回车 = 重新加载
+      setNonce((n) => n + 1);
+    }
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  }
+
+  function openInBrowser() {
+    if (!activeTab) return;
+    navigate(`/browser/${encodeURIComponent(activeTab.menu)}/${encodeURIComponent(activeTab.name)}`);
+  }
+
+  const canBack = nativeMode || (!!activeTab && activeTab.hIndex > 0);
+  const canForward = nativeMode
+    || (!!activeTab && activeTab.hIndex < activeTab.history.length - 1);
+
+  /** ============================ 渲染 ============================ */
+  return (
+    <aside className="agent-sidebar" style={{ width }}>
+      <div className="agent-sidebar__head">
+        <span className="agent-sidebar__title">工作区</span>
+        <button type="button" className="agent-sidebar__icon-btn" onClick={onClose} title="关闭侧边栏">
+          <X size={14} />
+        </button>
+      </div>
+
+      <div className="agent-sidebar__tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "files"}
+          className={"agent-sidebar__tab" + (tab === "files" ? " is-active" : "")}
+          onClick={() => setTab("files")}
+        >
+          <Folder size={13} /> 文件
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "browser"}
+          className={"agent-sidebar__tab" + (tab === "browser" ? " is-active" : "")}
+          onClick={() => setTab("browser")}
+        >
+          <Globe size={13} /> 浏览器
+        </button>
+      </div>
+
+      <div className="agent-sidebar__body">
+        {tab === "files" ? (
+          <div className="agent-sidebar__pane">
+            <div className="agent-sidebar__toolbar">
+              <input
+                className="agent-sidebar__filter"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="过滤文件路径"
+                spellCheck={false}
+                autoComplete="off"
+              />
+              <button
+                type="button"
+                className="agent-sidebar__icon-btn"
+                onClick={() => void openRootFolder()}
+                disabled={!rootAbs}
+                title="在文件夹中打开"
+              >
+                <FolderOpen size={14} />
+              </button>
+              <button
+                type="button"
+                className="agent-sidebar__icon-btn"
+                onClick={() => void loadFiles()}
+                disabled={filesLoading}
+                title="刷新"
+              >
+                <RefreshCw size={13} className={filesLoading ? "spin" : ""} />
+              </button>
+            </div>
+
+            {truncated ? (
+              <div className="agent-sidebar__hint">文件过多，仅显示前 500 项</div>
+            ) : null}
+
+            <div className="agent-sidebar__list">
+              {filesLoading ? (
+                <div className="agent-sidebar__state">
+                  <Loader2 size={13} className="spin" /> 加载中…
+                </div>
+              ) : filesMissing ? (
+                <div className="agent-sidebar__state">目录尚未创建，Agent 运行后自动生成</div>
+              ) : filesError ? (
+                <div className="agent-sidebar__state agent-sidebar__state--error">
+                  <div>{filesError}</div>
+                  <button type="button" className="agent-sidebar__retry" onClick={() => void loadFiles()}>
+                    重试
+                  </button>
+                </div>
+              ) : filteredEntries.length === 0 ? (
+                <div className="agent-sidebar__state">
+                  {entries.length === 0 ? "目录为空" : "没有匹配的文件"}
+                </div>
+              ) : (
+                filteredEntries.map((entry) => (
+                  <button
+                    type="button"
+                    key={entry.path}
+                    className={"agent-sidebar__entry"
+                      + (entry.type === "dir" ? " is-dir" : "")
+                      + (preview?.path === entry.path ? " is-active" : "")}
+                    onClick={() => void openEntry(entry)}
+                    disabled={entry.type === "dir"}
+                    title={entry.path}
+                  >
+                    {entry.type === "dir" ? <Folder size={13} /> : <FileText size={13} />}
+                    <span className="agent-sidebar__entry-path">{entry.path}</span>
+                    {entry.type === "file" && formatBytes(entry.size) ? (
+                      <span className="agent-sidebar__entry-size">{formatBytes(entry.size)}</span>
+                    ) : null}
+                  </button>
+                ))
+              )}
+              {previewLoading ? (
+                <div className="agent-sidebar__state">
+                  <Loader2 size={13} className="spin" /> 读取 {previewLoading}…
+                </div>
+              ) : null}
+            </div>
+
+            {preview ? (
+              <div className="agent-sidebar__preview">
+                <div className="agent-sidebar__preview-head">
+                  <FileText size={12} />
+                  <span className="agent-sidebar__preview-name" title={preview.path}>
+                    {preview.path}
+                  </span>
+                  <button
+                    type="button"
+                    className="agent-sidebar__icon-btn"
+                    onClick={() => setPreview(null)}
+                    title="关闭预览"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                {preview.truncated ? (
+                  <div className="agent-sidebar__hint">内容超过 64KB，已截断</div>
+                ) : null}
+                <pre className="agent-sidebar__preview-text">{preview.content}</pre>
+              </div>
+            ) : null}
+          </div>
+        ) : !activeTab ? (
+          <div className="agent-sidebar__empty">
+            <Globe size={20} />
+            <div>内置浏览器没有打开的标签</div>
+            <button
+              type="button"
+              className="agent-sidebar__empty-btn"
+              onClick={() => {
+                // /browser 没有独立路由：优先打开 store 里的首个标签（首页常驻）
+                const first = tabs[0];
+                navigate(first
+                  ? `/browser/${encodeURIComponent(first.menu)}/${encodeURIComponent(first.name)}`
+                  : "/browser");
+              }}
+            >
+              前往浏览器
+            </button>
+          </div>
+        ) : (
+          <div className="agent-sidebar__pane">
+            <div className="agent-sidebar__browser-bar">
+              <button
+                type="button"
+                className="agent-sidebar__icon-btn"
+                onClick={() => goHistory(-1)}
+                disabled={!canBack}
+                title="后退"
+              >
+                <ArrowLeft size={14} />
+              </button>
+              <button
+                type="button"
+                className="agent-sidebar__icon-btn"
+                onClick={() => goHistory(1)}
+                disabled={!canForward}
+                title="前进"
+              >
+                <ArrowRight size={14} />
+              </button>
+              <button
+                type="button"
+                className="agent-sidebar__icon-btn"
+                onClick={refresh}
+                title="刷新"
+              >
+                <RefreshCw size={13} />
+              </button>
+              <input
+                className="agent-sidebar__url"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                onFocus={(e) => {
+                  addressFocused.current = true;
+                  e.currentTarget.select();
+                }}
+                onBlur={() => {
+                  addressFocused.current = false;
+                  const t = useBrowserStore.getState().tabs.find((x) => x.id === activeTabId);
+                  setAddress(t?.url ?? "");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    submitAddress();
+                  } else if (e.key === "Escape") {
+                    setAddress(activeTab.url);
+                    e.currentTarget.blur();
+                  }
+                }}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="输入网址后按回车"
+                title="输入网址后按回车"
+              />
+              <button
+                type="button"
+                className="agent-sidebar__icon-btn"
+                onClick={openInBrowser}
+                title="在内置浏览器中打开"
+              >
+                <ExternalLink size={13} />
+              </button>
+            </div>
+
+            <div className="agent-sidebar__browser-view">
+              {nativeMode ? (
+                // 原生 WebView2 由 Python 覆盖在此矩形上；占位仅用于测量与兜底背景
+                <div className="agent-sidebar__native" ref={frameRef}>
+                  <span className="agent-sidebar__native-hint">正在加载页面…</span>
+                </div>
+              ) : nativeEnv === "unknown" ? (
+                <div className="agent-sidebar__preparing">正在准备浏览器…</div>
+              ) : (
+                <iframe
+                  key={`${activeTab.id}:${activeTab.url}:${nonce}`}
+                  src={activeTab.url}
+                  title={activeTab.name}
+                  referrerPolicy="no-referrer"
+                />
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}

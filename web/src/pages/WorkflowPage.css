@@ -464,6 +464,37 @@
   pointer-events: none;
 }
 
+/* ---- 并发修改提示（其他窗口 / 画布 Agent 写入后） ---- */
+.wf-conflict {
+  position: absolute;
+  left: 50%;
+  top: 50px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 12%, var(--panel));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.16);
+  color: var(--text);
+  font-size: 12px;
+  transform: translateX(-50%);
+}
+.wf-conflict__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.6;
+}
+.wf-conflict .wf-btn {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
 /* ---- 浏览器预览（画布左侧浮层） ---- */
 .wf-preview {
   position: absolute;
@@ -1383,6 +1414,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   white-space: nowrap;
 }
 .wf-tbtn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.wf-tbtn.is-active { border-color: var(--accent); background: var(--accent-lo); color: var(--accent); }
 .wf-tbtn:disabled { opacity: 0.5; cursor: not-allowed; }
 .wf-tbtn--run {
   border-color: var(--success);

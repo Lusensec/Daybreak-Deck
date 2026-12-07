@@ -1552,13 +1552,70 @@ def list_workspace(raw_path: str, limit: int = 500) -> dict:
     return {"path": str(root), "entries": entries, "truncated": len(entries) >= limit}
 
 
+def read_workspace_file(root_path: str, relative_path: str,
+                        max_bytes: int = 65536) -> dict:
+    """只读读取工作区内单个文件，供前端预览文本/识别二进制。"""
+    text = str(root_path or "").strip()
+    if not text:
+        raise AgentError("WORKSPACE_INVALID", "工作区目录不能为空")
+    root = Path(text).expanduser()
+    if not root.is_absolute():
+        root = workflow_service.project_root() / root
+    try:
+        root = root.resolve()
+    except OSError as e:
+        raise AgentError("WORKSPACE_INVALID", f"工作区路径无效：{e}") from None
+    if not root.is_dir():
+        raise AgentError("WORKSPACE_INVALID", f"工作区不存在或不是目录：{text}")
+
+    limit = _int_arg(max_bytes, 65536, 1, 1_048_576)
+    try:
+        target = _resolve_workspace_path(relative_path, root, must_exist=True)
+    except RuntimeError as e:
+        raise AgentError("WORKSPACE_INVALID", str(e)) from None
+    if not target.is_file():
+        raise AgentError("WORKSPACE_INVALID", "目标不是文件")
+
+    try:
+        with target.open("rb") as f:
+            raw = f.read(limit + 1)
+        size = target.stat().st_size
+    except OSError as e:
+        raise AgentError("WORKSPACE_INVALID", f"文件读取失败：{e}") from None
+
+    truncated = len(raw) > limit
+    data = raw[:limit]
+    binary = b"\x00" in raw
+    if not binary:
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError:
+            binary = True
+    result = {
+        "path": str(target),
+        "relative_path": _rel_path(target, root),
+        "binary": binary,
+        "size": size,
+        "truncated": truncated,
+    }
+    if not binary:
+        result["content"] = data.decode("utf-8", errors="replace")
+    return result
+
+
 def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
               cancel_event=None, tab_id: str = "", workflow_id: str = "",
               run_id: str = "", node_id: str = "", chat_fn=None, tool_runner=None,
               mcp_factory=None, depth: int = 0, stack: tuple = (),
               subagent_runner=None, log_path=None, event_fn=None,
-              logger=None) -> dict:
-    """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。"""
+              logger=None, history=None, return_messages: bool = False,
+              attachments=None) -> dict:
+    """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。
+
+    history：上一轮对话的 [{role: user|assistant, content: str}]，插在系统提示词
+    与本次用户消息之间；attachments 为当前轮附件（[{name,type,value}]）；
+    return_messages=True 时输出里附带完整 messages，供多轮会话服务持久化。
+    """
     if not isinstance(data, dict):
         raise AgentError("NODE_AGENT_INVALID", "Agent 节点数据必须是对象")
 
@@ -1676,7 +1733,22 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             sys_text = f"{sys_text}\n\n{skill_text}".strip() if sys_text else skill_text
         if sys_text:
             messages.append({"role": "system", "content": sys_text})
-        messages.append({"role": "user", "content": prompt})
+        # 会话历史只接受文本 user/assistant，避免外部注入 system/tool 消息
+        for item in (history if isinstance(history, list) else [])[-40:]:
+            if not isinstance(item, dict):
+                continue
+            role = str(item.get("role") or "")
+            content = item.get("content")
+            if role not in ("user", "assistant"):
+                continue
+            if not isinstance(content, str) or not content.strip():
+                continue
+            messages.append({"role": role, "content": content})
+        if attachments:
+            user_content = llm_service.build_user_content(prompt, attachments)
+        else:
+            user_content = prompt
+        messages.append({"role": "user", "content": user_content})
 
         def _append_system(text: str) -> None:
             if messages and messages[0]["role"] == "system":
@@ -2047,6 +2119,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             "model": final_model,
             "warnings": warnings,
         }
+        if return_messages:
+            result["messages"] = messages
         if owns_logger and logger is not None:
             result["log_path"] = display_log_path(logger.path)
         return result

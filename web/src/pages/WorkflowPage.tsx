@@ -8,7 +8,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Braces, Check, ChevronDown, ChevronRight, Clock, Copy, Download, FileArchive, FileText, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Package, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, Download, FileArchive, FileText, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Package, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -21,6 +21,9 @@ import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, 
 import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport } from "../features/workflow/store";
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
+import { AgentChatPanel } from "../features/workflow/agent/AgentChatPanel";
+import { AgentSkillPicker } from "../features/workflow/agent/pickers/AgentSkillPicker";
+import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKnowledgePicker";
 import { useWorkflowTabs } from "../features/workflow/tabs";
 import {
   inputTypesOf, mergedInputsOf, outputTypesOf, savedDefaultsOf, usePluginStore,
@@ -1052,6 +1055,7 @@ export function WorkflowEditorPage() {
   const { id = "" } = useParams<{ id: string }>();
   const open = useWorkflowStore((s) => s.open);
   const current = useWorkflowStore((s) => s.current);
+  const reloadToken = useWorkflowStore((s) => s.reloadToken);
   const loadLatestRun = useWorkflowStore((s) => s.loadLatestRun);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState("");
@@ -1095,11 +1099,13 @@ export function WorkflowEditorPage() {
       </div>
     );
   }
-  return <WorkflowEditor key={current.id} workflow={current} />;
+  // reloadToken：外部更新（其他窗口 / 画布 Agent）后重新挂载，读取最新画布内容
+  return <WorkflowEditor key={`${current.id}:${reloadToken}`} workflow={current} />;
 }
 
 function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const toast = useToast();
+  const navigate = useNavigate();
   const initialNodes = useMemo(() => toFlowNodes(workflow.nodes), [workflow.nodes]);
   const [nodes, setNodes, onNodesChangeBase] = useNodesState<FlowNode>(initialNodes);
   // 只保留两端节点都存在的连线：去重边界节点后，指向被移除节点的旧连线一并丢弃
@@ -1114,6 +1120,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const [nativeBrowser, setNativeBrowser] = useState<boolean | null>(null);
   const [uiPrefs] = useState(readWorkflowUiPrefs);
   const [showPreview, setShowPreview] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(uiPrefs.showMiniMap);
   const [snap, setSnap] = useState(uiPrefs.snap);
   const [toolbarOffset, setToolbarOffset] = useState(uiPrefs.toolbarOffset);
@@ -1159,6 +1166,29 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const nodeDragRef = useRef(false);
   const moveRafRef = useRef<number>(0);
 
+  // 外部文档同步（画布 Agent 应用/撤销、其他窗口写入）：就地更新画布，不重挂编辑器，
+  // 这样右侧 Agent 面板与聊天记录不会丢失。自己的保存不会递增 syncToken。
+  const syncToken = useWorkflowStore((s) => s.syncToken);
+  const syncedTokenRef = useRef(syncToken);
+  useEffect(() => {
+    if (syncToken === syncedTokenRef.current) return;
+    syncedTokenRef.current = syncToken;
+    const nextNodes = toFlowNodes(workflow.nodes);
+    const ids = new Set(nextNodes.map((n) => n.id));
+    setNodes(nextNodes);
+    setEdges(toFlowEdges(workflow.edges).filter((e) => ids.has(e.source) && ids.has(e.target)));
+    setLocalVars(workflow.variables ?? []);
+    viewportRef.current = workflow.viewport ?? viewportRef.current;
+    setViewport(workflow.viewport ?? viewportRef.current);
+    setSelectedId(null);
+    setSubflow(null);
+    setPicker(null);
+    setNodeMenu(null);
+    setPluginLib(null);
+    setWorkflowPicker(null);
+    window.setTimeout(() => instRef.current?.fitView({ padding: 0.2, duration: 300 }), 60);
+  }, [syncToken, workflow, setNodes, setEdges]);
+
   /** 恢复的工具栏位置可能来自更大的窗口；挂载、窗口或画布/工具栏尺寸变化时重新夹取到画布内 */
   useEffect(() => {
     let raf = 0;
@@ -1191,6 +1221,9 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
 
   const saving = useWorkflowStore((s) => s.saving);
   const dirty = useWorkflowStore((s) => s.dirty);
+  const conflict = useWorkflowStore((s) => s.conflict);
+  const reloadCurrent = useWorkflowStore((s) => s.reloadCurrent);
+  const clearConflict = useWorkflowStore((s) => s.clearConflict);
   const revision = useWorkflowStore((s) => s.revision);
   const saveState = useWorkflowStore((s) => s.saveState);
   const markDirty = useWorkflowStore((s) => s.markDirty);
@@ -1626,6 +1659,18 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     else if (useWorkflowStore.getState().errors.length === 0) toast.err("保存失败，请查看错误信息");
   }
 
+  /** 冲突处理：用当前画布覆盖磁盘上的最新版本（force 跳过 revision 校验）。 */
+  async function handleOverwriteConflict() {
+    const base = useWorkflowStore.getState().current;
+    if (!base) return;
+    const wf = buildWorkflow(base);
+    const ok = await saveCurrent({
+      name: wf.name, nodes: wf.nodes, edges: wf.edges, viewport: wf.viewport,
+      variables: wf.variables,
+    }, { force: true });
+    if (ok) toast.ok("已用当前画布覆盖最新版本");
+  }
+
   /** 校验失败：右上角 toast 直接展示全部错误详情（不再占用画布顶部红色面板） */
   function toastValidationErrors(errs: string[], fallback = "校验未通过") {
     const list = errs.length ? errs : [fallback];
@@ -2047,6 +2092,14 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     return true;
   }
 
+  // 右键单个已绑定 Agent 节点：可直接进入全局 Agent 详情页调试（独立调试会话）
+  const menuNode = nodeMenu && nodeMenu.ids.length === 1
+    ? nodes.find((n) => n.id === nodeMenu.ids[0])
+    : undefined;
+  const menuAgentId = menuNode && menuNode.type === "agent"
+    ? str((menuNode.data as Record<string, unknown> | undefined)?.agent_id)
+    : "";
+
   return (
     <ScopeVarsContext.Provider value={scopeVars}>
     <div className="wf-page">
@@ -2055,6 +2108,15 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       <div className="wf-editor">
         <div className="wf-canvas" ref={canvasRef}>
           <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Shift + 单击多选 · Ctrl + 拖拽框选</div>
+          {conflict ? (
+            <div className="wf-conflict" role="alert">
+              <AlertTriangle size={14} />
+              <span className="wf-conflict__text">{conflict}</span>
+              <button className="wf-btn" onClick={() => void reloadCurrent()}>载入最新</button>
+              <button className="wf-btn primary" onClick={() => void handleOverwriteConflict()}>用我的覆盖</button>
+              <button className="wf-btn" onClick={clearConflict}>关闭</button>
+            </div>
+          ) : null}
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -2186,6 +2248,14 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
                 <Monitor size={15} />
               </button>
             ) : null}
+            <span className="wf-toolbar__sep" />
+            <button
+              className={`wf-tbtn${agentOpen ? " is-active" : ""}`}
+              title={agentOpen ? "收起画布 Agent" : "展开画布 Agent"}
+              onClick={() => setAgentOpen((v) => !v)}
+            >
+              <Sparkles size={13} /> Agent
+            </button>
             {running && runId ? (
               <button
                 className="wf-tbtn wf-tbtn--stop"
@@ -2220,6 +2290,15 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               onDelete={() => { deleteNode(activeNode.id); setSelectedId(null); }}
               onClose={clearSelection}
               onEditSubflow={() => setSubflow({ nodeId: activeNode.id })}
+            />
+          ) : null}
+          {/* Agent 与节点详情框一样悬浮在画布内，可拖动标题栏移动、拖左边缘调宽 */}
+          {agentOpen ? (
+            <AgentChatPanel
+              workflowId={workflow.id}
+              workflowName={workflow.name}
+              rightOffset={activeNode ? uiPrefs.propsWidth + 20 : 10}
+              onClose={() => setAgentOpen(false)}
             />
           ) : null}
         </div>
@@ -2259,6 +2338,14 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           x={nodeMenu.x}
           y={nodeMenu.y}
           count={nodeMenu.ids.length}
+          onOpenAgent={menuAgentId && menuNode ? () => {
+            setNodeMenu(null);
+            navigate(
+              `/agents/${encodeURIComponent(menuAgentId)}`
+              + `?workflow=${encodeURIComponent(workflow.id)}`
+              + `&node=${encodeURIComponent(menuNode.id)}`,
+            );
+          } : null}
           onDuplicate={nodeMenu.ids.length === 1
             ? () => { duplicateNode(nodeMenu.ids[0]); setNodeMenu(null); }
             : null}
@@ -2836,11 +2923,13 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
 }
 
 /** ============ 节点右键菜单 ============ */
-function NodeContextMenu({ x, y, count, onDuplicate, deletable, onUnlink, onDelete, onClear, onClose }: {
+function NodeContextMenu({ x, y, count, onDuplicate, onOpenAgent, deletable, onUnlink, onDelete, onClear, onClose }: {
   x: number;
   y: number;
   count: number;
   onDuplicate: (() => void) | null;
+  /** 单个已绑定全局 Agent 的节点：跳转 Agent 详情页调试 */
+  onOpenAgent?: (() => void) | null;
   deletable: boolean;
   onUnlink: () => void;
   onDelete: () => void;
@@ -2859,6 +2948,11 @@ function NodeContextMenu({ x, y, count, onDuplicate, deletable, onUnlink, onDele
       {onDuplicate ? (
         <button className="wf-ctxmenu__item" onClick={onDuplicate}>
           <Copy size={13} /> 复制节点
+        </button>
+      ) : null}
+      {onOpenAgent ? (
+        <button className="wf-ctxmenu__item" onClick={onOpenAgent}>
+          <Bot size={13} /> 打开 Agent 调试
         </button>
       ) : null}
       <button className="wf-ctxmenu__item" onClick={onUnlink}>
@@ -3521,91 +3615,6 @@ function AgentPluginToolPicker({ plugins, selected, loading, onToggle }: {
   );
 }
 
-/** Agent 知识库选择器：只展示已管理的知识库，支持搜索与多选 */
-function AgentKnowledgePicker({ bases, selected, loading, onToggle }: {
-  bases: KnowledgeBase[];
-  selected: Set<string>;
-  loading: boolean;
-  onToggle: (id: string, checked: boolean) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  useDismiss(wrapRef, () => setOpen(false), menuRef);
-  const pos = useAnchorFollow(open, btnRef, (r) => {
-    const width = 300;
-    return {
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 340)),
-    };
-  });
-
-  const keyword = query.trim().toLowerCase();
-  const list = bases.filter((base) => {
-    if (!keyword) return true;
-    return [base.name, base.path, base.description]
-      .filter(Boolean).join(" ").toLowerCase().includes(keyword);
-  });
-
-  return (
-    <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>
-      <button
-        ref={btnRef}
-        type="button"
-        className="wf-agent-tools__add"
-        onClick={() => setOpen((v) => !v)}
-        title="添加知识库"
-      >
-        <Plus size={12} />
-        添加知识库
-      </button>
-      {open ? createPortal(
-        <div ref={menuRef} className="wf-agent-picker wf-agent-picker--kb" style={{ left: pos.left, top: pos.top }}>
-          <div className="wf-agent-picker__head">
-            <Search size={12} />
-            <input
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索知识库"
-              spellCheck={false}
-            />
-          </div>
-          <div className="wf-agent-picker__list">
-            {loading ? (
-              <div className="wf-agent-tools__empty">正在读取知识库…</div>
-            ) : list.length === 0 ? (
-              <div className="wf-agent-tools__empty">
-                {bases.length === 0 ? "暂无知识库，请先点击「管理」添加" : "没有匹配的知识库"}
-              </div>
-            ) : list.map((base) => {
-              const active = selected.has(base.id);
-              return (
-                <button
-                  key={base.id}
-                  type="button"
-                  className={"wf-agent-picker__tool" + (active ? " is-selected" : "")}
-                  title={base.path}
-                  onClick={() => onToggle(base.id, !active)}
-                >
-                  <span className="wf-agent-picker__check">
-                    {active ? <Check size={11} /> : null}
-                  </span>
-                  <span className="wf-agent-picker__name">{base.name}</span>
-                  <span className="wf-agent-picker__desc">{base.path}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>,
-        document.body,
-      ) : null}
-    </div>
-  );
-}
-
 /** MCP 服务选择器：只展示已配置的服务，支持搜索与多选（勾选即启用该服务的全部工具） */
 function AgentMcpPicker({ servers, selected, loading, toolsLoading, onToggle }: {
   servers: McpServer[];
@@ -3772,93 +3781,6 @@ function AgentSubagentPicker({ subagents, selected, loading, onToggle }: {
                   <span className="wf-agent-picker__name">{item.name}</span>
                   <span className="wf-agent-picker__desc">
                     {item.description || item.model || item.id}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>,
-        document.body,
-      ) : null}
-    </div>
-  );
-}
-
-/** Skill 选择器：只展示已管理的 Skill，支持搜索与多选 */
-function AgentSkillPicker({ skills, selected, loading, onToggle }: {
-  skills: SkillMeta[];
-  selected: Set<string>;
-  loading: boolean;
-  onToggle: (id: string, checked: boolean) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const btnRef = useRef<HTMLButtonElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  useDismiss(wrapRef, () => setOpen(false), menuRef);
-  const pos = useAnchorFollow(open, btnRef, (r) => {
-    const width = 320;
-    return {
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 380)),
-    };
-  });
-
-  const keyword = query.trim().toLowerCase();
-  const list = skills.filter((skill) => {
-    if (!keyword) return true;
-    return [skill.name, skill.id, skill.description, skill.category, skill.author]
-      .filter(Boolean).join(" ").toLowerCase().includes(keyword);
-  });
-
-  return (
-    <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>
-      <button
-        ref={btnRef}
-        type="button"
-        className="wf-agent-tools__add"
-        onClick={() => setOpen((v) => !v)}
-        title="添加 Skill"
-      >
-        <Plus size={12} />
-        添加 Skill
-      </button>
-      {open ? createPortal(
-        <div ref={menuRef} className="wf-agent-picker wf-agent-picker--kb" style={{ left: pos.left, top: pos.top }}>
-          <div className="wf-agent-picker__head">
-            <Search size={12} />
-            <input
-              autoFocus
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索 Skill"
-              spellCheck={false}
-            />
-          </div>
-          <div className="wf-agent-picker__list">
-            {loading ? (
-              <div className="wf-agent-tools__empty">正在读取 Skill…</div>
-            ) : list.length === 0 ? (
-              <div className="wf-agent-tools__empty">
-                {skills.length === 0 ? "暂无 Skill，请先点击「管理」添加" : "没有匹配的 Skill"}
-              </div>
-            ) : list.map((skill) => {
-              const active = selected.has(skill.id);
-              return (
-                <button
-                  key={skill.id}
-                  type="button"
-                  className={"wf-agent-picker__tool" + (active ? " is-selected" : "")}
-                  title={skill.description || skill.name}
-                  onClick={() => onToggle(skill.id, !active)}
-                >
-                  <span className="wf-agent-picker__check">
-                    {active ? <Check size={11} /> : null}
-                  </span>
-                  <span className="wf-agent-picker__name">{skill.name}</span>
-                  <span className="wf-agent-picker__desc">
-                    {skill.description || skill.category}
                   </span>
                 </button>
               );
@@ -4066,11 +3988,84 @@ function KnowledgeManagerModal({ onClose }: { onClose: () => void }) {
 }
 
 /** Agent 节点属性：模型配置 / 任务提示词 / 工作区 / 工具白名单 / 只读输出 */
+/** 绑定/解绑全局 Agent 时备份与恢复的节点配置字段（绑定后节点只保留 prompt） */
+const AGENT_INHERIT_KEYS = [
+  "system_prompt", "model", "base_url", "api_key", "temperature", "max_tokens",
+  "max_input_tokens", "reasoning_effort", "max_steps", "timeout", "tool_params",
+  "tools", "knowledge", "knowledge_bases", "skills", "workspace",
+] as const;
+
 function AgentForm({ data, onChange }: {
   data: Record<string, unknown>;
   onChange: (patch: Record<string, unknown>) => void;
 }) {
   const toast = useToast();
+  // 全局 Agent 定义：节点可绑定后全量继承，解绑时恢复绑定前的节点配置
+  const [agentProfiles, setAgentProfiles] = useState<Array<{ id: string; name: string }>>([]);
+  const [agentListError, setAgentListError] = useState("");
+  useEffect(() => {
+    let canceled = false;
+    void (async () => {
+      try {
+        const r = await sendCommand("agent.list", {});
+        if (canceled) return;
+        setAgentProfiles((Array.isArray(r.agents) ? r.agents : [])
+          .map((raw) => {
+            const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+            return { id: str(item.id), name: str(item.name) || "未命名 Agent" };
+          })
+          .filter((item) => item.id));
+      } catch (e) {
+        if (!canceled) setAgentListError(`读取 Agent 列表失败：${errText(e)}`);
+      }
+    })();
+    return () => { canceled = true; };
+  }, []);
+  const boundAgentId = str(data.agent_id);
+  function bindAgent(nextId: string) {
+    if (!nextId) {
+      const backup = (data.agent_original && typeof data.agent_original === "object"
+        ? data.agent_original
+        : {}) as Record<string, unknown>;
+      onChange({ agent_id: "", agent_original: null, ...backup });
+      return;
+    }
+    const backup: Record<string, unknown> = {};
+    for (const key of AGENT_INHERIT_KEYS) backup[key] = data[key];
+    onChange({ agent_id: nextId, agent_original: backup });
+  }
+  const agentBindingSection = (
+    <section className="wf-ai-section">
+      <div className="wf-ai-section__head">Agent 定义</div>
+      <div className="wf-ai-rows">
+        <AiRow name="agent_id" label="绑定" type="string">
+          <select
+            className="wf-input wf-input--sm"
+            value={boundAgentId}
+            onChange={(e) => bindAgent(e.target.value)}
+          >
+            <option value="">不绑定（使用节点自己的配置）</option>
+            {agentProfiles.map((item) => (
+              <option key={item.id} value={item.id}>{item.name}</option>
+            ))}
+            {boundAgentId && !agentProfiles.some((item) => item.id === boundAgentId) ? (
+              <option value={boundAgentId}>已失效的 Agent（{boundAgentId}）</option>
+            ) : null}
+          </select>
+        </AiRow>
+        {boundAgentId ? (
+          <div className="wf-field__hint">
+            已绑定：系统提示词、模型、工具、技能、知识库、工作区与限制全部继承自 Agent 定义，节点只保留任务提示词；解绑会恢复绑定前的节点配置。
+          </div>
+        ) : (
+          <div className="wf-field__hint">
+            绑定后可在顶部「Agent」菜单统一维护配置，并在 Agent 详情页直接调试。
+          </div>
+        )}
+        {agentListError ? <div className="wf-field__hint">{agentListError}</div> : null}
+      </div>
+    </section>
+  );
   const [optimize, setOptimize] = useState<{
     kind: PromptOptimizeKind; title: string; text: string;
   } | null>(null);
@@ -4347,8 +4342,44 @@ function AgentForm({ data, onChange }: {
     setSkillIds([...next]);
   };
 
+  // 绑定全局 Agent：其余配置全部继承，节点只展示绑定信息与任务提示词
+  if (boundAgentId) {
+    return (
+      <div className="wf-ai">
+        {agentBindingSection}
+        <section className="wf-ai-section">
+          <div className="wf-ai-section__head">任务</div>
+          <div className="wf-ai-rows">
+            <AiRow name="prompt" label="任务提示词" type="string" required>
+              <AiTextArea
+                value={str(data.prompt)}
+                onChange={(v) => onChange({ prompt: v })}
+                placeholder="描述 Agent 要完成的任务，支持 ${节点id.字段} 变量"
+                rows={4}
+                onOptimize={() => setOptimize({
+                  kind: "agent_task", title: "任务提示词", text: str(data.prompt),
+                })}
+              />
+            </AiRow>
+          </div>
+        </section>
+        {optimize ? (
+          <PromptOptimizeDialog
+            kind={optimize.kind}
+            title={optimize.title}
+            original={optimize.text}
+            context={optimizeContext(optimize.kind)}
+            onClose={() => setOptimize(null)}
+            onApply={(text) => onChange({ prompt: text })}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="wf-ai">
+      {agentBindingSection}
       {mcpOpen ? createPortal(
         <McpManagerModal onClose={() => setMcpOpen(false)} />,
         document.body,

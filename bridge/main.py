@@ -58,6 +58,12 @@ from .workflow_service import (list_workflows, get_workflow, create_workflow,
                                save_workflow, rename_workflow, delete_workflow,
                                validate_workflow, run_workflow, cancel_run,
                                get_run_status, list_runs, debug_node, WorkflowError)
+from . import node_schema
+from . import workflow_agent_service
+from . import workflow_chat_service
+from . import agent_profile_service
+from . import agent_chat_service
+from . import agent_service
 from . import schedule_service
 from . import plugin_service
 from . import mcp_client
@@ -297,25 +303,50 @@ def _register_builtin_commands() -> None:
 
     async def _workflow_create(p, _ws) -> dict:
         wf = await asyncio.to_thread(_workflow_call, create_workflow, str(p.get("name", "")))
-        await _bus.broadcast("workflow.changed", {"id": str(wf.get("id", ""))})
+        await _bus.broadcast("workflow.changed", {
+            "id": str(wf.get("id", "")),
+            "revision": int(wf.get("revision") or 1),
+            "source": "user",
+        })
         return {"workflow": wf}
 
     async def _workflow_save(p, _ws) -> dict:
-        wf = await asyncio.to_thread(_workflow_call, save_workflow, p.get("workflow"))
-        await _bus.broadcast("workflow.changed", {"id": str(wf.get("id", ""))})
+        wf = await asyncio.to_thread(
+            _workflow_call, save_workflow, p.get("workflow"),
+            strict=True, expected_revision=p.get("expected_revision"))
+        await _bus.broadcast("workflow.changed", {
+            "id": str(wf.get("id", "")),
+            "revision": int(wf.get("revision") or 1),
+            "source": "user",
+        })
         return {"ok": True, "workflow": wf}
 
     async def _workflow_autosave(p, _ws) -> dict:
         # 自动保存：允许编辑中间态，且不广播 workflow.changed，避免列表频繁刷新
-        wf = await asyncio.to_thread(_workflow_call, save_workflow,
-                                     p.get("workflow"), strict=False)
-        return {"ok": True, "updated_at": str(wf.get("updated_at", ""))}
+        wf = await asyncio.to_thread(
+            _workflow_call, save_workflow, p.get("workflow"),
+            strict=False, expected_revision=p.get("expected_revision"))
+        # 自动保存频率高，只回传版本信息，避免每次传输整份画布
+        return {
+            "ok": True,
+            "updated_at": str(wf.get("updated_at", "")),
+            "revision": int(wf.get("revision") or 1),
+        }
 
     async def _workflow_rename(p, _ws) -> dict:
         wf = await asyncio.to_thread(_workflow_call, rename_workflow,
                                      str(p.get("id", "")), str(p.get("name", "")))
-        await _bus.broadcast("workflow.changed", {"id": str(wf.get("id", ""))})
-        return {"ok": True, "id": str(wf.get("id", "")), "name": str(wf.get("name", ""))}
+        await _bus.broadcast("workflow.changed", {
+            "id": str(wf.get("id", "")),
+            "revision": int(wf.get("revision") or 1),
+            "source": "user",
+        })
+        return {
+            "ok": True,
+            "id": str(wf.get("id", "")),
+            "name": str(wf.get("name", "")),
+            "revision": int(wf.get("revision") or 1),
+        }
 
     async def _workflow_delete(p, _ws) -> dict:
         await asyncio.to_thread(_workflow_call, delete_workflow, str(p.get("id", "")))
@@ -330,6 +361,72 @@ def _register_builtin_commands() -> None:
     async def _workflow_validate(p, _ws) -> dict:
         errors = await asyncio.to_thread(validate_workflow, p.get("workflow"))
         return {"ok": not errors, "errors": errors}
+
+    async def _workflow_node_schema(_p, _ws) -> dict:
+        # 节点定义单一来源：前端节点面板与画布 Agent 都从这里读取。
+        return await asyncio.to_thread(node_schema.as_api)
+
+    async def _workflow_agent_chat(p, _ws) -> dict:
+        # 模型调用可能持续数十秒：不占全局写锁（见 server.UNTETHERED_COMMANDS）
+        try:
+            result = await asyncio.to_thread(
+                workflow_agent_service.agent_chat,
+                str(p.get("id", "")),
+                str(p.get("message", "")),
+                str(p.get("session_id", "")),
+                p.get("options"),
+                p.get("attachments"),
+            )
+        except workflow_chat_service.WorkflowChatError as e:
+            raise BridgeError(e.code, e.message) from None
+        # 自动执行模式下 Agent 已写盘：广播画布变更，让其他窗口同步刷新
+        if result.get("auto_applied"):
+            await _bus.broadcast("workflow.changed", {
+                "id": str(p.get("id", "")),
+                "revision": int(result.get("revision") or 1),
+                "source": "agent",
+            })
+        return result
+
+    async def _workflow_agent_config(_p, _ws) -> dict:
+        # 只回传模型名，api_key / base_url 属于本机敏感配置，不下发前端
+        cfg = await asyncio.to_thread(_llm_service.get_config)
+        return {"model": str(cfg.get("model") or "")}
+
+    async def _workflow_agent_apply(p, _ws) -> dict:
+        try:
+            result = await asyncio.to_thread(
+                workflow_agent_service.apply_proposal,
+                str(p.get("id", "")),
+                str(p.get("session_id", "")),
+                str(p.get("proposal_id", "")),
+                p.get("expected_revision"),
+            )
+        except workflow_chat_service.WorkflowChatError as e:
+            raise BridgeError(e.code, e.message) from None
+        await _bus.broadcast("workflow.changed", {
+            "id": str(p.get("id", "")),
+            "revision": int(result.get("revision") or 1),
+            "source": "agent",
+        })
+        return result
+
+    async def _workflow_agent_undo(p, _ws) -> dict:
+        try:
+            result = await asyncio.to_thread(
+                workflow_agent_service.undo_last,
+                str(p.get("id", "")),
+                p.get("expected_revision"),
+                str(p.get("session_id", "")),
+            )
+        except workflow_chat_service.WorkflowChatError as e:
+            raise BridgeError(e.code, e.message) from None
+        await _bus.broadcast("workflow.changed", {
+            "id": str(p.get("id", "")),
+            "revision": int(result.get("revision") or 1),
+            "source": "agent",
+        })
+        return result
 
     # ---- 工作流执行：handler 只启动后台线程并立即返回 run_id ----
     async def _workflow_run(p, _ws) -> dict:
@@ -362,6 +459,11 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.rename", _workflow_rename)
     _bus.register("workflow.delete", _workflow_delete)
     _bus.register("workflow.validate", _workflow_validate)
+    _bus.register("workflow.node_schema", _workflow_node_schema)
+    _bus.register("workflow.agent.chat", _workflow_agent_chat)
+    _bus.register("workflow.agent.config", _workflow_agent_config)
+    _bus.register("workflow.agent.apply", _workflow_agent_apply)
+    _bus.register("workflow.agent.undo", _workflow_agent_undo)
     _bus.register("workflow.run", _workflow_run)
     _bus.register("workflow.cancel", _workflow_cancel)
     _bus.register("workflow.status", _workflow_status)
@@ -372,6 +474,98 @@ def _register_builtin_commands() -> None:
             str(p.get("run_id", "")), str(p.get("node_id", "")))
 
     _bus.register("workflow.node_debug", _workflow_node_debug)
+
+    # ---- 全局 Agent 定义库（data/agents；与画布 Agent、Agent 节点共用定义）----
+    def _agent_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except (agent_profile_service.AgentProfileError,
+                agent_chat_service.AgentChatError) as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _agent_list(_p, _ws) -> dict:
+        return {"agents": await asyncio.to_thread(
+            _agent_call, agent_profile_service.list_agents)}
+
+    async def _agent_get(p, _ws) -> dict:
+        return {"agent": await asyncio.to_thread(
+            _agent_call, agent_profile_service.get_agent, str(p.get("id", "")))}
+
+    async def _agent_create(p, _ws) -> dict:
+        agent = await asyncio.to_thread(
+            _agent_call, agent_profile_service.create_agent, str(p.get("name", "")))
+        await _bus.broadcast("agent.changed", {
+            "id": str(agent.get("id", "")), "source": "user"})
+        return {"agent": agent}
+
+    async def _agent_save(p, _ws) -> dict:
+        agent = await asyncio.to_thread(
+            _agent_call, agent_profile_service.save_agent,
+            p.get("agent"), p.get("expected_revision"))
+        await _bus.broadcast("agent.changed", {
+            "id": str(agent.get("id", "")), "source": "user"})
+        return {"ok": True, "agent": agent}
+
+    async def _agent_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _agent_call, agent_profile_service.delete_agent, str(p.get("id", "")))
+        await _bus.broadcast("agent.changed", {
+            "id": str(p.get("id", "")), "source": "user"})
+        return result
+
+    async def _agent_duplicate(p, _ws) -> dict:
+        agent = await asyncio.to_thread(
+            _agent_call, agent_profile_service.duplicate_agent,
+            str(p.get("id", "")), str(p.get("name", "")))
+        await _bus.broadcast("agent.changed", {
+            "id": str(agent.get("id", "")), "source": "user"})
+        return {"agent": agent}
+
+    async def _agent_usage(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _agent_call, agent_profile_service.usage, str(p.get("id", "")))
+
+    async def _agent_chat(p, _ws) -> dict:
+        # 模型调用可能持续数十秒：不占全局写锁（见 server.UNTETHERED_COMMANDS）
+        try:
+            return await asyncio.to_thread(
+                agent_chat_service.chat,
+                str(p.get("id", "")),
+                str(p.get("message", "")),
+                str(p.get("session_id", "")),
+                p.get("options"),
+                p.get("attachments"),
+                p.get("context"),
+            )
+        except (agent_profile_service.AgentProfileError,
+                agent_chat_service.AgentChatError) as e:
+            raise BridgeError(e.code, e.message) from None
+
+    async def _agent_session(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _agent_call, agent_chat_service.get_session,
+            str(p.get("id", "")), str(p.get("session_id", "")))
+
+    async def _agent_sessions_list(p, _ws) -> dict:
+        return {"sessions": await asyncio.to_thread(
+            _agent_call, agent_chat_service.list_sessions, str(p.get("id", "")))}
+
+    async def _agent_session_reset(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _agent_call, agent_chat_service.reset_session,
+            str(p.get("id", "")), str(p.get("session_id", "")))
+
+    _bus.register("agent.list", _agent_list)
+    _bus.register("agent.get", _agent_get)
+    _bus.register("agent.create", _agent_create)
+    _bus.register("agent.save", _agent_save)
+    _bus.register("agent.delete", _agent_delete)
+    _bus.register("agent.duplicate", _agent_duplicate)
+    _bus.register("agent.usage", _agent_usage)
+    _bus.register("agent.chat", _agent_chat)
+    _bus.register("agent.session", _agent_session)
+    _bus.register("agent.sessions.list", _agent_sessions_list)
+    _bus.register("agent.session.reset", _agent_session_reset)
 
     # ---- 工作流全局变量（config/global_variables.json）----
     def _globals_call(fn, *a, **kw):
@@ -1083,13 +1277,23 @@ def _register_builtin_commands() -> None:
 
     _bus.register("shell.open_folder", _shell_open_folder)
 
-    # ---- 列出 Agent 工作区运行产物 ----
+    # ---- 列出 / 读取 Agent 工作区运行产物 ----
     async def _workspace_list(p, _ws):
-        from . import agent_service
-
         return agent_service.list_workspace(str(p.get("path", "")))
 
+    async def _workspace_read(p, _ws):
+        try:
+            return await asyncio.to_thread(
+                agent_service.read_workspace_file,
+                str(p.get("path", "")),
+                str(p.get("file", "")),
+                p.get("max_bytes", 65536),
+            )
+        except agent_service.AgentError as e:
+            raise BridgeError(e.code, e.message) from None
+
     _bus.register("workspace.list", _workspace_list)
+    _bus.register("workspace.read", _workspace_read)
     _bus.register("browser.reload", _browser_reload)
     _bus.register("browser.navigate", _browser_navigate)
     _bus.register("browser.back", _browser_back)

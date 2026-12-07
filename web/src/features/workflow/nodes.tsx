@@ -14,6 +14,10 @@ import type { WorkflowNodeType } from "./store";
 import { findRefsToNodes, referenceNodeId } from "./variables";
 import { apiUrl, bridgeToken, sendCommand } from "../../services/ws";
 import { alertOpen, confirmOpen } from "../../components/ConfirmDialog";
+import { NODE_SCHEMA, NODE_ORDER as SCHEMA_NODE_ORDER } from "./nodeSchema.generated";
+import type { NodeCategory } from "./nodeSchema.generated";
+
+export type { NodeCategory };
 
 /** React Flow 节点数据：__status 由运行引擎（Task 9）写入 */
 export interface NodeData extends Record<string, unknown> {
@@ -21,8 +25,6 @@ export interface NodeData extends Record<string, unknown> {
 }
 
 export type FlowNode = Node<NodeData, string>;
-
-export type NodeCategory = "preferred" | "system" | "tool" | "ai" | "browser";
 
 export interface NodeMeta {
   type: WorkflowNodeType;
@@ -49,171 +51,49 @@ export const STATUS_LABEL: Record<string, string> = {
   cancelled: "已取消",
 };
 
-/** 节点类型元数据：中文名 / 图标 / 分类 / 默认 data（与后端节点 data 结构对齐） */
-export const NODE_META: Record<WorkflowNodeType, NodeMeta> = {
-  plugin: {
-    type: "plugin", label: "插件", category: "preferred", icon: Puzzle,
-    defaultData: { plugin_id: "", tool: "", inputs: {}, output_types: {} },
-  },
-  agent: {
-    type: "agent", label: "Agent", category: "preferred", icon: Sparkles,
-    defaultData: {
-      prompt: "", system_prompt: "", model: "", base_url: "", api_key: "",
-      temperature: 0.7, max_tokens: 65536, max_input_tokens: 456704, reasoning_effort: "",
-      max_steps: 20, timeout: 300, tool_params: {},
-      tools: [
-        "builtin:run_command", "builtin:read_file", "builtin:write_file", "builtin:list_files",
-        "builtin:http_request",
-        "browser:browser_open", "browser:browser_wait", "browser:browser_click",
-        "browser:browser_input", "browser:browser_extract", "browser:browser_js",
-        "browser:browser_screenshot",
-      ],
-      knowledge: [], knowledge_bases: [], skills: [], workspace: "",
-    },
-  },
-  workflow: {
-    type: "workflow", label: "工作流", category: "preferred", icon: WorkflowIcon,
-    defaultData: {
-      workflow_id: "", workflow_name: "", inputs: [], output_types: {}, timeout: 600,
-    },
-  },
-  start: { type: "start", label: "开始", category: "system", icon: Play, defaultData: { variables: [] } },
-  end: {
-    type: "end", label: "结束", category: "system", icon: Flag,
-    defaultData: { return_mode: "vars", return_items: [] },
-  },
-  code: {
-    type: "code", label: "代码运行", category: "system", icon: Code2,
-    defaultData: {
-      language: "javascript",
-      code: `async function main() {
-    // 构建输出对象
-    const ret = {
-        "key0": params.input + params.input, // 拼接两次入参 input 的值
-        "key1": ["hello", "world"], // 输出一个数组
-        "key2": { // 输出一个Object
-            "key21": "hi"
-        },
-    };
-
-    return ret;
-}`,
-      timeout: 30,
-      input_vars: [{ name: "input", type: "string", value: "" }],
-      output_vars: [
-        { name: "key0", type: "string" },
-        { name: "key1", type: "array" },
-        {
-          name: "key2", type: "object",
-          children: [{ name: "key21", type: "string" }],
-        },
-      ],
-    },
-  },
-  if: {
-    type: "if", label: "IF 选择器", category: "system", icon: GitBranch,
-    defaultData: { left: "", operator: "==", right: "" },
-  },
-  loop: {
-    type: "loop", label: "循环", category: "system", icon: Repeat,
-    defaultData: {
-      loop_type: "array", items: "", count: 1, max_iterations: 100,
-      body: { nodes: [], edges: [] },
-    },
-  },
-  batch: {
-    type: "batch", label: "批处理", category: "system", icon: Layers,
-    defaultData: { items: "", concurrency: 3, body: { nodes: [], edges: [] } },
-  },
-  aggregate: {
-    type: "aggregate", label: "变量聚合", category: "system", icon: Combine,
-    defaultData: { items: [{ name: "Group1", value: "" }] },
-  },
-  async_task: {
-    type: "async_task", label: "异步任务", category: "system", icon: Zap,
-    defaultData: { timeout: 60, body: { nodes: [], edges: [] } },
-  },
-  tool: { type: "tool", label: "工具", category: "tool", icon: Wrench, defaultData: { menu: "", name: "" } },
-  command: {
-    type: "command", label: "命令", category: "tool", icon: Terminal,
-    defaultData: { command: "", cwd: "", timeout: 30 },
-  },
-  http: {
-    type: "http", label: "HTTP 请求", category: "tool", icon: Send,
-    defaultData: { method: "GET", url: "", headers: "", body: "", timeout: 15 },
-  },
-  delay: { type: "delay", label: "延时", category: "tool", icon: Clock, defaultData: { seconds: 1 } },
-  llm: {
-    type: "llm", label: "AI 对话", category: "ai", icon: Bot,
-    defaultData: {
-      prompt: "", system_prompt: "", attachments: [], model: "",
-      temperature: 0.7, max_input_tokens: 0, max_tokens: 2048, reasoning_effort: "",
-      base_url: "", api_key: "", timeout: 120,
-    },
-  },
-  image_ai: {
-    type: "image_ai", label: "图片模型", category: "ai", icon: ImageIcon,
-    defaultData: {
-      prompt: "", model: "", size: "1024x1024", n: 1,
-      base_url: "", api_key: "", timeout: 180,
-    },
-  },
-  video_ai: {
-    type: "video_ai", label: "视频模型", category: "ai", icon: Video,
-    defaultData: {
-      prompt: "", model: "", size: "1280x720", seconds: 4,
-      base_url: "", api_key: "", timeout: 600,
-    },
-  },
-  audio_ai: {
-    type: "audio_ai", label: "音频模型", category: "ai", icon: AudioLines,
-    defaultData: {
-      text: "", voice: "alloy", format: "mp3", model: "",
-      base_url: "", api_key: "", timeout: 180,
-    },
-  },
-  browser_open: {
-    type: "browser_open", label: "打开网页", category: "browser", icon: Globe,
-    defaultData: { url: "", timeout: 30 },
-  },
-  browser_wait: {
-    type: "browser_wait", label: "等待元素", category: "browser", icon: LoaderCircle,
-    defaultData: { selector: "", timeout: 15, visible: true },
-  },
-  browser_click: {
-    type: "browser_click", label: "点击元素", category: "browser", icon: MousePointerClick,
-    defaultData: { selector: "", timeout: 15, use_cdp: false },
-  },
-  browser_input: {
-    type: "browser_input", label: "输入文本", category: "browser", icon: Keyboard,
-    defaultData: { selector: "", text: "", timeout: 15 },
-  },
-  browser_extract: {
-    type: "browser_extract", label: "提取内容", category: "browser", icon: ScanText,
-    defaultData: { selector: "", mode: "text", attr: "", timeout: 15 },
-  },
-  browser_js: {
-    type: "browser_js", label: "执行 JS", category: "browser", icon: Code2,
-    defaultData: { script: "", timeout: 15 },
-  },
-  browser_screenshot: {
-    type: "browser_screenshot", label: "截图", category: "browser", icon: Camera,
-    defaultData: { full_page: false },
-  },
+/** 图标保留在前端；类型/中文名/分类/默认参数来自 nodeSchema.generated.ts */
+const NODE_ICONS: Record<WorkflowNodeType, LucideIcon> = {
+  plugin: Puzzle,
+  agent: Sparkles,
+  workflow: WorkflowIcon,
+  start: Play,
+  end: Flag,
+  code: Code2,
+  if: GitBranch,
+  loop: Repeat,
+  batch: Layers,
+  aggregate: Combine,
+  async_task: Zap,
+  tool: Wrench,
+  command: Terminal,
+  http: Send,
+  delay: Clock,
+  llm: Bot,
+  image_ai: ImageIcon,
+  video_ai: Video,
+  audio_ai: AudioLines,
+  browser_open: Globe,
+  browser_wait: LoaderCircle,
+  browser_click: MousePointerClick,
+  browser_input: Keyboard,
+  browser_extract: ScanText,
+  browser_js: Code2,
+  browser_screenshot: Camera,
 };
 
+/** 节点类型元数据：来自 bridge/node_schema.py 单一来源；图标按类型在前端映射。 */
+export const NODE_META: Record<WorkflowNodeType, NodeMeta> = Object.fromEntries(
+  NODE_SCHEMA.map((item) => [item.type, {
+    type: item.type as WorkflowNodeType,
+    label: item.label,
+    category: item.category,
+    icon: NODE_ICONS[item.type as WorkflowNodeType] ?? Wrench,
+    defaultData: item.defaultData,
+  }]),
+) as Record<WorkflowNodeType, NodeMeta>;
+
 /** 节点面板按分类展示的顺序 */
-export const NODE_ORDER: WorkflowNodeType[] = [
-  "plugin",
-  "agent",
-  "workflow",
-  "start", "end",
-  "code", "if", "loop", "batch", "aggregate", "async_task",
-  "tool", "command", "http", "delay",
-  "llm", "image_ai", "video_ai", "audio_ai",
-  "browser_open", "browser_wait", "browser_click", "browser_input",
-  "browser_extract", "browser_js", "browser_screenshot",
-];
+export const NODE_ORDER: WorkflowNodeType[] = SCHEMA_NODE_ORDER as WorkflowNodeType[];
 
 /** 添加节点面板：开始/结束节点也允许新增（支持多入口 / 多出口） */
 export const PALETTE_ORDER: WorkflowNodeType[] = NODE_ORDER;

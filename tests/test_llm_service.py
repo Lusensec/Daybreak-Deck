@@ -266,6 +266,59 @@ def test_chat_completion_rejects_empty_messages(monkeypatch):
     assert e.value.code == "LLM_EMPTY_MESSAGES"
 
 
+def test_build_user_content_without_attachments():
+    """无附件时返回纯字符串（空文本也返回字符串）。"""
+    assert llm_service.build_user_content("你好") == "你好"
+    assert llm_service.build_user_content("  你好  ") == "你好"
+    assert llm_service.build_user_content("") == ""
+    assert llm_service.build_user_content("", None) == ""
+    assert llm_service.build_user_content("", []) == ""
+
+
+def test_build_user_content_with_text_file(tmp_path):
+    """文本附件展开为文本片段，包含文件内容与文件名。"""
+    note = tmp_path / "a.txt"
+    note.write_text("文件正文", encoding="utf-8")
+
+    content = llm_service.build_user_content(
+        "总结一下",
+        [{"name": "a.txt", "type": "text", "value": str(note)}],
+    )
+
+    assert isinstance(content, list)
+    assert content[0] == {"type": "text", "text": "总结一下"}
+    texts = [p for p in content if p.get("type") == "text"]
+    assert len(texts) == 2
+    assert "文件正文" in texts[1]["text"]
+    assert "a.txt" in texts[1]["text"]
+
+
+def test_build_user_content_with_image(tmp_path):
+    """图片附件转为 data URL 形式的 image_url 片段。"""
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8"
+        "z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+    image = tmp_path / "a.png"
+    image.write_bytes(png)
+
+    content = llm_service.build_user_content(
+        "",
+        [{"name": "a.png", "type": "image", "value": str(image)}],
+    )
+
+    assert isinstance(content, list)
+    assert content[0]["type"] == "image_url"
+    assert content[0]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_build_user_content_empty_attachment_falls_back_to_text():
+    """value 为空或非 dict 的附件按无附件处理。"""
+    assert llm_service.build_user_content(
+        "只有文本", [{"name": "a.txt", "type": "text", "value": "  "}]) == "只有文本"
+    assert llm_service.build_user_content("只有文本", ["bad", None]) == "只有文本"
+
+
 def test_chat_video_attachment_unsupported(tmp_path, monkeypatch):
     _capture_chat(monkeypatch)
     video = tmp_path / "v.mp4"

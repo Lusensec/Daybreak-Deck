@@ -1246,6 +1246,56 @@ def test_list_workspace_returns_files(iso_root):
         agent_service.list_workspace(str(root / "missing"))
 
 
+def test_read_workspace_file_text(iso_root):
+    root = iso_root / "ws"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "note.txt").write_text("hello 世界", encoding="utf-8")
+
+    out = agent_service.read_workspace_file(str(root), "sub/note.txt")
+
+    assert out["binary"] is False
+    assert out["content"] == "hello 世界"
+    assert out["relative_path"] == "sub/note.txt"
+    assert out["size"] == len("hello 世界".encode("utf-8"))
+    assert out["truncated"] is False
+    assert out["path"] == str((root / "sub" / "note.txt").resolve())
+
+
+def test_read_workspace_file_truncated(iso_root):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (root / "big.txt").write_bytes(b"x" * 100)
+
+    out = agent_service.read_workspace_file(str(root), "big.txt", max_bytes=10)
+
+    assert out["content"] == "x" * 10
+    assert out["truncated"] is True
+    assert out["size"] == 100
+    assert out["binary"] is False
+
+
+def test_read_workspace_file_binary(iso_root):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (root / "blob.bin").write_bytes(b"abc\x00def")
+
+    out = agent_service.read_workspace_file(str(root), "blob.bin")
+
+    assert out["binary"] is True
+    assert "content" not in out
+    assert out["size"] == 7
+
+
+def test_read_workspace_file_rejects_outside(iso_root):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (iso_root / "outside.txt").write_text("x", encoding="utf-8")
+
+    with pytest.raises(agent_service.AgentError) as ei:
+        agent_service.read_workspace_file(str(root), "../outside.txt")
+    assert ei.value.code == "WORKSPACE_INVALID"
+
+
 def test_skill_summary_injected_into_system_prompt(iso_root):
     """Skill 只注入概要（名称 / id / 描述），正文留给 skill_load 按需加载。"""
     skill_service.save_skill({

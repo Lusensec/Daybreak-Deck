@@ -358,6 +358,29 @@ def _attachment_parts(att: dict, timeout: float) -> list[dict]:
     return [{"type": "file", "file": {"filename": name, "file_data": f"data:{mime};base64,{b64}"}}]
 
 
+def build_user_content(
+    text: str,
+    attachments: list[dict] | None = None,
+    timeout: float = 60.0,
+):
+    """把当前轮文本与附件构造成 chat messages 的 content。
+
+    无有效附件时返回纯字符串 text；有附件时返回 [{type: "text", ...}, ...] 列表。
+    """
+    prompt = str(text or "").strip()
+    atts = [a for a in (attachments or [])
+            if isinstance(a, dict) and str(a.get("value") or "").strip()]
+    if not atts:
+        return prompt
+    parts: list[dict] = []
+    if prompt:
+        parts.append({"type": "text", "text": prompt})
+    for att in atts:
+        parts.extend(_attachment_parts(att, timeout))
+    # 附件片段全部为空时回退为纯文本，保持旧行为
+    return parts or prompt
+
+
 def _optional_positive_int(key: str, value) -> int | None:
     """可选的整数参数：空值返回 None，0 视为不限制，负数报错。"""
     if value in (None, ""):

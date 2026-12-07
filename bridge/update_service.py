@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.25"
+APP_VERSION = "3.1.26"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.26":
+"""
+全局 Agent 工作区与画布 Agent 对话面板：
+1、新增「Agent」菜单工作区：/agents 列表 + /agents/:id 详情对话，数据落在 data/agents/（agent_profile_service 负责定义 CRUD 与运行时解析，agent_chat_service 负责跨重启的持久会话 main / debug-<wf>-<node>）
+2、画布 Agent 对话面板：workflow_agent_service 生成结构化修改建议（只改会话草稿不写盘），前端展示差异由用户确认后 apply；workflow_chat_service 负责把画布、节点 schema 与最近运行结果压缩成模型上下文
+3、节点 schema 单一来源：bridge/node_schema.py 生成 web/src/features/workflow/nodeSchema.generated.ts，后端校验、Agent 工具与前端节点面板共享同一份定义，避免三处各写默认参数后漂移
+4、附件上传：upload_service 把画布 Agent 附件存到 data/uploads/agent/，uuid 前缀 + 文件名清洗 + 路径校验
+""",
     "v3.1.25":
 """
 Agent 死循环防护与浏览器错误页识别：

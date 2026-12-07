@@ -125,6 +125,8 @@ export default function AppShell() {
   // 「工作流」入口回到上次停留的工作流页面（与其它顶部菜单记忆上次导航页一致）
   const workflowTabId = useWorkflowTabs((s) => s.activeId);
   const workflowTo = workflowEntryPath(workflowTabId);
+  // 全宽内容区（内容卡片无内边距/边框/圆角）：浏览器、工作流、全局 Agent
+  const flushContent = ["/browser", "/workflows", "/agents"].some((p) => location.pathname.startsWith(p));
 
   // ---- 自定义窗口控件（v2.0.8 起窗口形态为无边框：顶栏驱动 移动/最大化/拉伸/关闭；非窗口形态不渲染）----
   const [windowed, setWindowed] = useState(false);
@@ -493,6 +495,23 @@ export default function AppShell() {
           >
             浏览器
           </NavLink>
+          {/* 固定入口「Agent」：全局 Agent 定义库与对话，位于浏览器与工作流之间 */}
+          <NavLink
+            to="/agents"
+            className={"nav-link" + (location.pathname.startsWith("/agents") ? " active" : "")}
+            draggable={false}
+            onDragStart={(e) => e.preventDefault()}
+            title="全局 Agent（定义库、独立会话与节点调试）"
+            onClick={(e) => {
+              e.preventDefault();
+              if (location.pathname.startsWith("/agents")) return;
+              void (async () => {
+                if (await confirmLeaveWorkflow()) navigate("/agents");
+              })();
+            }}
+          >
+            Agent
+          </NavLink>
           {/* 固定入口「工作流」：独立路由 /workflows，不参与拖出脱离、不写 config.json */}
           <NavLink
             to={workflowTo}
@@ -568,7 +587,7 @@ export default function AppShell() {
           {/* 导航栏行：顶栏正下方第二行（v2.2.2 起位于内容列顶部，仅覆盖内容区宽度） */}
           <NavBarRow />
 
-          <main className={"content" + (location.pathname.startsWith("/browser") || location.pathname.startsWith("/workflows") ? " content--flush" : "")}>
+          <main className={"content" + (flushContent ? " content--flush" : "")}>
           <Outlet />
 
         {/* 生产（bridge 自托管）模式下确实断开时给出明确提示（连接中/重连中由状态栏提示） */}

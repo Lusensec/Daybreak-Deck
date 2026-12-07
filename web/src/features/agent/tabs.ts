@@ -1,0 +1,93 @@
+import { create } from "zustand";
+
+/** 顶部 Agent 标签（类似浏览器标签页；仅 UI 状态，持久化到 localStorage） */
+export interface AgentTab {
+  id: string;
+  name: string;
+}
+
+const STORAGE_KEY = "daybreak.agent.tabs";
+
+interface AgentTabsState {
+  tabs: AgentTab[];
+  activeId: string;
+  ensure: (id: string, name: string) => void;
+  rename: (id: string, name: string) => void;
+  close: (id: string) => void;
+  setActive: (id: string) => void;
+}
+
+function load(): { tabs: AgentTab[]; activeId: string } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { tabs: [], activeId: "" };
+    const parsed = JSON.parse(raw) as { tabs?: unknown; activeId?: unknown };
+    const tabs = Array.isArray(parsed.tabs)
+      ? parsed.tabs
+          .filter((t): t is { id: string; name: string } =>
+            !!t && typeof (t as { id?: unknown }).id === "string")
+          .map((t) => ({ id: String(t.id), name: String(t.name ?? "") }))
+      : [];
+    const activeId = typeof parsed.activeId === "string" ? parsed.activeId : "";
+    return {
+      tabs,
+      activeId: tabs.some((t) => t.id === activeId) ? activeId : (tabs[0]?.id ?? ""),
+    };
+  } catch {
+    return { tabs: [], activeId: "" };
+  }
+}
+
+function persist(tabs: AgentTab[], activeId: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ tabs, activeId }));
+  } catch {
+    /* localStorage 不可用时忽略（仅影响下次启动恢复） */
+  }
+}
+
+export const useAgentTabs = create<AgentTabsState>((set, get) => {
+  const initial = load();
+  return {
+    tabs: initial.tabs,
+    activeId: initial.activeId,
+
+    ensure: (id, name) => {
+      if (!id) return;
+      const label = name || "未命名 Agent";
+      const tabs = get().tabs;
+      const idx = tabs.findIndex((t) => t.id === id);
+      const next = idx >= 0
+        ? tabs.map((t) => (t.id === id ? { ...t, name: label } : t))
+        : [...tabs, { id, name: label }];
+      set({ tabs: next, activeId: id });
+      persist(next, id);
+    },
+
+    rename: (id, name) => {
+      const tabs = get().tabs.map((t) => (
+        t.id === id ? { ...t, name: name || "未命名 Agent" } : t
+      ));
+      set({ tabs });
+      persist(tabs, get().activeId);
+    },
+
+    close: (id) => {
+      const tabs = get().tabs;
+      const idx = tabs.findIndex((t) => t.id === id);
+      if (idx < 0) return;
+      const next = tabs.filter((t) => t.id !== id);
+      let activeId = get().activeId;
+      if (activeId === id) {
+        activeId = next[Math.min(idx, next.length - 1)]?.id ?? "";
+      }
+      set({ tabs: next, activeId });
+      persist(next, activeId);
+    },
+
+    setActive: (id) => {
+      set({ activeId: id });
+      persist(get().tabs, id);
+    },
+  };
+});

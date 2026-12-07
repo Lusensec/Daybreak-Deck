@@ -1,0 +1,392 @@
+/* Agent 详情页右侧边栏：工作区文件 + 内置浏览器 */
+.agent-sidebar {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  width: 380px;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+}
+
+/* ---- 标题栏 ---- */
+.agent-sidebar__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 9px 10px 9px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-sidebar__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+/* 通用小图标按钮 */
+.agent-sidebar__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.agent-sidebar__icon-btn:not(:disabled):hover {
+  background: var(--entry-bg);
+  color: var(--text);
+}
+
+.agent-sidebar__icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* ---- 页签行 ---- */
+.agent-sidebar__tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-sidebar__tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 1 1 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.agent-sidebar__tab:hover {
+  background: var(--entry-bg);
+  color: var(--text);
+}
+
+.agent-sidebar__tab.is-active {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-lo);
+  color: var(--accent);
+}
+
+/* ---- 内容区 ---- */
+.agent-sidebar__body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.agent-sidebar__pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* 文件工具条 */
+.agent-sidebar__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-sidebar__filter {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 12px;
+  font-family: var(--font-ui);
+  outline: none;
+}
+
+.agent-sidebar__filter:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-lo);
+}
+
+.agent-sidebar__filter::placeholder {
+  color: var(--muted);
+}
+
+.agent-sidebar__hint {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 文件列表 */
+.agent-sidebar__list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 4px 6px;
+  overflow-y: auto;
+}
+
+.agent-sidebar__entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.agent-sidebar__entry:not(:disabled):hover {
+  background: var(--entry-bg);
+}
+
+.agent-sidebar__entry.is-active {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: var(--accent-lo);
+}
+
+.agent-sidebar__entry.is-dir {
+  color: var(--muted);
+  cursor: default;
+}
+
+.agent-sidebar__entry-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-sidebar__entry-size {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+/* 空状态 / 加载 / 错误 */
+.agent-sidebar__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 18px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.agent-sidebar__state--error {
+  color: color-mix(in srgb, var(--warn) 70%, var(--text));
+  word-break: break-word;
+}
+
+.agent-sidebar__retry {
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+
+.agent-sidebar__retry:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 文本预览：列表下方，最多占一半高度 */
+.agent-sidebar__preview {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  max-height: 45%;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+}
+
+.agent-sidebar__preview-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 4px 6px 4px 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.agent-sidebar__preview-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-sidebar__preview-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 10px 10px;
+  overflow: auto;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---- 浏览器页签 ---- */
+.agent-sidebar__browser-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-sidebar__url {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  outline: none;
+}
+
+.agent-sidebar__url:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-lo);
+}
+
+.agent-sidebar__url::placeholder {
+  color: var(--muted);
+}
+
+.agent-sidebar__browser-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.agent-sidebar__browser-view iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--panel);
+}
+
+/* 原生 WebView2 占位：Python 子窗体按此矩形覆盖 */
+.agent-sidebar__native {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.agent-sidebar__native-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* app.env 返回前的占位，避免 iframe 先加载一次再切原生 */
+.agent-sidebar__preparing {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* 无激活标签空状态 */
+.agent-sidebar__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.agent-sidebar__empty-btn {
+  padding: 5px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  background: var(--accent-lo);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+
+.agent-sidebar__empty-btn:hover {
+  filter: brightness(1.05);
+}
