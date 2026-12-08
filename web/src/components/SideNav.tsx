@@ -51,7 +51,10 @@ function save(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* 隐私模式忽略 */ }
 }
 
-export function SideNav() {
+export function SideNav({ mobileOpen, onClose }: {
+  mobileOpen?: boolean;
+  onClose?: () => void;
+}) {
   const menus = useMenuStore((s) => s.menus);
   const activeMenu = useMenuStore((s) => s.activeMenu);
   const activeNav = useMenuStore((s) => s.activeNav);
@@ -178,11 +181,22 @@ export function SideNav() {
 
   return (
     <aside
-      className="side-nav"
+      className={
+        "side-nav"
+        + (mobileOpen ? " side-nav--mobile-open" : "")
+      }
       data-collapsed={collapsed ? "1" : "0"}
       style={collapsed ? undefined : { width: `${width}px` }}
     >
       <div className="side-nav__head">
+        <button
+          className="side-nav__close"
+          title="关闭导航栏"
+          aria-label="关闭导航栏"
+          onClick={onClose}
+        >
+          <X size={15} />
+        </button>
         {collapsed ? (
           /* v2.2.6：收缩态保留「晓」字作品牌标识；点击等同于展开按钮 */
           <button

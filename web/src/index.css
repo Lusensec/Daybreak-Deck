@@ -46,3 +46,16 @@ code, pre {
 *::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+/* 移动端基线（v3.1.28）：
+   仅 <768px 生效，桌面零侵入。统一触屏交互与可读性——
+   - -webkit-tap-highlight-color: transparent 去除点按黄色高亮（iOS Safari）
+   - html/body 锁死 100dvh，避免 iOS Safari 地址栏伸缩引起 100vh 漂移
+   - content 区 padding 收窄（顶栏/侧栏由各自文件 @media 进一步处理） */
+@media (max-width: 768px) {
+  * { -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100dvh; }
+  #root { height: 100dvh; min-height: 100dvh; }
+  .app-shell { height: 100dvh; }
+  .content { padding: 12px; }
+}

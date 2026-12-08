@@ -618,8 +618,13 @@ class _Handler(BaseHTTPRequestHandler):
 
 def make_server(dist: Optional[Path], port: int, bus: BridgeBus,
                 token_getter: Callable[[], str],
-                token_check: Callable[[str], bool]) -> ThreadingHTTPServer:
-    """构建并返回（未启动的）HTTP 服务；调用方负责 serve_forever 线程。"""
+                token_check: Callable[[str], bool],
+                host: str = "127.0.0.1") -> ThreadingHTTPServer:
+    """构建并返回（未启动的）HTTP 服务；调用方负责 serve_forever 线程。
+
+    host：绑定地址。默认 "127.0.0.1"（仅本机，安全）；置 "0.0.0.0" 时监听全部网卡，
+    供局域网设备以浏览器访问同一套前端与后端（narrow network share）。
+    """
 
     class Handler(_Handler):
         pass
@@ -628,7 +633,7 @@ def make_server(dist: Optional[Path], port: int, bus: BridgeBus,
     Handler.dist = dist
     Handler.token_getter = staticmethod(token_getter)
     Handler.token_check = staticmethod(token_check)
-    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     return srv
 

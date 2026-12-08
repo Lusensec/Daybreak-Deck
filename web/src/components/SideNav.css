@@ -87,6 +87,24 @@
 }
 .side-nav__icon-btn:hover { background: var(--heading-active); color: var(--text); }
 
+/* v3.1.28 移动端：抽屉关闭按钮（仅移动端显示，桌面恒 display:none 不占布局） */
+.side-nav__close {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+.side-nav__close:hover { background: var(--heading-active); color: var(--text); }
+
 /* ---- 菜单树 ---- */
 .side-nav__list {
   flex: 1 1 auto;
@@ -331,3 +349,39 @@
 .side-nav__search-item__sep { color: var(--muted); }
 .side-nav__search-item__nav { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-nav__search-empty { padding: 12px 10px; color: var(--muted); font-size: 12px; }
+
+/* ---- 移动端抽屉（v3.1.28）：仅 <768px 生效，桌面零侵入 ----
+   策略：SideNav 平时不占布局（position:absolute 移出文档流，hidden 不可见）；
+   .side-nav--mobile-open 时切为 fixed 左滑出 overlay（z-index 高于遮罩 900），
+   宽度 80vw 上限 320px；右边缘拖拽手柄（resizer）在移动端隐藏（无意义）。 */
+@media (max-width: 768px) {
+  .side-nav {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    width: 300px;
+    max-width: 80vw;
+    z-index: 950;
+    box-shadow: 4px 0 24px rgb(0 0 0 / 18%);
+    transform: translateX(-100%);
+    transition: transform 0.22s ease;
+    border-right: 1px solid var(--border);
+    /* 抽屉内禁止横向滚动（仅纵向），避免与页面横向手势冲突 */
+    overflow-y: auto;
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .side-nav--mobile-open { transform: translateX(0); }
+  /* 移动端抽屉关闭按钮：显示（桌面恒隐藏） */
+  .side-nav__close { display: inline-flex; }
+  /* 抽屉展开/折叠态统一 300px（上限 80vw），!important 覆盖 JS 内联 width（桌面才生效）；
+     折叠态图标条（52px）在移动端无意义，统一展开宽度更友好 */
+  .side-nav[data-collapsed="0"],
+  .side-nav[data-collapsed="1"] { width: 300px !important; max-width: 80vw; }
+  .side-nav[data-collapsed="1"] { width: 300px !important; }
+  .side-nav__head { padding: 0 8px; }
+  .side-nav__resizer { display: none; }
+  /* 抽屉里的搜索框：字号略大（触摸友好） */
+  .side-nav__search-input { font-size: 13px; }
+}

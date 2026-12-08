@@ -508,3 +508,43 @@
   border-bottom-left-radius: 8px;
   cursor: nesw-resize;
 }
+
+/* v3.1.28 移动端汉堡按钮：桌面恒隐藏（仅 <768px 时由下方 media 块覆盖为显示） */
+.menu-bar__hamburger { display: none; }
+
+/* ---- 移动端适配（v3.1.28）：仅 <768px 生效，桌面零侵入 ----
+   布局策略：左侧 SideNav 变为 fixed overlay 抽屉（.side-nav--mobile-open 驱动，
+   见 SideNav.css），顶栏左侧出现汉堡按钮唤出抽屉；原生窗口控件（最小化/最大化/关闭）
+   在浏览器访问时隐藏（移动端无原生窗口可操作）。 */
+@media (max-width: 768px) {
+  .menu-bar { gap: 8px; padding: 0 8px; }
+  .menu-bar__hamburger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    flex: 0 0 auto;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  .menu-bar__hamburger:hover { background: var(--heading-active); }
+  .menu-nav { gap: 2px; }
+  .nav-link { padding: 5px 9px; font-size: 12.5px; }
+  /* 原生窗口控件：浏览器访问无意义，移动端整组隐藏（桌面 .win-ctrl 默认 display 不受影响） */
+  .menu-bar-right .win-ctrl { display: none; }
+  .menu-bar-right { display: none; }
+  /* SideNav 抽屉遮罩（AppShell.tsx 渲染 .side-nav__scrim） */
+  .side-nav__scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 900;
+    background: rgb(0 0 0 / 42%);
+    -webkit-tap-highlight-color: transparent;
+  }
+}

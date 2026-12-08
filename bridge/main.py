@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import uuid
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
@@ -79,6 +80,9 @@ from .tray import start_tray
 _BASE_PORT = 8765
 _MAX_RETRY = 5
 _ACTIVE_PORT = _BASE_PORT  # 实际监听端口（start_bridge 写入；mcp.info 拼接端点）
+# v3.1.28：当前 HTTP 服务实例 + 监听地址（network_share 切换时 _restart_http_server 重建）
+_http_srv: Optional[ThreadingHTTPServer] = None
+_http_host: str = "127.0.0.1"
 
 # ---- v2.0.14 启动计时：各阶段耗时（ms）打 [perf] 行进 daybreak.log（启动优化的数据基线）----
 _PERF_T0 = time.perf_counter()
@@ -1151,6 +1155,36 @@ def _register_builtin_commands() -> None:
     _bus.register("settings.get", _settings_get)
     _bus.register("settings.set", _settings_set)
 
+    # ---- 网络共享（v3.1.28：允许局域网设备经浏览器访问同一套前端与后端）----
+    async def _network_info(_p, _ws):
+        from . import settings_service as _ss
+        share = bool(_ss.get_all().get("network_share"))
+        return {
+            "share_enabled": share,
+            "host": "0.0.0.0" if share else "127.0.0.1",
+            "port": _ACTIVE_PORT,
+            "ips": await asyncio.to_thread(_lan_ips),
+        }
+
+    async def _network_share_set(p, _ws):
+        """开关局域网共享：写 settings.network_share 并重启 HTTP 服务到对应监听地址。"""
+        from . import settings_service as _ss
+        want = bool((p or {}).get("enable"))
+        r = await asyncio.to_thread(_ss.set, {"network_share": want})
+        host = "0.0.0.0" if want else "127.0.0.1"
+        ok = await asyncio.to_thread(_restart_http_server, host)
+        if not ok:
+            # 回退：把开关写回旧值，避免 UI 状态与实际监听不一致
+            await asyncio.to_thread(_ss.set, {"network_share": (not want)})
+            await _bus.broadcast("settings.changed", _ss.get_all())
+            raise BridgeError("NETWORK_SHARE_FAILED", "切换监听地址失败，已回退原设置")
+        await _bus.broadcast("settings.changed", r)  # 多客户端同步
+        return {"ok": True, "share_enabled": want, "host": host, "port": _ACTIVE_PORT,
+                "ips": await asyncio.to_thread(_lan_ips)}
+
+    _bus.register("network.info", _network_info)
+    _bus.register("network.share.set", _network_share_set)
+
     # ---- 应用形态 / 自定义窗口控件（v2.0.8 无边框窗口：web 顶栏驱动 移动/最大化/拉伸/关闭）----
     async def _app_env(_p, _ws):
         return get_app_env()
@@ -1478,6 +1512,36 @@ def _register_builtin_commands() -> None:
     _bus.register("browser.hide_float", _browser_hide_float)
 
 
+def _lan_ips() -> list:
+    """枚举本机非环回 IPv4 地址（供「允许局域网设备访问」展示可访问地址）。
+
+    优先 getaddrinfo（本机实际绑定地址）；失败回退 UDP 探测（sendto 223.1.1.1
+    让内核选出口网卡 IP，跨平台且无需第三方依赖）。去重、排除 127.0.0.0/8 与 0.0.0.0。"""
+    out: "list[str]" = []
+    seen = set()
+
+    def _add(ip: str) -> None:
+        if ip and ip not in seen and not ip.startswith("127.") and ip != "0.0.0.0":
+            seen.add(ip)
+            out.append(ip)
+
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None,
+                                       socket.AF_INET, socket.SOCK_STREAM):
+            _add(info[4][0])
+    except Exception:
+        pass
+    if not out:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("223.1.1.1", 80))
+            _add(s.getsockname()[0])
+            s.close()
+        except Exception:
+            pass
+    return out
+
+
 def _bridge_dist() -> Optional[Path]:
     """web/dist 位置：打包态优先 _MEIPASS/dist（PyInstaller add-data），开发态项目根/web/dist。"""
     cands = []
@@ -1491,26 +1555,89 @@ def _bridge_dist() -> Optional[Path]:
     return next((d for d in cands if (d / "index.html").is_file()), None)
 
 
-def start_bridge(port: int):
+def start_bridge(port: int, host: str = "127.0.0.1"):
     """注册全部命令 + 起内置 HTTP 服务（daemon 线程，返回即已 serve_forever）。
 
     v2.1.4：取代旧的 build_app() + uvicorn.Config/Server —— 服务端零第三方框架依赖。
+    v3.1.28：新增 host 参数（默认 127.0.0.1）；network_share 开启时传 0.0.0.0，
+    局域网设备可经浏览器访问同一套前端与后端（鉴权仍走 X-Bridge-Token，机制不变）。
     """
-    global _ACTIVE_PORT
+    global _ACTIVE_PORT, _http_srv, _http_host
     _ACTIVE_PORT = port
+    _http_host = host
     _register_builtin_commands()
     _bus.start_loop()          # 常驻 asyncio loop（handler 全是 async）
     schedule_service.start_scheduler(_bus.emit)  # 工作流定时执行（应用内 daemon 线程）
     _token_mod.get_token()     # 确保 token 已生成（同源 /api/token 供前端读取）
     dist = _bridge_dist()
-    srv = make_server(dist, port, _bus, _token_mod.get_token, _token_mod.validate)
+    srv = make_server(dist, port, _bus, _token_mod.get_token, _token_mod.validate, host=host)
     serve_in_thread(srv)
+    _http_srv = srv
     if wait_ready(port, 5.0):
-        print(f"[bridge] listening on 127.0.0.1:{port}（stdlib HTTP + SSE）")
+        print(f"[bridge] listening on {host}:{port}（stdlib HTTP + SSE）")
         print(f"[bridge] 静态服务: {dist if dist else '未找到 web/dist（先 pnpm build）'}")
     else:
-        print(f"[bridge] 警告：127.0.0.1:{port} 5s 内未应答 /api/ping")
+        print(f"[bridge] 警告：{host}:{port} 5s 内未应答 /api/ping")
     return srv
+
+
+def _restart_http_server(host: str) -> bool:
+    """切换监听地址（network_share 开关）：先关旧 HTTP 服务、再按新 host 重建并重启。
+
+    端口不变，仅换绑定地址。Windows 下两个活跃 TCP socket 不能同绑一个端口
+    （SO_REUSEADDR 仅处理 TIME_WAIT，不允许多个活跃 bind），故必须「先关旧再开新」，
+    期间有短暂空窗（毫秒级），本地 WebView2 的 SSE 长连接会断开，前端 EventSource
+    自动退避重连即可（已内置）。asyncio loop / 事件广播 / 窗口 / 托盘均不中断。
+    新服务未就绪时尽力回开旧 host（回退），保证界面不黑屏。返回是否成功切到新 host。"""
+    global _http_srv, _http_host
+    old = _http_srv
+    old_host = _http_host
+    try:
+        if old is not None:
+            try:
+                old.shutdown()
+            except Exception:
+                pass
+        new_srv = make_server(
+            _bridge_dist(), _ACTIVE_PORT, _bus,
+            _token_mod.get_token, _token_mod.validate, host=host)
+        serve_in_thread(new_srv)
+        if wait_ready(_ACTIVE_PORT, 5.0):
+            _http_srv = new_srv
+            _http_host = host
+            print(f"[bridge] HTTP 服务已切到 {host}:{_ACTIVE_PORT}")
+            return True
+        # 新服务未就绪：关掉它，回开旧 host（回退），尽力恢复原监听
+        try:
+            new_srv.server_close()
+        except Exception:
+            pass
+        try:
+            fb = make_server(
+                _bridge_dist(), _ACTIVE_PORT, _bus,
+                _token_mod.get_token, _token_mod.validate, host=old_host)
+            serve_in_thread(fb)
+            if wait_ready(_ACTIVE_PORT, 5.0):
+                _http_srv = fb
+                print(f"[bridge] 切到 {host} 未就绪，已回退原监听 {old_host}:{_ACTIVE_PORT}")
+            else:
+                print(f"[bridge] 切到 {host} 未就绪，且回退 {old_host} 也失败")
+        except Exception as e:
+            print(f"[bridge] 回退监听异常：{e}")
+        return False
+    except Exception as e:
+        print(f"[bridge] 重启 HTTP 服务异常，尝试回开 {old_host}：{e}")
+        try:
+            fb = make_server(
+                _bridge_dist(), _ACTIVE_PORT, _bus,
+                _token_mod.get_token, _token_mod.validate, host=old_host)
+            serve_in_thread(fb)
+            if wait_ready(_ACTIVE_PORT, 5.0):
+                _http_srv = fb
+                _http_host = old_host
+        except Exception:
+            pass
+        return False
 
 def pick_mode(argv: "list[str]") -> str:
     """入口形态（纯函数，可测试）：
@@ -2751,6 +2878,16 @@ def _webview_storage_path() -> "str | None":
         return None
 
 
+def _init_service_host() -> str:
+    """首启监听地址：尊重既有 network_share 设置（True→0.0.0.0，否则 127.0.0.1）。
+    读设置失败按本地回退，绝不阻断启动。"""
+    try:
+        from . import settings_service as _ss
+        return "0.0.0.0" if _ss.get_all().get("network_share") else "127.0.0.1"
+    except Exception:
+        return "127.0.0.1"
+
+
 def run_windowed(port: Optional[int] = None) -> None:
     """打包窗口模式（方案 A）：主线程跑 pywebview 原生窗口（Windows=WebView2 / macOS=WKWebView /
     Linux=WebKitGTK），加载同源桥接 UI；uvicorn / 托盘均为 daemon 后台线程。
@@ -2773,10 +2910,12 @@ def run_windowed(port: Optional[int] = None) -> None:
     port = port or find_free_port()
     _current_port = port
     # v2.1.4：内置 stdlib HTTP 服务（无 uvicorn）；start_bridge 内部含 5s 就绪探测
-    start_bridge(port)
+    # v3.1.28：尊重既有 network_share 设置决定首启监听地址（0.0.0.0 / 127.0.0.1）
+    _init_host = _init_service_host()
+    start_bridge(port, host=_init_host)
     url = f"http://127.0.0.1:{port}/"
     _perf("windowed.bridge_ready")
-    print(f"[bridge] listening on 127.0.0.1:{port} (windowed)")
+    print(f"[bridge] listening on {_init_host}:{port} (windowed)")
     print(f"[bridge] token: {_token_mod.get_token()}")
 
     _pr = _project_root()
@@ -2854,7 +2993,7 @@ def main() -> None:
         # 开发态：日志输出到 stderr（bridge 诊断；frozen 态由 run_bootstrap 统一落盘）
         logging.basicConfig(level=logging.INFO,
                             format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    start_bridge(port)          # v2.1.4：stdlib HTTP + SSE（无 uvicorn）
+    start_bridge(port, host=_init_service_host())  # v2.1.4：stdlib HTTP + SSE（无 uvicorn）
     _perf("service.bridge_ready")
     print(f"[bridge] token: {_token_mod.get_token()}")
     print(f"[bridge] 界面地址 http://127.0.0.1:{port}/ （托盘「打开首页」/ 浏览器手动访问亦可）")

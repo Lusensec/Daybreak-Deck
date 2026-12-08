@@ -4452,8 +4452,7 @@ function AgentForm({ data, onChange }: {
               value={str(data.reasoning_effort)}
               onChange={(e) => onChange({ reasoning_effort: e.target.value })}
             >
-              <option value="">默认（不发送）</option>
-              <option value="none">none（关闭思考）</option>
+              <option value="none">默认（关闭思考）</option>
               <option value="minimal">minimal（最少量）</option>
               <option value="low">low（低）</option>
               <option value="medium">medium（中）</option>
@@ -6021,8 +6020,7 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
                     <AiRow name="reasoning_effort" label="思考等级" type="string">
                       <select className="wf-input wf-input--sm" value={draft.reasoning_effort}
                         onChange={(e) => patch({ reasoning_effort: e.target.value })}>
-                        <option value="">默认（继承主 Agent）</option>
-                        <option value="none">none（关闭思考）</option>
+                        <option value="none">默认（关闭思考）</option>
                         <option value="minimal">minimal（最少量）</option>
                         <option value="low">low（低）</option>
                         <option value="medium">medium（中）</option>
@@ -7106,8 +7104,7 @@ function AiModelForm({ type, data, onChange }: {
                   value={str(data.reasoning_effort)}
                   onChange={(e) => onChange({ reasoning_effort: e.target.value })}
                 >
-                  <option value="">默认（不发送）</option>
-                  <option value="none">none（关闭思考）</option>
+                  <option value="none">默认（关闭思考）</option>
                   <option value="minimal">minimal（最少量）</option>
                   <option value="low">low（低）</option>
                   <option value="medium">medium（中）</option>

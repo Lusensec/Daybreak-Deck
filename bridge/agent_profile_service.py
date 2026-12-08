@@ -198,6 +198,7 @@ def _normalize(patch) -> dict:
         "max_input_tokens": (max(0, max_input_tokens) if max_input_tokens is not None
                              else _DEFAULT_MAX_INPUT_TOKENS),
         "reasoning_effort": _str(patch.get("reasoning_effort")),
+        "model_override": _str(patch.get("model_override")),
         "max_steps": (max(1, max_steps) if max_steps is not None else _DEFAULT_MAX_STEPS),
         "timeout": (max(1.0, timeout) if timeout is not None else _DEFAULT_TIMEOUT),
         "tools": _str_list(patch.get("tools", defaults.get("tools"))),
@@ -391,10 +392,19 @@ def resolve(agent_id: str) -> dict:
     """返回 Agent 节点的运行时配置：定义字段 + 全局模型配置。
 
     节点自己的 prompt 由调用方补充；这里不返回 prompt，避免覆盖节点任务。
+    档案级 model_override（模型条目 ID）非空时，用该条目替换全局默认模型，
+    使思考等级等参数跟随所选模型而非全局激活模型。
     """
     doc = get_agent(agent_id)
     cfg = llm_service.get_config()
     data = _normalize(doc)
+    # 档案级模型覆盖：若指定了 model_override，优先用该条目的配置
+    override_id = _str(data.get("model_override"))
+    if override_id:
+        try:
+            cfg = llm_service.get_model_config(override_id)
+        except Exception:
+            cfg = llm_service.get_config()
     data.update({
         "model": _str(cfg.get("model")),
         "base_url": _str(cfg.get("base_url")),

@@ -533,8 +533,9 @@ def chat(agent_id: str, message: str, session_id: str = "",
         system_prompt = f"{system_prompt}\n\n{files_block}".strip() if system_prompt else files_block
     # 请求级技能并入 profile 技能（仅本轮生效，不落盘）
     merged_skills = _merge_skills(profile.get("skills"), skills)
-    # 请求级模型切换：指定模型条目 ID 时用该条目的连接配置（base_url/api_key/model 等）
-    model_cfg = llm_service.get_model_config(opts["model"]) if opts["model"] else profile
+    # 请求级模型切换：优先用请求指定模型，其次档案 model_override，最后跟随 profile（= resolve 后的激活模型）
+    _model_id = opts["model"] or str(profile.get("model_override") or "")
+    model_cfg = llm_service.get_model_config(_model_id) if _model_id else profile
     data = {
         "prompt": text,
         "system_prompt": system_prompt,
@@ -544,7 +545,7 @@ def chat(agent_id: str, message: str, session_id: str = "",
         # 模型条目提供温度/输出上限/协议/思考等级时优先跟随所选模型；
         # Agent 档案显式设置过的 max_tokens（非默认值）仍优先。
         "temperature": model_cfg.get("temperature", 0.7),
-        "max_tokens": profile.get("max_tokens") if not opts["model"] else (
+        "max_tokens": profile.get("max_tokens") if not _model_id else (
             profile.get("max_tokens") if profile.get("max_tokens") not in (None, 4096, 65536)
             else (model_cfg.get("max_tokens") or 4096)),
         "max_input_tokens": model_cfg.get("max_input_tokens",

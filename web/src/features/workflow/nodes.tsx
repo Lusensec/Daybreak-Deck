@@ -11,7 +11,7 @@ import { useMenuStore } from "../menu/store";
 import { usePluginStore } from "./plugins";
 import { useWorkflowStore } from "./store";
 import type { WorkflowNodeType } from "./store";
-import { findRefsToNodes, referenceNodeId } from "./variables";
+import { referenceNodeId } from "./variables";
 import { apiUrl, bridgeToken, sendCommand } from "../../services/ws";
 import { alertOpen, confirmOpen } from "../../components/ConfirmDialog";
 import { NODE_SCHEMA, NODE_ORDER as SCHEMA_NODE_ORDER } from "./nodeSchema.generated";
@@ -798,8 +798,6 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
 
   const tools = useMenuStore((s) => s.tools);
   const plugins = usePluginStore((s) => s.plugins);
-  // 只订阅节点 id 集合（拖拽位置变化不会触发重渲染）
-  const nodeIdsKey = useNodesStore((s) => s.nodes.map((n) => n.id).join("\u0001"));
   let refMissing = false;
   if (type === "tool") {
     const menu = text(data.menu);
@@ -813,18 +811,6 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
     const pid = text(data.plugin_id);
     refMissing = !pid || (plugins.length > 0 && !pluginRef);
   }
-  const varRefMissing = useMemo(() => {
-    if (["start", "code", "browser_js"].includes(type ?? "")) return false;
-    const ids = new Set(nodeIdsKey ? nodeIdsKey.split("\u0001") : []);
-    let refData: unknown = data;
-    if (["loop", "batch", "async_task"].includes(type ?? "")
-      && data && typeof data === "object") {
-      refData = Object.fromEntries(
-        Object.entries(data as Record<string, unknown>).filter(([k]) => k !== "body"),
-      );
-    }
-    return findRefsToNodes(refData, ids).length > 0;
-  }, [nodeIdsKey, type, data]);
   const pluginLabel = type === "plugin" ? (pluginRef?.name || text(data.plugin_name) || "插件") : label;
   // 工作流节点优先显示目标工作流名称，未选择目标时回退为「工作流」
   const cardLabel = type === "workflow"
@@ -854,9 +840,6 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
           <span className="wf-node__label">{cardLabel}</span>
           {refMissing ? (
             <span className="wf-node__badge">{type === "plugin" ? "插件失效" : "引用失效"}</span>
-          ) : null}
-          {varRefMissing ? (
-            <span className="wf-node__dot" title="包含失效的变量引用（引用的上游节点已删除），展开运行面板查看标红的变量" />
           ) : null}
         </div>
         <div className="wf-node__summary">{summary}</div>

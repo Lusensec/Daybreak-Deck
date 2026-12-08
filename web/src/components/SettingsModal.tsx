@@ -136,6 +136,13 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [agentCollapseProcess, setAgentCollapseProcessState] = useState<boolean | null>(null);
   // 「默认浏览器首页」：内置浏览器固定「首页」标签打开的网址（browser_home_url）
   const [browserHomeUrl, setBrowserHomeUrl] = useState(BROWSER_HOME_URL);
+  // v3.1.28「允许局域网设备访问」：开关 + 可访问地址（network.info）
+  const [networkShare, setNetworkShare] = useState<boolean | null>(null);
+  const [networkInfo, setNetworkInfo] = useState<{
+    port?: number; ips?: string[];
+  } | null>(null);
+  const [networkBusy, setNetworkBusy] = useState(false);
+  const [netCopied, setNetCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -528,7 +535,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (!open) return;
     sendCommand("settings.get", {})
       .then((r) => {
-        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean };
+        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; network_share?: boolean };
         setCloseToTray(Boolean(cfg.close_to_tray));
         setBrowserDevtools(Boolean(cfg.browser_devtools));
         setAgentCollapseProcessState(Boolean(cfg.agent_collapse_process ?? true));
@@ -537,12 +544,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             ? cfg.browser_home_url
             : BROWSER_HOME_URL,
         );
+        setNetworkShare(Boolean(cfg.network_share));
       })
       .catch(() => {
         setCloseToTray(false);
         setBrowserDevtools(false);
         setAgentCollapseProcessState(true);
         setBrowserHomeUrl(BROWSER_HOME_URL);
+        setNetworkShare(false);
       });
   }, [open]);
 
@@ -572,6 +581,18 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     let alive = true;
     void sendCommand("mcp.info", {})
       .then((r) => { if (alive) setMcp(r as McpInfo); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [open, tab]);
+
+  // v3.1.28：打开「通用设置」页时加载网络共享信息（当前监听端口 + 本机 IP）
+  useEffect(() => {
+    if (!open || tab !== "general") return;
+    let alive = true;
+    void sendCommand("network.info", {})
+      .then((r) => {
+        if (alive) setNetworkInfo(r as { port?: number; ips?: string[] });
+      })
       .catch(() => {});
     return () => { alive = false; };
   }, [open, tab]);
@@ -633,6 +654,43 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       await sendCommand("settings.set", { browser_home_url: url });
       setBrowserHomeUrl(url);
     }, `默认浏览器首页已设为：${url}`);
+  }
+
+  /** v3.1.28 允许局域网设备访问（network.share.set：重启 HTTP 服务到 0.0.0.0 / 127.0.0.1） */
+  async function toggleNetworkShare(next: boolean) {
+    if (networkShare === next || networkBusy) return;
+    setNetworkBusy(true);
+    try {
+      const r = await sendCommand("network.share.set", { enable: next }) as {
+        ok?: boolean; port?: number; ips?: string[];
+      };
+      setNetworkShare(next);
+      if (next) {
+        setNetworkInfo({ port: r.port, ips: r.ips });
+        toast.ok(`已开启局域网共享（端口 ${r.port}）`);
+      } else {
+        toast.ok("已关闭局域网共享（仅本机可访问）");
+      }
+    } catch (e) {
+      toast.err(`切换失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setNetworkBusy(false);
+    }
+  }
+
+  /** 复制局域网可访问地址到剪贴板 */
+  async function copyNetAddr() {
+    const port = networkInfo?.port;
+    const ip = networkInfo?.ips?.[0];
+    if (!port) return;
+    const addr = `http://${ip || "127.0.0.1"}:${port}/`;
+    try {
+      await navigator.clipboard.writeText(addr);
+      setNetCopied(true);
+      setTimeout(() => setNetCopied(false), 1500);
+    } catch {
+      toast.err("复制失败");
+    }
   }
 
   /** 切换编辑某个模型卡片 */
@@ -1064,6 +1122,52 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
                   </label>
                 </div>
+              </section>
+
+              <section className="settings-card">
+                <div className="settings-card__title">网络共享</div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">允许局域网设备访问</div>
+                    <div className="settings-row__desc">
+                      开启后内置服务监听全部网卡（0.0.0.0），同局域网其他设备可用浏览器直接访问本工作台，共享同一套功能；关闭后仅本机可访问。切换即时生效。
+                    </div>
+                  </div>
+                  <label className={"settings-switch" + (networkShare === true ? " is-on" : "")} title="允许局域网设备访问">
+                    <input
+                      type="checkbox"
+                      checked={networkShare === true}
+                      disabled={networkBusy || networkShare === null}
+                      onChange={(e) => void toggleNetworkShare(e.target.checked)}
+                    />
+                    <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
+                  </label>
+                </div>
+                {networkShare === true && (
+                  <div className="settings-row">
+                    <div className="settings-row__main">
+                      <div className="settings-row__label">可访问地址</div>
+                      <div className="settings-row__desc">在局域网其他设备的浏览器中打开以下地址即可使用。</div>
+                    </div>
+                    <div className="settings-row__ctrl settings-url">
+                      <code className="net-addr">
+                        http://{networkInfo?.ips?.[0] || "127.0.0.1"}:{networkInfo?.port ?? 8765}/
+                      </code>
+                      <button
+                        className="form-btn"
+                        disabled={networkBusy}
+                        onClick={() => void copyNetAddr()}
+                      >
+                        {netCopied ? "已复制" : "复制"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {networkShare === true && networkInfo?.ips && networkInfo.ips.length > 0 && networkInfo.ips.length > 1 && (
+                  <p className="settings-card__note">
+                    检测到多个网卡 IP（{networkInfo.ips.join(" / ")}），请确保设备与本机处于同一局域网。
+                  </p>
+                )}
               </section>
 
               <section className="settings-card">
@@ -1592,8 +1696,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                                 value={draft.reasoning_effort ?? ""}
                                 onChange={(e) => setEditDraft((d) => ({ ...d, reasoning_effort: e.target.value }))}
                               >
-                                <option value="">默认（不发送）</option>
-                                <option value="none">none（关闭思考）</option>
+                                <option value="none">默认（关闭思考）</option>
                                 <option value="minimal">minimal（最少量）</option>
                                 <option value="low">low（低）</option>
                                 <option value="medium">medium（中）</option>

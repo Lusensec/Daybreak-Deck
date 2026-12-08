@@ -10,6 +10,10 @@
                  默认 https://cn.bing.com/；保存后立即生效。
   agent_collapse_process 「Agent 运行结束后折叠思考与运行过程」——Agent 对话成功后前端折叠
                  该助手消息时间线中的思考块与工具明细行，只留最终正文。默认 True（折叠）。
+  network_share 「允许局域网设备访问」——开启时内置 HTTP 服务绑定 0.0.0.0（监听全部网卡），
+                 局域网其他设备可用浏览器直接访问 http://<本机IP>:端口/ 使用同一套前端与后端；
+                 关闭时仅绑定 127.0.0.1（默认，安全）。鉴权仍走 X-Bridge-Token（机制不变）。
+                 切换即时生效（重启 HTTP 服务，端口不变，窗口/SSE/广播不受影响）。
 
 设计对齐 shortcut_service / menu_service：
   - 相对项目根（frozen → exe 旁；开发 → 仓库根），set_root 供测试隔离
@@ -39,6 +43,7 @@ _DEFAULTS: Dict[str, Any] = {
     "browser_devtools": False,
     "browser_home_url": "https://cn.bing.com/",
     "agent_collapse_process": True,
+    "network_share": False,
 }
 
 

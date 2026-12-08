@@ -63,8 +63,7 @@ const ALLOWED_EXTENSIONS = new Set([
   "doc", "docx", "xls", "xlsx", "ppt", "pptx",
 ]);
 const THINKING_OPTIONS = [
-  { value: "", label: "默认" },
-  { value: "none", label: "关闭" },
+  { value: "none", label: "默认" },
   { value: "minimal", label: "最少" },
   { value: "low", label: "低" },
   { value: "medium", label: "中" },
@@ -167,7 +166,7 @@ interface AgentPrefs {
 }
 
 function emptyPrefs(): AgentPrefs {
-  return { thinking: "", mode: "manual", skills: [], knowledge_bases: [] };
+  return { thinking: "none", mode: "manual", skills: [], knowledge_bases: [] };
 }
 
 function stringList(value: unknown): string[] {
@@ -183,7 +182,7 @@ function readAgentPrefs(workflowId: string): AgentPrefs {
     if (!cur || typeof cur !== "object") return emptyPrefs();
     const pref = cur as Partial<AgentPrefs>;
     return {
-      thinking: typeof pref.thinking === "string" ? pref.thinking : "",
+      thinking: typeof pref.thinking === "string" && pref.thinking !== "" ? pref.thinking : "none",
       // 旧数据没有 mode 时补默认「手动审批」
       mode: normalizeMode(pref.mode),
       skills: stringList(pref.skills),

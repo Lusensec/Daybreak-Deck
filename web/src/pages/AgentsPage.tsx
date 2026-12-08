@@ -50,6 +50,7 @@ interface AgentDoc {
   max_tokens: number;
   max_input_tokens: number;
   reasoning_effort: string;
+  model_override: string;
   max_steps: number;
   timeout: number;
   tools: string[];
@@ -151,13 +152,10 @@ const CHAT_MODES: Array<{
 ];
 
 const CHAT_MODE_KEY = "daybreak.agent.chat.mode.v1";
-const MODEL_PICK_KEY = (agentId: string) => `daybreak.agent.model.v1.${agentId}`;
-const EFFORT_PICK_KEY = (agentId: string) => `daybreak.agent.effort.v1.${agentId}`;
 
-/** 思考等级下拉选项：空串 = 跟随模型配置 */
+/** 思考等级下拉选项：默认 = none */
 const REASONING_EFFORTS: Array<{ value: string; label: string; desc: string }> = [
-  { value: "", label: "默认", desc: "跟随模型配置" },
-  { value: "none", label: "none", desc: "关闭思考" },
+  { value: "none", label: "默认", desc: "关闭思考" },
   { value: "minimal", label: "minimal", desc: "最简思考" },
   { value: "low", label: "low", desc: "低思考" },
   { value: "medium", label: "medium", desc: "中等思考" },
@@ -173,23 +171,6 @@ interface ChatModelEntry {
   model?: string;
   display_name?: string;
   enabled?: boolean;
-}
-
-function loadSavedPick(key: string): string {
-  try {
-    return localStorage.getItem(key) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function savePick(key: string, value: string): void {
-  try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-  } catch {
-    /* 隐私模式下 localStorage 不可用，忽略 */
-  }
 }
 
 /** JSON / 数组结果美化：可解析时按缩进展示，其余原样返回 */
@@ -644,6 +625,7 @@ function normalizeDoc(raw: unknown): AgentDoc {
     max_tokens: Number(data.max_tokens ?? 65536),
     max_input_tokens: Number(data.max_input_tokens ?? 456704),
     reasoning_effort: String(data.reasoning_effort ?? ""),
+    model_override: String(data.model_override ?? ""),
     max_steps: Number(data.max_steps ?? 20),
     timeout: Number(data.timeout ?? 300),
     tools: list(data.tools),
@@ -916,13 +898,14 @@ export function AgentDetailPage() {
   const [resolvingApproval, setResolvingApproval] = useState("");
   const modeWrapRef = useRef<HTMLDivElement | null>(null);
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
-  // ---- 模型 + 思考等级合并下拉（按 Agent 持久化到 localStorage）----
+  // ---- 模型 + 思考等级合并下拉（持久化到 Agent 档案 JSON，重启可恢复）----
   const [chatModels, setChatModels] = useState<ChatModelEntry[]>([]);
-  const [chatModel, setChatModel] = useState(() => loadSavedPick(MODEL_PICK_KEY(id)));
-  const [chatEffort, setChatEffort] = useState(() => loadSavedPick(EFFORT_PICK_KEY(id)));
+  const [chatModel, setChatModel] = useState("");
+  const [chatEffort, setChatEffort] = useState("");
   const [modelOpen, setModelOpen] = useState(false);
   const modelWrapRef = useRef<HTMLDivElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  // Agent 标签切换时 id 变化但组件不重挂：档案数据到位后由 loadAgent 的 useEffect 同步
   const approvalTimersRef = useRef<number[]>([]);
   const [attachments, setAttachments] = useState<AgentUploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -1278,7 +1261,7 @@ export function AgentDetailPage() {
     ? (selectedChatModel ? modelMenuLabel(selectedChatModel) : chatModel)
     : (modelDisplay || model || "全局默认");
   const chatEffortOption = REASONING_EFFORTS.find((o) => o.value === chatEffort) ?? REASONING_EFFORTS[0];
-  const chatEffortLabel = chatEffortOption.value === "" ? "默认" : chatEffortOption.label;
+  const chatEffortLabel = chatEffortOption.value === "none" ? "默认" : chatEffortOption.label;
   const CurrentModeIcon = currentChatMode.icon;
 
   const loadAgent = useCallback(async () => {
@@ -1288,6 +1271,10 @@ export function AgentDetailPage() {
       const r = await sendCommand("agent.get", { id });
       const agentDoc = normalizeDoc(r.agent);
       setDoc(agentDoc);
+      // 档案驱动的模型/思考等级：直接读档案 JSON（重启后自动恢复）
+      setChatModel(agentDoc.model_override);
+      // reasoning_effort 未保存时（空串）默认 none，显示「默认」
+      setChatEffort(agentDoc.reasoning_effort || "none");
       // 直接访问 /agents/:id 时也把该 Agent 登记为顶部标签
       useAgentTabs.getState().ensure(agentDoc.id, agentDoc.name);
       setDirty(false);
@@ -1481,14 +1468,18 @@ export function AgentDetailPage() {
 
   function pickChatModel(next: string) {
     setChatModel(next);
+    chatModelRef.current = next;
     setModelOpen(false);
-    savePick(MODEL_PICK_KEY(id), next);
+    // 同步到档案 JSON（model_override），重启后可恢复
+    patch({ model_override: next });
   }
 
   function pickChatEffort(next: string) {
     setChatEffort(next);
+    chatEffortRef.current = next;
     setModelOpen(false);
-    savePick(EFFORT_PICK_KEY(id), next);
+    // 同步到档案 JSON（reasoning_effort），重启后可恢复
+    patch({ reasoning_effort: next });
   }
 
   function patch(patchData: Partial<AgentDoc>) {
@@ -1531,6 +1522,11 @@ export function AgentDetailPage() {
   // ---- 自动保存：配置变更后 1 秒防抖触发，无需手动点击 ----
   const docRef = useRef<AgentDoc | null>(null);
   docRef.current = doc;
+  // 对话面板模型/思考等级的最新值（patch 同步写入 doc，doSave 时强制以这两项为准）
+  const chatModelRef = useRef("");
+  const chatEffortRef = useRef("");
+  chatModelRef.current = chatModel;
+  chatEffortRef.current = chatEffort;
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1539,8 +1535,15 @@ export function AgentDetailPage() {
     const current = docRef.current;
     if (!current) return;
     try {
+      // 对话面板模型/思考等级通过 patch 已写入 doc；
+      // 强制用 ref 中的最新值兜底，防止 patch 写入的 doc 还未生效
+      const agent: AgentDoc = {
+        ...current,
+        model_override: chatModelRef.current,
+        reasoning_effort: chatEffortRef.current,
+      };
       const r = await sendCommand("agent.save", {
-        agent: current,
+        agent,
         expected_revision: current.revision,
       });
       const saved = normalizeDoc(r.agent);
@@ -1568,9 +1571,13 @@ export function AgentDetailPage() {
       autoSaveTimer.current = null;
       const current = docRef.current;
       if (current && dirtyRef.current) {
-        // 使用 fire-and-forget，组件已卸载无法 setState
+        const agent: AgentDoc = {
+          ...current,
+          model_override: chatModelRef.current,
+          reasoning_effort: chatEffortRef.current,
+        };
         sendCommand("agent.save", {
-          agent: current,
+          agent,
           expected_revision: current.revision,
         }).catch(() => {});
       }
@@ -2683,7 +2690,7 @@ export function AgentDetailPage() {
                     >
                       <span className="agents-chat-mode-menu__icon"><Brain size={16} /></span>
                       <span className="agents-chat-mode-menu__text">
-                        <strong>{option.value === "" ? "默认（跟随模型）" : option.label}</strong>
+                        <strong>{option.value === "none" ? "默认" : option.label}</strong>
                         <span>{option.desc}</span>
                       </span>
                       <span className="agents-chat-mode-menu__check">

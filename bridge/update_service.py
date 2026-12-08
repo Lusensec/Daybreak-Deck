@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.31"
+APP_VERSION = "3.1.32"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.32":
+"""
+局域网共享访问、Agent 档案级模型覆盖与 UI 布局优化：
+1、新增「允许局域网设备访问」设置：开启后内置 HTTP 服务绑定 0.0.0.0，局域网设备可通过浏览器直接访问 http://<本机IP>:端口/ 使用同一套前端与后端；鉴权机制不变，切换即时生效（重启 HTTP 服务）
+2、Agent 档案新增 model_override 字段：指定该 Agent 使用某模型条目的连接配置，思考等级等参数跟随所选模型而非全局激活模型；未指定时沿用全局默认
+3、工作台 UI 布局优化：通用设置页新增网络共享卡片（开关+可访问地址一键复制）、Agent 卡片侧栏/对话页/工作流页布局微调、AgentChatPanel 模型显示改进
+4、Agent 档案字段校验与前端表单同步更新
+""",
     "v3.1.31":
 """
 工作流 Agent 节点绑定全局 Agent 时接入其主会话真·接续对话：

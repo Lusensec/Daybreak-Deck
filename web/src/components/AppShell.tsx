@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Outlet, NavLink, useLocation, useNavigate } from "react-router";
-import { Maximize, Copy, Minus, X } from "lucide-react";
+import { Maximize, Copy, Minus, X, Menu } from "lucide-react";
 import { useTheme } from "../theme/ThemeProvider";
 import { connectBridge, disconnectBridge, useConnStore, sendCommand, fetchBridgeToken, subscribeEvent } from "../services/ws";
 import { DynamicMenuNav, NavBarRow, CtxMenu } from "./DynamicMenuNav";
@@ -137,6 +137,10 @@ export default function AppShell() {
   const [maximized, setMaximized] = useState(false);
   // v2.0.15「关闭后进入最小化」状态（settings.get；仅影响 X 按钮提示文案——行为由桥接侧统一判定）
   const [closeToTray, setCloseToTray] = useState<boolean | null>(null);
+  // v3.1.28 移动端：左侧 SideNav 抽屉开关（<768px 时以 overlay 形式左滑出；桌面恒 false 不渲染遮罩）
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  // 路由变化自动关闭移动抽屉（导航后回内容区，避免抽屉盖在新页面内容上）
+  useEffect(() => { setMobileNavOpen(false); }, [location.pathname]);
 
   /** 顶栏非交互目标判定：按钮/链接/输入控件/可脱离项/图片 不参与拖移。
    *  v2.0.20：显式排除 img —— <img> 默认可原生拖拽（draggable IDL=true 但无属性，
@@ -454,10 +458,18 @@ export default function AppShell() {
           顶栏（首页 + 已上架菜单 + 窗口控件）与导航行一并下沉到右列顶部；
           原横跨整窗的品牌区（logo / 版本号 / 已连接状态）已移除，品牌文字并入左侧导航栏顶部。 */}
       <div className="app-body">
-        <SideNav />
+        <SideNav mobileOpen={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />
 
         <div className="content-col">
           <header className="menu-bar" ref={topBarRef} onMouseDown={onHeaderDragStart} onDoubleClick={onHeaderDblClick}>
+            <button
+              className="menu-bar__hamburger"
+              title="打开导航栏"
+              aria-label="打开导航栏"
+              onClick={() => setMobileNavOpen((v) => !v)}
+            >
+              <Menu size={16} />
+            </button>
             <nav
               className="menu-nav"
               ref={menuNavRef}
@@ -646,6 +658,13 @@ export default function AppShell() {
         </main>
         </div>
       </div>
+
+      {/* v3.1.28 移动端：左侧 SideNav 抽屉的遮罩层（<768px 且 mobileNavOpen 时渲染；桌面恒不渲染）。
+          点击遮罩 → 关闭抽屉。SideNav 本身在 .app-body 内，移动端由 CSS 变 fixed overlay；
+          这里只补一层半透明遮罩让交互闭环（内容区点击可关闭）。 */}
+      {mobileNavOpen ? (
+        <div className="side-nav__scrim" onClick={() => setMobileNavOpen(false)} />
+      ) : null}
 
       {/* v2.0.20：底部状态栏已移除（「就绪 · 破晓工作台」+ 已连接徽标）——
           连接状态移至顶栏品牌区版本号右侧；主内容区因此多出 28px 高度 */}

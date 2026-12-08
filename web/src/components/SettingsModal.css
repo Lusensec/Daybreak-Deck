@@ -400,6 +400,22 @@
 }
 .settings-url input:focus { outline: none; border-color: var(--accent); }
 
+/* v3.1.28 网络共享：可访问地址（只读 code，不可编辑，与 settings-url input 同尺寸同族） */
+.settings-url .net-addr {
+  width: 300px;
+  max-width: 46vw;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 13px;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* 开关（复选框形态） */
 .settings-switch { display: inline-flex; align-items: center; cursor: pointer; flex: 0 0 auto; margin-top: 2px; }
 .settings-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
@@ -1299,4 +1315,64 @@
   .model-card__title { flex-basis: 100%; }
   .model-fetch-row { flex-direction: column; }
   .model-fetch-btn { justify-content: center; }
+}
+
+/* ---- 移动端适配（v3.1.28）：仅 <768px 生效，桌面零侵入 ----
+   模态框改全屏（width/height 100%，无圆角无遮罩留白）；左侧 rail 改顶部横排；
+   卡片内 settings-row 改纵向堆叠（label 上、ctrl 下，触摸友好）；
+   右下角拉伸把手隐藏（移动端无拖拽拉伸需求）。 */
+@media (max-width: 768px) {
+  .settings-mask { padding: 0; }
+  .settings-modal {
+    width: 100%;
+    height: 100dvh;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+  }
+  /* 右下角拉伸把手（.resize-grip 由 AppShell.css 定义）：移动端隐藏 */
+  .settings-modal .resize-grip { display: none; }
+  /* 头部：触摸拖动改为 manipulation（避免双指缩放冲突），字号略大 */
+  .settings-modal__head {
+    touch-action: manipulation;
+    cursor: default;
+    padding: 12px 14px;
+  }
+  .settings-modal__title { font-size: 15px; }
+  /* rail：纵向 → 横向（顶部标签条，可横滑），宽度自适应 */
+  .settings-modal__body { flex-direction: column; }
+  .settings-rail {
+    width: 100%;
+    flex-direction: row;
+    gap: 4px;
+    padding: 8px 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .settings-rail::-webkit-scrollbar { display: none; }
+  .settings-tab { flex: 0 0 auto; padding: 7px 11px; }
+  /* 内容区：收窄 padding */
+  .settings-content { padding: 12px 14px 20px; gap: 12px; }
+  /* 卡片内行：纵向堆叠（主信息上、控件下），触摸目标更大 */
+  .settings-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .settings-row__main { width: 100%; }
+  .settings-row__ctrl { width: 100%; }
+  .settings-url { flex-wrap: wrap; }
+  .settings-url input,
+  .settings-url .net-addr { width: 100%; max-width: 100%; }
+  /* 表单行（label + 控件）：纵向堆叠 */
+  .form-field--inline { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .form-field--inline select { width: 100%; }
+  /* 输入框字号 16px 防 iOS Safari 聚焦自动放大 */
+  .form-field input,
+  .form-field select { font-size: 16px; }
+  .settings-url input,
+  .settings-url .net-addr { font-size: 14px; }
 }

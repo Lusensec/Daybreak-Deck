@@ -34,6 +34,7 @@ def test_missing_file_defaults(iso_root):
         "browser_devtools": False,
         "browser_home_url": "https://cn.bing.com/",
         "agent_collapse_process": True,
+        "network_share": False,
     }
 
 
@@ -102,6 +103,7 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
         "browser_devtools": False,
         "browser_home_url": "https://cn.bing.com/",
         "agent_collapse_process": True,
+        "network_share": False,
     }
     # 损坏文件仍可被 set 覆盖修复
     assert settings_service.set({"close_to_tray": True})["close_to_tray"] is True
