@@ -23,6 +23,7 @@ import { AgentSkillPicker } from "../features/workflow/agent/pickers/AgentSkillP
 import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKnowledgePicker";
 import { useSkillStore } from "../features/workflow/skills";
 import { useKnowledgeStore } from "../features/workflow/knowledge";
+import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import "./WorkflowPage.css";
 import "./AgentsPage.css";
 
@@ -1777,6 +1778,17 @@ export function AgentDetailPage() {
               status: "running", args,
             },
           });
+          // Agent 驱动全局「浏览器::Agent」标签：browser_open 时确保标签存在并激活，
+          // 同步地址栏，让工作区「浏览器」面板实时显示 Agent 打开的页面
+          const toolBase = String(p.name ?? "").includes(":")
+            ? String(p.name).split(":").pop()!
+            : String(p.name ?? "");
+          if (toolBase === "browser_open" && typeof args?.url === "string" && args.url.trim()) {
+            const st = useBrowserStore.getState();
+            const url = normalizeUrl(args.url);
+            st.openTab("浏览器", "Agent", url);
+            st.syncTabUrl("浏览器::Agent", url);
+          }
         } else if (event === "tool_end") {
           const toolName = String(p.name ?? "");
           const target = findRunningTool(toolName);

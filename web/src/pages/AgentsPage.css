@@ -312,14 +312,21 @@ body.agents-resizing {
   color: #fff;
 }
 
-/* 用户消息占整行 60% 宽：气泡填满该列，避免短消息塌成窄条 */
+/* 用户气泡：短消息塌到内容宽度，长消息最长占整行 60%（覆盖基类 82% 上限） */
 .agents-chat__msg--user .agents-chat__content {
-  width: 60%;
+  max-width: 60%;
 }
 
 .agents-chat__msg--user .agents-chat__bubble {
-  width: 100%;
   max-width: 100%;
+}
+
+/* 用户气泡是蓝底（--accent），而全局链接色默认同为 --accent，蓝字蓝底会看不清，
+   用户消息内的 URL/链接改为白色下划线，保持可读 */
+.agents-chat__msg--user .agents-chat__bubble .chat-md a {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* 用户气泡内容走 Markdown 渲染，去掉基类 pre-wrap 兜底，避免空行/双换行异常 */

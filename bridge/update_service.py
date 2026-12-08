@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.28"
+APP_VERSION = "3.1.29"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.29":
+"""
+Agent 浏览并入工作区「浏览器」面板、用户气泡宽度与链接可读性优化：
+1、全局 Agent 的浏览器会话并入全局浏览器标签「浏览器::Agent」，Agent 打开/访问页面时工作区「浏览器」面板实时同步显示，用户可直观看到 Agent 的浏览过程，跨轮次保留页面状态
+2、删除 Agent 时不再释放专属隐藏会话（改为并入共享全局标签）
+3、用户消息气泡改为内容自适应宽度、最长占整行 60%；用户气泡内的链接改为白色下划线，蓝底可读
+4、AgentDetailPage 在 browser_open 工具事件时调用 useBrowserStore 打开/同步「浏览器::Agent」标签并更新地址栏
+""",
     "v3.1.28":
 """
 Agent 专属浏览器会话、HTTP HTML 抽取与用户气泡宽度修复：

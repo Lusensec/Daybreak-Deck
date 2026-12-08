@@ -514,14 +514,6 @@ def _register_builtin_commands() -> None:
         aid = str(p.get("id", ""))
         result = await asyncio.to_thread(
             _agent_call, agent_profile_service.delete_agent, aid)
-        # 释放该 Agent 专属的隐藏浏览器会话（ag::<id>），避免 WebView2 泄漏；
-        # 非 Windows / 未开过浏览器时 best-effort 静默失败
-        try:
-            from . import browser_automation as _browser_automation
-            await asyncio.to_thread(
-                _browser_automation.release_session, f"ag::{aid}")
-        except Exception:  # noqa: BLE001 —— 清理失败不阻塞删除
-            pass
         await _bus.broadcast("agent.changed", {"id": aid, "source": "user"})
         return result
 

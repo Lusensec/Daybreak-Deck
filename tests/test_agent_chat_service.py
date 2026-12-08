@@ -93,8 +93,9 @@ def test_chat_passes_agent_browser_tab_id(profile, monkeypatch):
 
     agent_chat_service.chat(profile["id"], "在浏览器里打开某页面")
 
-    # 全局 Agent 使用专属浏览器会话，让浏览器工具可惰性创建并跨轮次复用
-    assert calls[0]["tab_id"] == f"ag::{profile['id']}"
+    # 浏览器会话并入全局浏览器标签「Agent」，让工作区面板可实时看到 Agent 的浏览
+    assert calls[0]["tab_id"] == agent_chat_service.AGENT_BROWSER_TAB
+    assert calls[0]["tab_id"] == "浏览器::Agent"
 
 
 def test_readonly_filters_write_tools(profile, monkeypatch):

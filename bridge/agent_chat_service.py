@@ -62,6 +62,10 @@ _WORK_META_MAX_CHARS = 20480
 # 手动审批模式下需逐次确认的危险工具（registry 中的全名）
 _APPROVAL_REQUIRED_TOOLS = _READONLY_BLOCKED_TOOLS
 
+# 全局 Agent 的浏览器会话键：并入全局浏览器标签（useBrowserStore 的 id 规则 菜单::名），
+# 让 Agent 驱动的正是工作区「浏览器」面板里可见的那个标签，实时同步 Agent 的浏览
+AGENT_BROWSER_TAB = "浏览器::Agent"
+
 # pending_id -> _Approval；进程内即可，RPC 与 Agent 工作线程共享
 _approvals_lock = threading.Lock()
 _pending_approvals: dict[str, dict] = {}
@@ -785,9 +789,9 @@ def chat(agent_id: str, message: str, session_id: str = "",
             timeout=timeout,
             workflow_id="",
             node_id="",
-            # 专属浏览器会话：首次调用浏览器工具时惰性创建（ag::<agent_id>），
-            # 让 browser_open 等工具在全局 Agent 中真正可用，跨轮次保留页面状态
-            tab_id=f"ag::{aid}",
+            # 浏览器会话并入全局浏览器标签「Agent」：首次调用浏览器工具时惰性创建，
+            # 工作区「浏览器」面板显示的就是它，Agent 的浏览对用户实时可见，跨轮次保留页面状态
+            tab_id=AGENT_BROWSER_TAB,
             history=history,
             attachments=safe_attachments,
             stream=event_sink is not None,
