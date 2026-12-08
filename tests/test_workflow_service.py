@@ -1824,16 +1824,83 @@ def test_run_agent_node_inherits_profile(iso_root, monkeypatch):
     monkeypatch.setattr(agent_service, "run_agent", fake_run)
     run = {"workflow_id": "wf1", "run_id": "r1", "nodes": {"a": {}}}
     node = {"id": "a", "type": "agent"}
+    # 绑定但 prompt 为空 → 仍走 run_agent（继承定义配置，保留原行为）
     result = ws._run_agent_node(
-        node, {"agent_id": profile["id"], "prompt": "节点任务"}, run, 60.0,
+        node, {"agent_id": profile["id"], "prompt": ""}, run, 60.0,
         threading.Event())
 
     assert result["content"] == "ok"
     data = captured["data"]
-    assert data["prompt"] == "节点任务"
+    assert data["prompt"] == ""
     assert data["system_prompt"] == "你是客服"
     assert data["model"] == "profile-model"
     assert data["tools"] == ["builtin:read_file"]
     assert captured["timeout"] == 123.0
     assert run["nodes"]["a"]["agent_id"] == profile["id"]
     assert run["nodes"]["a"]["agent_revision"] == 3
+
+
+def test_run_agent_node_bound_nonempty_goes_to_chat(iso_root, monkeypatch):
+    import threading
+    from bridge import (agent_chat_service, agent_profile_service,
+                       agent_service)
+
+    profile = agent_profile_service.create_agent("客服")
+    monkeypatch.setattr(agent_profile_service, "resolve", lambda aid: {
+        "agent_id": aid, "agent_revision": 3, "model": "profile-model",
+        "timeout": 123.0, "tools": [], "system_prompt": "",
+    })
+    chat_calls: list = []
+
+    def fake_chat(agent_id, message, session_id="", options=None, **kwargs):
+        chat_calls.append({
+            "agent_id": agent_id, "message": message,
+            "session_id": session_id, "options": options})
+        return {"reply": "客服回复", "session_id": "main", "model": "profile-model",
+                "steps": [], "usage": {"total_tokens": 5}, "truncated": False,
+                "warnings": []}
+
+    monkeypatch.setattr(agent_chat_service, "chat", fake_chat)
+    # 确保绑定+非空 prompt 不会再走 run_agent
+    monkeypatch.setattr(agent_service, "run_agent",
+                       lambda *a, **k: (_ for _ in ()).throw(AssertionError("不应走 run_agent")))
+    run = {"workflow_id": "wf1", "run_id": "r1", "nodes": {"a": {}}}
+    node = {"id": "a", "type": "agent"}
+    result = ws._run_agent_node(
+        node, {"agent_id": profile["id"], "prompt": "当前浏览器打开的网页是什么网站"},
+        run, 60.0, threading.Event())
+
+    assert result["content"] == "客服回复"
+    assert result["model"] == "profile-model"
+    assert result["usage"] == {"total_tokens": 5}
+    assert len(chat_calls) == 1
+    assert chat_calls[0]["agent_id"] == profile["id"]
+    assert chat_calls[0]["message"] == "当前浏览器打开的网页是什么网站"
+    assert chat_calls[0]["session_id"] == ""
+    assert chat_calls[0]["options"] == {"mode": "auto"}
+
+
+def test_run_agent_node_unbound_still_run_agent(iso_root, monkeypatch):
+    import threading
+    from bridge import agent_chat_service, agent_service
+
+    called = {"chat": 0, "run": 0}
+
+    def fake_chat(agent_id, message, **kwargs):
+        called["chat"] += 1
+        return {"reply": "x", "session_id": "main", "model": "m", "steps": [],
+                "usage": {}, "truncated": False, "warnings": []}
+
+    monkeypatch.setattr(agent_chat_service, "chat", fake_chat)
+    monkeypatch.setattr(agent_service, "run_agent",
+                        lambda *a, **k: (called.update(run=1),
+                                         {"content": "ok", "steps": [], "usage": {},
+                                          "truncated": False, "model": "m",
+                                          "warnings": []})[1])
+    run = {"workflow_id": "wf1", "run_id": "r1", "nodes": {"a": {}}}
+    node = {"id": "a", "type": "agent"}
+    # 未绑定（无 agent_id）+ 非空 prompt → 仍走 run_agent，不提交到全局 Agent 会话
+    result = ws._run_agent_node(
+        node, {"prompt": "节点任务"}, run, 60.0, threading.Event())
+    assert result["content"] == "ok"
+    assert called == {"chat": 0, "run": 1}

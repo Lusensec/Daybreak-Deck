@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.30"
+APP_VERSION = "3.1.31"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.31":
+"""
+工作流 Agent 节点绑定全局 Agent 时接入其主会话真·接续对话：
+1、Agent 节点绑定全局 Agent 且 prompt 非空时，改为把节点输入提交给该 Agent 的主会话（agent_chat_service.chat，mode=auto，无人值守），继承该 Agent 的浏览器会话（浏览器::Agent-<aid8>）从而能读到聊天中打开的页面
+2、绑定但 prompt 为空时沿用定义配置跑一次性任务（原行为不变）
+3、未绑定（无 agent_id）时仍走 run_agent，不提交到全局 Agent 会话；新增三档行为单测覆盖
+""",
     "v3.1.30":
 """
 Agent 浏览器标签按 Agent 隔离，避免并发浏览互相串扰：

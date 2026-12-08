@@ -1525,7 +1525,7 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
 def _run_agent_node(node: dict, data: dict, run: dict, timeout: float,
                     cancel_event: threading.Event) -> dict:
     """执行 Agent 节点（多轮模型 + 工具调用）；错误码透传给运行记录。"""
-    from . import agent_profile_service, agent_service
+    from . import agent_chat_service, agent_profile_service, agent_service
     node_id = str(node.get("id") or "")
     log_file = agent_service.default_log_path(
         str(run.get("workflow_id") or ""), str(run.get("run_id") or ""), node_id)
@@ -1534,19 +1534,37 @@ def _run_agent_node(node: dict, data: dict, run: dict, timeout: float,
         rec["log_path"] = agent_service.display_log_path(log_file)
     # 绑定全局 Agent：全量继承定义配置，节点只保留自己的任务提示词
     bound_id = str(data.get("agent_id") or "").strip()
+    node_prompt = str(data.get("prompt") or "")
     if bound_id:
         try:
             profile = agent_profile_service.resolve(bound_id)
         except agent_profile_service.AgentProfileError as e:
             raise WorkflowError(e.code or "AGENT_NOT_FOUND",
                                 e.message or str(e)) from None
-        node_prompt = str(data.get("prompt") or "")
-        data = {**profile, "prompt": node_prompt}
-        # 超时同样继承定义，避免节点残留的短超时截断长任务
-        timeout = max(1.0, float(profile.get("timeout") or timeout))
         if isinstance(rec, dict):
             rec["agent_id"] = bound_id
             rec["agent_revision"] = int(profile.get("agent_revision") or 1)
+        if node_prompt.strip():
+            # 绑定且 prompt 非空：把节点输入作为用户消息提交给该 Agent 的【主会话】真·接续对话；
+            # 浏览器会话跟随 浏览器::Agent-<aid8>，从而读到聊天里打开的页面；无人值守用 auto 模式
+            try:
+                final = agent_chat_service.chat(
+                    bound_id, node_prompt, session_id="",
+                    options={"mode": "auto"})
+            except agent_chat_service.AgentChatError as e:
+                raise WorkflowError(e.code or "NODE_AGENT_FAILED",
+                                    e.message or str(e)) from None
+            return {
+                "content": str(final.get("reply") or ""),
+                "model": str(final.get("model") or ""),
+                "usage": final.get("usage") or {},
+                "steps": final.get("steps") or [],
+                "truncated": bool(final.get("truncated")),
+                "warnings": final.get("warnings") or [],
+            }
+        # 绑定但 prompt 为空：沿用定义配置跑一次性任务（原行为）
+        data = {**profile, "prompt": node_prompt}
+        timeout = max(1.0, float(profile.get("timeout") or timeout))
     try:
         result = agent_service.run_agent(
             data,
