@@ -9,7 +9,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, Download, FileArchive, FileText, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Package, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
-import { sendCommand, apiUrl, bridgeToken, subscribeEvent } from "../services/ws";
+import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
 import { promptOpen } from "../components/PromptDialog";
@@ -43,7 +43,7 @@ import "./WorkflowPage.css";
 type FlowEdge = Edge;
 
 function newId(): string {
-  return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  return genId().replace(/-/g, "").slice(0, 12);
 }
 
 function toFlowNodes(nodes: Workflow["nodes"]): FlowNode[] {
@@ -1368,7 +1368,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       if (!token) return;
       const body = JSON.stringify({
         v: 1,
-        id: crypto.randomUUID(),
+        id: genId(),
         type: "workflow.autosave",
         payload: { workflow: wf },
       });

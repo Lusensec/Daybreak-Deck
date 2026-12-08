@@ -94,6 +94,28 @@ export function apiUrl(path: string): string {
   return `${BRIDGE_ORIGIN}${path}`;
 }
 
+/**
+ * v3.1.28 安全源兜底 ID 生成（v4 UUID）：
+ *  `crypto.randomUUID` 仅在**安全上下文**（https / 127.0.0.1 / localhost）可用；
+ *  局域网经 `http://<IP>:port` 访问属**非安全源**，浏览器会把 `crypto.randomUUID` 抹掉，
+ *  导致 sendCommand 抛 "crypto.randomUUID is not a function"（首页 ping 不走它故正常，
+ *  但首条 RPC 请求 id 生成即炸）。
+ *  优先用 randomUUID；不可用时退 crypto.getRandomValues 拼 v4；再退时间戳+随机数。
+ */
+export function genId(): string {
+  const c = (globalThis.crypto || {}) as Crypto;
+  if (typeof c.randomUUID === "function") return c.randomUUID();
+  if (typeof c.getRandomValues === "function") {
+    const b = c.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40; // version 4
+    b[8] = (b[8] & 0x3f) | 0x80; // variant 10
+    const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+  // 最后兜底：时间戳 + 随机数（非 v4 形态，仅保证唯一性，供请求 id 用）
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /** 当前桥接 token（供 <img> 等无法携带请求头的资源 URL 使用） */
 export function bridgeToken(): string {
   return _token;
@@ -153,7 +175,7 @@ export async function sendCommand(
     const resp = await fetch(apiUrl("/api/rpc"), {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Bridge-Token": _token },
-      body: JSON.stringify({ v: 1, id: crypto.randomUUID(), type, payload }),
+      body: JSON.stringify({ v: 1, id: genId(), type, payload }),
       signal: ctrl.signal,
     });
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

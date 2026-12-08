@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { sendCommand, subscribeEvent } from "../../services/ws";
+import { sendCommand, subscribeEvent, genId } from "../../services/ws";
 import { confirmChoice } from "../../components/ConfirmDialog";
 
 /** 工作流节点类型（与 bridge/workflow_service.py 的数据模型一致） */
@@ -202,7 +202,7 @@ function makeRunLog(
   extra: Partial<Omit<RunLogEntry, "id" | "message">> = {},
 ): RunLogEntry {
   return {
-    id: crypto.randomUUID(),
+    id: genId(),
     at: extra.at || new Date().toISOString(),
     level: extra.level ?? "info",
     message,

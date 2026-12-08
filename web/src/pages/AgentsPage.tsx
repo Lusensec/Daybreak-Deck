@@ -10,7 +10,7 @@ import {
   PanelRight, Paperclip, Pencil, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2,
   Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
-import { sendCommand, subscribeEvent, uploadAgentFile, type AgentUploadFile } from "../services/ws";
+import { sendCommand, subscribeEvent, uploadAgentFile, genId, type AgentUploadFile } from "../services/ws";
 import { useToast } from "../components/toast";
 import { confirmOpen } from "../components/ConfirmDialog";
 import { promptOpen } from "../components/PromptDialog";
@@ -1632,7 +1632,7 @@ export function AgentDetailPage() {
     const sentAttachments = attachments;
     const sentSkills = [...pickedSkills];
     const sentFiles = pickedFiles;
-    const requestId = crypto.randomUUID();
+    const requestId = genId();
     const assistantId = `stream-${requestId}`;
     streamBufferRef.current = "";
     streamStatusRef.current = "";

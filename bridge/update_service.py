@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.32"
+APP_VERSION = "3.1.33"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.33":
+"""
+局域网非安全源 UUID 兜底，修复 http://<IP> 访问时 RPC 请求 id 生成崩溃：
+1、新增 ws.ts genId() 安全源兜底 ID 生成函数：优先用 crypto.randomUUID，不可用时退 crypto.getRandomValues 拼 v4 UUID，再退时间戳+随机数
+2、sendCommand、工作流自动保存、Agent 对话请求 id、运行日志 id、节点 newId 等全部改用 genId()，消除非安全源下 "crypto.randomUUID is not a function" 崩溃
+""",
     "v3.1.32":
 """
 局域网共享访问、Agent 档案级模型覆盖与 UI 布局优化：
