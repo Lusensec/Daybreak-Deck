@@ -33,6 +33,7 @@ def test_missing_file_defaults(iso_root):
         "close_to_tray": False,
         "browser_devtools": False,
         "browser_home_url": "https://cn.bing.com/",
+        "agent_collapse_process": True,
     }
 
 
@@ -65,6 +66,20 @@ def test_set_home_url_roundtrip(iso_root):
         settings_service.set({"browser_home_url": 123})
 
 
+def test_set_agent_collapse_process_default_true(iso_root):
+    """agent_collapse_process 默认值为 True（折叠），未写盘时即取默认。"""
+    assert settings_service.get_all()["agent_collapse_process"] is True
+
+
+def test_set_agent_collapse_process_roundtrip(iso_root):
+    """设为 False 后 get_all 返回 False，且落盘文件 JSON 含该键为 false。"""
+    r = settings_service.set({"agent_collapse_process": False})
+    assert r["agent_collapse_process"] is False
+    assert settings_service.get_all()["agent_collapse_process"] is False
+    raw = json.loads((iso_root / "config" / "settings.json").read_text(encoding="utf-8"))
+    assert raw["agent_collapse_process"] is False
+
+
 def test_set_rejects_invalid(iso_root):
     with pytest.raises(settings_service.SettingsError) as e1:
         settings_service.set({"close_to_tray": "true"})  # 字符串噪声拒绝
@@ -86,6 +101,7 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
         "close_to_tray": False,
         "browser_devtools": False,
         "browser_home_url": "https://cn.bing.com/",
+        "agent_collapse_process": True,
     }
     # 损坏文件仍可被 set 覆盖修复
     assert settings_service.set({"close_to_tray": True})["close_to_tray"] is True

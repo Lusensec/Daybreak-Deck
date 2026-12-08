@@ -189,7 +189,20 @@
 
 .agent-sidebar__entry.is-dir {
   color: var(--muted);
-  cursor: default;
+  cursor: pointer;
+}
+
+.agent-sidebar__entry.is-dir.is-expanded {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.agent-sidebar__chevron {
+  flex: 0 0 auto;
+  width: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .agent-sidebar__entry-path {
@@ -243,14 +256,39 @@
   color: var(--accent);
 }
 
-/* 文本预览：列表下方，最多占一半高度 */
+/* 列表与预览之间的拖拽分割线 */
+.agent-sidebar__preview-resize {
+  flex: 0 0 auto;
+  height: 6px;
+  cursor: row-resize;
+  position: relative;
+  background: transparent;
+}
+
+.agent-sidebar__preview-resize::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-50%);
+  background: var(--border);
+  transition: background 0.15s, height 0.15s;
+}
+
+.agent-sidebar__preview-resize:hover::after {
+  background: var(--accent);
+  height: 2px;
+}
+
+/* 文本预览：高度由分割线拖拽控制 */
 .agent-sidebar__preview {
   display: flex;
   flex-direction: column;
-  flex: 0 1 auto;
-  max-height: 45%;
+  flex: 0 0 auto;
   min-height: 0;
-  border-top: 1px solid var(--border);
+  overflow: hidden;
 }
 
 .agent-sidebar__preview-head {

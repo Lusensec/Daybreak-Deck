@@ -61,6 +61,10 @@ UNTETHERED_COMMANDS = frozenset({
     "workflow.agent.chat",
     # 全局 Agent 对话同理：长耗时模型调用不占全局串行锁
     "agent.chat",
+    # 审批 RPC 必须能在 agent.chat 等待用户确认时立即执行
+    "agent.chat.approve",
+    # 拉取上游 /models 最长等待 20 秒，不应阻塞其他设置与菜单操作
+    "llm.remote_models",
 })
 
 

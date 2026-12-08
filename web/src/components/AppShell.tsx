@@ -16,6 +16,7 @@ import { FIXED_MENUS } from "../features/menu/fixedMenus";
 import { useBrowserStore, BROWSER_MENU, BROWSER_HOME_NAME } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
+import { useAgentTabs, agentEntryPath } from "../features/agent/tabs";
 import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
@@ -125,6 +126,9 @@ export default function AppShell() {
   // 「工作流」入口回到上次停留的工作流页面（与其它顶部菜单记忆上次导航页一致）
   const workflowTabId = useWorkflowTabs((s) => s.activeId);
   const workflowTo = workflowEntryPath(workflowTabId);
+  // 「Agent」入口回到上次停留的 Agent 详情页
+  const agentTabId = useAgentTabs((s) => s.activeId);
+  const agentTo = agentEntryPath(agentTabId);
   // 全宽内容区（内容卡片无内边距/边框/圆角）：浏览器、工作流、全局 Agent
   const flushContent = ["/browser", "/workflows", "/agents"].some((p) => location.pathname.startsWith(p));
 
@@ -497,16 +501,16 @@ export default function AppShell() {
           </NavLink>
           {/* 固定入口「Agent」：全局 Agent 定义库与对话，位于浏览器与工作流之间 */}
           <NavLink
-            to="/agents"
+            to={agentTo}
             className={"nav-link" + (location.pathname.startsWith("/agents") ? " active" : "")}
             draggable={false}
             onDragStart={(e) => e.preventDefault()}
             title="全局 Agent（定义库、独立会话与节点调试）"
             onClick={(e) => {
               e.preventDefault();
-              if (location.pathname.startsWith("/agents")) return;
+              if (location.pathname === agentTo) return;
               void (async () => {
-                if (await confirmLeaveWorkflow()) navigate("/agents");
+                if (await confirmLeaveWorkflow()) navigate(agentTo);
               })();
             }}
           >

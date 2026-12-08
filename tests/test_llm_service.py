@@ -58,7 +58,8 @@ def test_save_roundtrip(iso_root):
     assert out["api_key"] == "sk-test"
     assert out["temperature"] == 1.25
     raw = json.loads((iso_root / "config" / "llm.json").read_text(encoding="utf-8"))
-    assert raw["model"] == "deepseek-reasoner"
+    active = next(m for m in raw["models"] if m["id"] == raw["active_id"])
+    assert active["model"] == "deepseek-reasoner"
     assert llm_service.get_config()["enabled"] is True
 
 
@@ -266,6 +267,130 @@ def test_chat_completion_rejects_empty_messages(monkeypatch):
     assert e.value.code == "LLM_EMPTY_MESSAGES"
 
 
+class _FakeStreamResponse:
+    """模拟 urlopen 上下文管理器：按行产出 SSE bytes。"""
+
+    def __init__(self, lines):
+        self._lines = lines
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def __iter__(self):
+        return iter(self._lines)
+
+
+def _sse(chunks):
+    lines = []
+    for chunk in chunks:
+        lines.append(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8"))
+    lines.append(b"data: [DONE]\n\n")
+    return lines
+
+
+def _patch_urlopen_stream(monkeypatch, chunks):
+    captured: dict = {}
+
+    def fake_urlopen(req, timeout=60):
+        captured["request"] = req
+        captured["timeout"] = timeout
+        return _FakeStreamResponse(_sse(chunks))
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", fake_urlopen)
+    return captured
+
+
+def test_chat_completion_stream_accumulates_content(monkeypatch):
+    _patch_urlopen_stream(monkeypatch, [
+        {"model": "m", "choices": [{"delta": {"role": "assistant", "content": "你"}}]},
+        {"choices": [{"delta": {"content": "好"}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}],
+         "usage": {"total_tokens": 9}},
+    ])
+    deltas: list[str] = []
+    out = llm_service.chat_completion_stream(
+        [{"role": "user", "content": "hi"}],
+        on_delta=deltas.append,
+        model="m", base_url="https://fake.example/v1", api_key="sk-test",
+    )
+    assert deltas == ["你", "好"]
+    assert out["content"] == "你好"
+    assert out["message"]["content"] == "你好"
+    assert out["model"] == "m"
+    assert out["usage"]["total_tokens"] == 9
+    assert out["finish_reason"] == "stop"
+    assert out["tool_calls"] == []
+
+
+def test_chat_completion_stream_merges_tool_call_fragments(monkeypatch):
+    _patch_urlopen_stream(monkeypatch, [
+        {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "id": "call_1", "type": "function",
+             "function": {"name": "read_file", "arguments": ""}},
+        ]}}]},
+        {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": '{"path":'}},
+        ]}}]},
+        {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": '"a.txt"}'}},
+        ]}}]},
+        {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+    ])
+    out = llm_service.chat_completion_stream(
+        [{"role": "user", "content": "读文件"}],
+        tools=[{"type": "function", "function": {"name": "read_file"}}],
+        model="m", base_url="https://fake.example/v1", api_key="sk-test",
+    )
+    assert len(out["tool_calls"]) == 1
+    call = out["tool_calls"][0]
+    assert call["id"] == "call_1"
+    assert call["function"]["name"] == "read_file"
+    assert json.loads(call["function"]["arguments"]) == {"path": "a.txt"}
+    assert out["message"]["tool_calls"] == out["tool_calls"]
+
+
+def test_chat_completion_stream_sends_stream_true(monkeypatch):
+    captured = _patch_urlopen_stream(monkeypatch, [
+        {"choices": [{"delta": {"content": "ok"}}]},
+    ])
+    llm_service.chat_completion_stream(
+        [{"role": "user", "content": "hi"}],
+        model="m", base_url="https://fake.example/v1", api_key="sk-test",
+    )
+    body = json.loads(captured["request"].data.decode("utf-8"))
+    assert body["stream"] is True
+    assert captured["request"].get_header("Accept") == "text/event-stream"
+
+
+def test_chat_completion_stream_separates_reasoning_and_content(monkeypatch):
+    _patch_urlopen_stream(monkeypatch, [
+        {"choices": [{"delta": {"reasoning_content": "思考过程", "content": ""}}]},
+        {"choices": [{"delta": {"reasoning_content": "（续）", "content": ""}}]},
+        {"choices": [{"delta": {"content": "答案"}}]},
+    ])
+    deltas: list[str] = []
+    reasoning: list[str] = []
+    out = llm_service.chat_completion_stream(
+        [{"role": "user", "content": "hi"}],
+        on_delta=deltas.append,
+        on_reasoning=reasoning.append,
+        model="m", base_url="https://fake.example/v1", api_key="sk-test",
+    )
+    # 思考增量独立回调，不混入正文与最终 content
+    assert deltas == ["答案"]
+    assert reasoning == ["思考过程", "（续）"]
+    assert out["content"] == "答案"
+    assert out["message"]["reasoning_content"] == "思考过程（续）"
+    # 未传 on_reasoning 时行为不变（思考内容仍不出现在正文里）
+    llm_service.chat_completion_stream(
+        [{"role": "user", "content": "hi"}],
+        model="m", base_url="https://fake.example/v1", api_key="sk-test",
+    )
+
+
 def test_build_user_content_without_attachments():
     """无附件时返回纯字符串（空文本也返回字符串）。"""
     assert llm_service.build_user_content("你好") == "你好"
@@ -330,3 +455,207 @@ def test_chat_video_attachment_unsupported(tmp_path, monkeypatch):
             attachments=[{"name": "v.mp4", "type": "file:video", "value": str(video)}],
         )
     assert e.value.code == "LLM_ATTACHMENT_UNSUPPORTED"
+
+
+# ---- 模型目录：新字段迁移、校验与上游 /models ----
+
+def test_legacy_model_entries_get_new_defaults(iso_root):
+    path = iso_root / "config" / "llm.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "enabled": True,
+        "active_id": "custom",
+        "models": [{
+            "id": "custom", "name": "旧模型", "provider": "custom",
+            "base_url": "https://fake.example/v1", "api_key": "sk-old",
+            "model": "old-model", "temperature": 0.7, "max_tokens": 2048,
+        }],
+    }), encoding="utf-8")
+
+    cfg = llm_service.get_config()
+    assert cfg["model"] == "old-model"
+    assert cfg["display_name"] == ""
+    assert cfg["model_display"] == "old-model"
+    assert cfg["max_input_tokens"] == 0
+    assert cfg["reasoning_effort"] == ""
+    assert cfg["protocol"] == "chat_completions"
+
+
+def test_update_model_persists_all_new_fields(iso_root):
+    added = llm_service.add_model({"name": "工作模型", "model": "real-id"})
+    mid = next(m["id"] for m in added["models"] if m["name"] == "工作模型")
+    result = llm_service.update_model(mid, {
+        "display_name": "  对外助手  ",
+        "max_input_tokens": 131072,
+        "max_tokens": 8192,
+        "reasoning_effort": "high",
+        "protocol": "responses",
+    })
+    entry = next(m for m in result["models"] if m["id"] == mid)
+    assert entry["display_name"] == "对外助手"
+    assert entry["max_input_tokens"] == 131072
+    assert entry["max_tokens"] == 8192
+    assert entry["reasoning_effort"] == "high"
+    assert entry["protocol"] == "responses"
+
+    cfg = llm_service.get_config()
+    assert cfg["model"] == "deepseek-chat"  # 未激活，不影响当前模型
+    llm_service.set_active(mid)
+    assert llm_service.get_config()["model_display"] == "对外助手"
+
+    with pytest.raises(llm_service.LLMError):
+        llm_service.update_model(mid, {"protocol": "anthropic"})
+    with pytest.raises(llm_service.LLMError):
+        llm_service.update_model(mid, {"max_input_tokens": -1})
+
+
+def test_list_remote_models_parses_and_sorts(iso_root, monkeypatch):
+    captured: dict = {}
+
+    def fake_request_json(method, url, api_key, timeout, body=None):
+        captured.update(method=method, url=url, api_key=api_key, timeout=timeout)
+        return {"data": [
+            {"id": "z-model"}, {"model": "a-model"}, "a-model", {"id": ""},
+        ]}
+
+    monkeypatch.setattr(llm_service, "_request_json", fake_request_json)
+    out = llm_service.list_remote_models({
+        "base_url": "https://fake.example/v1/", "api_key": "sk-remote"})
+    assert out == {"models": ["a-model", "z-model"], "count": 2}
+    assert captured["method"] == "GET"
+    assert captured["url"] == "https://fake.example/v1/models"
+    assert captured["api_key"] == "sk-remote"
+    assert captured["timeout"] == 20.0
+    assert llm_service._api_root("https://fake.example/v1/responses") == \
+        "https://fake.example/v1"
+
+
+def test_list_remote_models_explicit_empty_key_does_not_use_saved(iso_root, monkeypatch):
+    llm_service.save_config({"api_key": "sk-saved"})
+    with pytest.raises(llm_service.LLMError) as e:
+        llm_service.list_remote_models({"base_url": "https://fake.example/v1", "api_key": ""})
+    assert e.value.code == "LLM_NO_API_KEY"
+
+
+def test_list_remote_models_rejects_bad_payload(iso_root, monkeypatch):
+    monkeypatch.setattr(llm_service, "_request_json",
+                        lambda *a, **k: {"object": "list"})
+    with pytest.raises(llm_service.LLMError) as e:
+        llm_service.list_remote_models({
+            "base_url": "https://fake.example/v1", "api_key": "sk"})
+    assert e.value.code == "LLM_BAD_RESPONSE"
+
+
+# ---- OpenAI Responses 协议适配 ----
+
+def test_responses_non_stream_converts_messages_tools_and_output(monkeypatch):
+    captured: dict = {}
+    parsed = {
+        "id": "resp_1", "model": "gpt-test", "status": "completed",
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "已完成"}]},
+            {"type": "function_call", "call_id": "call_1", "name": "read_file",
+             "arguments": '{"path":"a.txt"}'},
+        ],
+        "usage": {"input_tokens": 11, "output_tokens": 7, "total_tokens": 18},
+    }
+
+    def fake_request_json(method, url, api_key, timeout, body=None):
+        captured.update(url=url, body=body or {})
+        return parsed
+
+    monkeypatch.setattr(llm_service, "_request_json", fake_request_json)
+    messages = [
+        {"role": "system", "content": "系统指令"},
+        {"role": "user", "content": "读文件"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call_0", "type": "function",
+             "function": {"name": "read_file", "arguments": '{"path":"b.txt"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "call_0", "content": "文件内容"},
+    ]
+    out = llm_service.chat_completion(
+        messages, protocol="responses", model="gpt", base_url="https://fake.example/v1",
+        api_key="sk", max_tokens=2048, reasoning_effort="high",
+        tools=[{"type": "function", "function": {
+            "name": "read_file", "description": "读取", "parameters": {"type": "object"}}}],
+    )
+
+    assert captured["url"] == "https://fake.example/v1/responses"
+    body = captured["body"]
+    assert body["instructions"] == "系统指令"
+    assert body["max_output_tokens"] == 2048
+    assert body["reasoning"] == {"effort": "high"}
+    assert body["stream"] is False
+    assert body["tools"][0] == {
+        "type": "function", "name": "read_file", "description": "读取",
+        "parameters": {"type": "object"},
+    }
+    assert body["tool_choice"] == "auto"
+    input_items = body["input"]
+    assert input_items[0] == {"role": "user", "content": "读文件"}
+    assert input_items[1]["type"] == "function_call"
+    assert input_items[2]["type"] == "function_call_output"
+    assert out["content"] == "已完成"
+    assert out["tool_calls"][0]["function"]["name"] == "read_file"
+    assert out["message"]["tool_calls"] == out["tool_calls"]
+    assert out["usage"]["prompt_tokens"] == 11
+    assert out["usage"]["completion_tokens"] == 7
+
+
+def test_responses_stream_merges_text_and_function_call(monkeypatch):
+    _patch_urlopen_stream(monkeypatch, [
+        {"type": "response.output_text.delta", "delta": "你好"},
+        {"type": "response.output_item.added", "item": {
+            "type": "function_call", "id": "item_1", "call_id": "call_1",
+            "name": "read_file", "arguments": ""}},
+        {"type": "response.function_call_arguments.delta",
+         "item_id": "item_1", "delta": '{"path":'},
+        {"type": "response.function_call_arguments.delta",
+         "item_id": "item_1", "delta": '"a.txt"}'},
+        {"type": "response.output_item.done", "item": {
+            "type": "function_call", "id": "item_1", "call_id": "call_1",
+            "name": "read_file", "arguments": '{"path":"a.txt"}'}},
+        {"type": "response.completed", "response": {
+            "model": "gpt-test", "status": "completed",
+            "usage": {"input_tokens": 5, "output_tokens": 3}}},
+    ])
+    deltas: list[str] = []
+    out = llm_service.chat_completion_stream(
+        [{"role": "user", "content": "读文件"}], on_delta=deltas.append,
+        protocol="responses", model="gpt", base_url="https://fake.example/v1",
+        api_key="sk", tools=[{"type": "function", "function": {"name": "read_file"}}],
+    )
+    assert deltas == ["你好"]
+    assert out["content"] == "你好"
+    assert len(out["tool_calls"]) == 1
+    call = out["tool_calls"][0]
+    assert call["id"] == "call_1"
+    assert call["function"]["name"] == "read_file"
+    assert json.loads(call["function"]["arguments"]) == {"path": "a.txt"}
+    assert out["usage"]["total_tokens"] == 8
+    assert out["finish_reason"] == "completed"
+
+
+def test_responses_protocol_dispatches_all_chat_entrypoints(monkeypatch):
+    calls: list[dict] = []
+
+    def fake_responses(root, key, model_name, messages, **kwargs):
+        calls.append(kwargs)
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": model_name, "usage": {}, "finish_reason": "completed"}
+
+    monkeypatch.setattr(llm_service, "_responses_call", fake_responses)
+    remote = dict(model="gpt", base_url="https://fake.example/v1", api_key="sk")
+    llm_service.chat("hi", protocol="responses", **remote)
+    llm_service.chat_completion([{"role": "user", "content": "hi"}],
+                                protocol="responses", **remote)
+    llm_service.chat_completion_stream([{"role": "user", "content": "hi"}],
+                                       protocol="responses", **remote)
+    assert len(calls) == 3
+    assert calls[0]["stream"] is False
+    assert calls[1]["stream"] is False
+    assert calls[2]["stream"] is True
+    assert llm_service._protocol("openai_responses") == "responses"
+    assert llm_service._protocol("openai_chat") == "chat_completions"

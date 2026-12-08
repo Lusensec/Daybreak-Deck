@@ -22,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -391,7 +392,10 @@ def _register_builtin_commands() -> None:
     async def _workflow_agent_config(_p, _ws) -> dict:
         # 只回传模型名，api_key / base_url 属于本机敏感配置，不下发前端
         cfg = await asyncio.to_thread(_llm_service.get_config)
-        return {"model": str(cfg.get("model") or "")}
+        return {
+            "model": str(cfg.get("model") or ""),
+            "model_display": str(cfg.get("model_display") or cfg.get("model") or ""),
+        }
 
     async def _workflow_agent_apply(p, _ws) -> dict:
         try:
@@ -527,6 +531,12 @@ def _register_builtin_commands() -> None:
 
     async def _agent_chat(p, _ws) -> dict:
         # 模型调用可能持续数十秒：不占全局写锁（见 server.UNTETHERED_COMMANDS）
+        request_id = str(p.get("request_id") or uuid.uuid4().hex)
+
+        def _sink(event: str, payload: dict) -> None:
+            # emit 线程安全；asyncio.to_thread 的工作线程可直接调用
+            _bus.emit(f"agent.chat.{event}", payload)
+
         try:
             return await asyncio.to_thread(
                 agent_chat_service.chat,
@@ -536,6 +546,10 @@ def _register_builtin_commands() -> None:
                 p.get("options"),
                 p.get("attachments"),
                 p.get("context"),
+                p.get("skills"),
+                p.get("context_files"),
+                request_id,
+                _sink,
             )
         except (agent_profile_service.AgentProfileError,
                 agent_chat_service.AgentChatError) as e:
@@ -566,6 +580,19 @@ def _register_builtin_commands() -> None:
     _bus.register("agent.session", _agent_session)
     _bus.register("agent.sessions.list", _agent_sessions_list)
     _bus.register("agent.session.reset", _agent_session_reset)
+
+    async def _agent_chat_approve(p, _ws) -> dict:
+        try:
+            return await asyncio.to_thread(
+                agent_chat_service.resolve_approval,
+                str(p.get("pending_id", "")),
+                bool(p.get("approved")),
+                str(p.get("request_id", "")),
+            )
+        except agent_chat_service.AgentChatError as e:
+            raise BridgeError(e.code, e.message) from None
+
+    _bus.register("agent.chat.approve", _agent_chat_approve)
 
     # ---- 工作流全局变量（config/global_variables.json）----
     def _globals_call(fn, *a, **kw):
@@ -865,6 +892,62 @@ def _register_builtin_commands() -> None:
     _bus.register("llm.get", _llm_get)
     _bus.register("llm.save", _llm_save)
     _bus.register("llm.test", _llm_test)
+
+    # ---- 多模型管理（config/llm.json models 列表）----
+    async def _llm_list(_p, _ws):
+        return await asyncio.to_thread(_llm_service.list_all)
+
+    async def _llm_add(p, _ws):
+        try:
+            return await asyncio.to_thread(_llm_service.add_model, p.get("model") or {})
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _llm_update(p, _ws):
+        try:
+            return await asyncio.to_thread(
+                _llm_service.update_model,
+                str(p.get("model_id") or ""),
+                p.get("patch") or {},
+            )
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _llm_remove(p, _ws):
+        try:
+            return await asyncio.to_thread(_llm_service.remove_model, str(p.get("model_id") or ""))
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _llm_activate(p, _ws):
+        try:
+            return await asyncio.to_thread(_llm_service.set_active, str(p.get("model_id") or ""))
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _llm_set_enabled(p, _ws):
+        try:
+            return await asyncio.to_thread(_llm_service.set_enabled, bool(p.get("enabled")))
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _llm_remote_models(p, _ws):
+        try:
+            override = {
+                "base_url": p.get("base_url"),
+                "api_key": p.get("api_key"),
+            }
+            return await asyncio.to_thread(_llm_service.list_remote_models, override)
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    _bus.register("llm.remote_models", _llm_remote_models)
+    _bus.register("llm.list", _llm_list)
+    _bus.register("llm.add", _llm_add)
+    _bus.register("llm.update", _llm_update)
+    _bus.register("llm.remove", _llm_remove)
+    _bus.register("llm.activate", _llm_activate)
+    _bus.register("llm.set_enabled", _llm_set_enabled)
 
     # ---- 提示词优化（使用全局 AI 模型配置）----
     async def _prompt_optimize(p, _ws):

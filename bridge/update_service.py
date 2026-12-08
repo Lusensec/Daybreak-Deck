@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.26"
+APP_VERSION = "3.1.27"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.27":
+"""
+AI 多模型管理、Agent 审批与过程折叠、Markdown 渲染：
+1、AI 模型配置升级为多模型管理：llm_service 支持 models 列表 + active_id 切换，旧单模型格式自动迁移；新增 llm.remote_models RPC 拉取上游 /models（UNTETHERED，不阻塞全局锁）
+2、Agent 审批机制：新增 agent.chat.approve RPC，Agent 对话中的敏感操作暂停等待用户确认，审批期间不占全局串行锁
+3、Agent 过程折叠：新增 agent_collapse_process 设置（默认开启），运行结束后折叠助手消息时间线中的思考块与工具明细行，只留最终正文
+4、Agent 对话 Markdown 渲染：新增 web/src/features/chat/Markdown.tsx（marked + sanitize-html），GFM 表格/代码块/链接渲染，清洗模型输出的原始 HTML 与事件处理器
+5、Agent 侧栏与详情对话页增强（AgentSidebar / AgentsPage）
+""",
     "v3.1.26":
 """
 全局 Agent 工作区与画布 Agent 对话面板：

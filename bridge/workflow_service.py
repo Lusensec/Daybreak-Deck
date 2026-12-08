@@ -1490,6 +1490,10 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
     raw_temp = data.get("temperature")
     raw_tokens = data.get("max_tokens")
     raw_input_tokens = data.get("max_input_tokens")
+    protocol = str(data.get("protocol") or "").strip()
+    if not protocol and not str(data.get("model") or "").strip():
+        # 节点沿用全局模型时，也沿用该模型的协议；节点指定了其他模型则保持通用默认。
+        protocol = str(llm_service.get_config().get("protocol") or "chat_completions")
     try:
         result = llm_service.chat(
             prompt,
@@ -1502,6 +1506,7 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
             max_input_tokens=(int(_float_or(raw_input_tokens, 0))
                               if raw_input_tokens not in (None, "") else None),
             reasoning_effort=str(data.get("reasoning_effort") or ""),
+            protocol=protocol,
             timeout=timeout,
             attachments=attachments,
         )

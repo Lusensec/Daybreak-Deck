@@ -1609,7 +1609,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
               mcp_factory=None, depth: int = 0, stack: tuple = (),
               subagent_runner=None, log_path=None, event_fn=None,
               logger=None, history=None, return_messages: bool = False,
-              attachments=None) -> dict:
+              attachments=None, stream: bool = False, before_tool=None) -> dict:
     """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。
 
     history：上一轮对话的 [{role: user|assistant, content: str}]，插在系统提示词
@@ -1631,7 +1631,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         record = {"event": event, "depth": int(depth), **fields}
         if stack and "subagent" not in record:
             record["subagent"] = stack[-1]
-        if logger is not None:
+        if logger is not None and event != "model_delta":
+            # token 增量频率太高，不逐条写 Agent 日志（最终 model_end 已记录长度）
             logger.write(record)
         if event_fn is not None:
             try:
@@ -1686,7 +1687,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
     max_input_tokens = data.get("max_input_tokens")
     max_input_tokens = (_DEFAULT_MAX_INPUT_TOKENS if max_input_tokens in (None, "")
                         else max(0, int(_float_or(max_input_tokens, 0))))
-    reasoning_effort = str(data.get("reasoning_effort") or "").strip()
+    reasoning_effort = str(data.get("reasoning_effort") or "")
+    protocol = str(data.get("protocol") or "chat_completions").strip()
 
     def _check_cancel() -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -1756,6 +1758,12 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             else:
                 messages.insert(0, {"role": "system", "content": text})
 
+        if entries:
+            _append_system(
+                "工具调用准则：需要查看文件、执行命令或操作网页时，必须真实调用对应工具，"
+                "等待工具返回结果后再作答；严禁假装已调用工具、严禁编造或虚构命令输出、"
+                "文件内容或执行结果。若某工具不可用或调用失败，请如实说明，"
+                "不要伪造其结果。")
         if any(entry["kind"] == "builtin" for entry in entries):
             _append_system(
                 f"当前工作区根目录：{workspace}\n"
@@ -1861,6 +1869,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                                           data.get("max_input_tokens")),
                 "reasoning_effort": _pick("reasoning_effort",
                                           data.get("reasoning_effort")),
+                "protocol": _pick("protocol", data.get("protocol")),
                 "tools": child_tools,
                 "tool_params": child_params,
                 "knowledge": child_knowledge,
@@ -1925,19 +1934,40 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             started = time.monotonic()
             _emit("round_start", round=round_no, model=model)
             try:
-                response = call_chat(
-                    messages,
-                    model=model,
-                    base_url=base_url,
-                    api_key=api_key,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    max_input_tokens=max_input_tokens,
-                    reasoning_effort=reasoning_effort,
-                    timeout=step_timeout,
-                    tools=schemas,
-                    tool_choice="auto",
-                )
+                if stream and chat_fn is None:
+                    response = llm_service.chat_completion_stream(
+                        messages,
+                        model=model,
+                        base_url=base_url,
+                        api_key=api_key,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        max_input_tokens=max_input_tokens,
+                        reasoning_effort=reasoning_effort,
+                        protocol=protocol,
+                        timeout=step_timeout,
+                        tools=schemas,
+                        tool_choice="auto",
+                        on_delta=lambda text: _emit(
+                            "model_delta", round=round_no, text=text),
+                        on_reasoning=lambda text: _emit(
+                            "reasoning_delta", round=round_no, text=text),
+                    )
+                else:
+                    response = call_chat(
+                        messages,
+                        model=model,
+                        base_url=base_url,
+                        api_key=api_key,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        max_input_tokens=max_input_tokens,
+                        reasoning_effort=reasoning_effort,
+                        protocol=protocol,
+                        timeout=step_timeout,
+                        tools=schemas,
+                        tool_choice="auto",
+                    )
             except llm_service.LLMError as e:
                 _emit("model_error", round=round_no, code=e.code or "NODE_AGENT_FAILED",
                       message=e.message or str(e))
@@ -2027,6 +2057,28 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 _emit("tool_start", round=round_no, name=name,
                       kind=entry.get("kind", ""),
                       args=workflow_service._mask_secrets(args))
+                # 执行前审批钩子：返回 {"approved": False, "reason": ...} 时不执行，
+                # 将拒绝原因作为 tool observation 回传给模型继续处理。
+                if before_tool is not None:
+                    decision = before_tool(entry, name, args)
+                    if not isinstance(decision, dict) or decision.get("approved") is False:
+                        reason = str((decision or {}).get("reason")
+                                     or "用户拒绝执行该操作") if isinstance(decision, dict) \
+                            else "工具审批未通过"
+                        duration_ms = int((time.monotonic() - tool_started) * 1000)
+                        _emit("tool_end", round=round_no, name=name,
+                              duration_ms=duration_ms, denied=True)
+                        observation = _serialize({
+                            "error": "TOOL_APPROVAL_DENIED", "message": reason,
+                        })
+                        steps.append({
+                            "type": "tool", "name": name, "arguments": args,
+                            "error": reason, "denied": True,
+                            "duration_ms": duration_ms,
+                        })
+                        messages.append({"role": "tool", "tool_call_id": call_id,
+                                         "content": observation})
+                        continue
                 try:
                     if tool_runner is not None:
                         result = tool_runner(name, args, tool_timeout)
@@ -2096,7 +2148,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 observation = _serialize(result)
                 tool_duration = int((time.monotonic() - tool_started) * 1000)
                 _emit("tool_end", round=round_no, name=name,
-                      duration_ms=tool_duration, result_chars=len(observation))
+                      duration_ms=tool_duration, result_chars=len(observation),
+                      result_preview=observation[:2000])
                 steps.append({
                     "type": "tool", "name": name, "arguments": args,
                     "result": observation,

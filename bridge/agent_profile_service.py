@@ -399,7 +399,27 @@ def resolve(agent_id: str) -> dict:
         "model": _str(cfg.get("model")),
         "base_url": _str(cfg.get("base_url")),
         "api_key": _str(cfg.get("api_key")),
+        "protocol": _str(cfg.get("protocol")) or "chat_completions",
+        "model_display": (_str(cfg.get("display_name"))
+                          or _str(cfg.get("model_display"))
+                          or _str(cfg.get("model"))),
         "agent_id": _check_id(agent_id),
         "agent_revision": _revision_of(doc),
     })
+    # Agent 仍使用内置默认输出上限（旧档案 4096 / 当前 65536）时跟随当前模型；
+    # 用户在 Agent 高级设置中显式改过的其他值优先。
+    try:
+        agent_max_tokens = int(data.get("max_tokens") or 0)
+        if agent_max_tokens in (4096, _DEFAULT_MAX_TOKENS) and int(cfg.get("max_tokens") or 0) > 0:
+            data["max_tokens"] = int(cfg["max_tokens"])
+    except (TypeError, ValueError):
+        pass
+    # 输入上限仍为档案内置默认值时跟随当前模型；显式调整（包括 0）优先。
+    try:
+        if int(data.get("max_input_tokens") or 0) == _DEFAULT_MAX_INPUT_TOKENS:
+            data["max_input_tokens"] = int(cfg.get("max_input_tokens") or 0)
+    except (TypeError, ValueError):
+        data["max_input_tokens"] = int(cfg.get("max_input_tokens") or 0)
+    if not _str(data.get("reasoning_effort")):
+        data["reasoning_effort"] = _str(cfg.get("reasoning_effort"))
     return data

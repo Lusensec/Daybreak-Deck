@@ -91,3 +91,8 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => {
     },
   };
 });
+
+/** 顶部 Agent 入口路径：有激活标签时跳详情页，否则回列表页 */
+export function agentEntryPath(activeId: string): string {
+  return activeId ? `/agents/${encodeURIComponent(activeId)}` : "/agents";
+}

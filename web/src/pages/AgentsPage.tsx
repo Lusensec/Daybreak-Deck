@@ -1,14 +1,16 @@
 import {
   useCallback, useEffect, useMemo, useRef, useState,
   type ChangeEvent, type PointerEvent as ReactPointerEvent,
+  type UIEvent as ReactUIEvent,
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
-  ArrowLeft, ArrowUp, Bot, Check, ChevronLeft, ChevronRight, Copy, FolderOpen, History,
-  Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Shield, Sparkles, Trash2,
-  Workflow as WorkflowIcon, X,
+  ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown, ChevronLeft,
+  ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, History, Loader2,
+  PanelRight, Paperclip, Pencil, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2,
+  Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
-import { sendCommand, uploadAgentFile, type AgentUploadFile } from "../services/ws";
+import { sendCommand, subscribeEvent, uploadAgentFile, type AgentUploadFile } from "../services/ws";
 import { useToast } from "../components/toast";
 import { confirmOpen } from "../components/ConfirmDialog";
 import { promptOpen } from "../components/PromptDialog";
@@ -16,6 +18,7 @@ import { AgentHistoryPopover } from "../features/agent/AgentHistoryPopover";
 import { AgentSidebar } from "../features/agent/AgentSidebar";
 import { AgentTabBar } from "../features/agent/AgentTabBar";
 import { useAgentTabs } from "../features/agent/tabs";
+import { Markdown } from "../features/chat/Markdown";
 import { AgentSkillPicker } from "../features/workflow/agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKnowledgePicker";
 import { useSkillStore } from "../features/workflow/skills";
@@ -64,10 +67,478 @@ interface AgentReference {
   node_id: string;
 }
 
+/** 工具行状态：running 执行中 / waiting 等审批 / done 完成 / denied 被拒 / error 失败 */
+type ToolStatus = "running" | "waiting" | "done" | "denied" | "error";
+
+interface ToolRow {
+  key: string;
+  round: number;
+  name: string;
+  status: ToolStatus;
+  args?: Record<string, unknown>;
+  resultPreview?: string;
+  resultChars?: number;
+  error?: string;
+  durationMs?: number;
+}
+
+type TimelineItem =
+  | { kind: "thinking"; key: string; round: number; text: string; finished: boolean }
+  | { kind: "text"; key: string; round: number; content: string }
+  | { kind: "tool"; key: string; tool: ToolRow };
+
+/** 落盘的轻量工作记录（历史消息回看用，不含思考全文） */
+interface WorkMeta {
+  tools?: string[];
+  duration_ms?: number;
+  usage?: Record<string, unknown>;
+  /** 历史消息回看：运行过程明细（思考 / 工具 / 中间文本），后端落盘字段名固定 */
+  detail?: Array<{
+    kind: "thinking" | "tool" | "text";
+    round?: number;
+    text?: string;
+    name?: string;
+    status?: string;
+    args?: unknown;
+    result_preview?: string;
+    result_chars?: number;
+    duration_ms?: number;
+    error?: string;
+    content?: string;
+  }>;
+}
+
 interface ChatMessage {
+  id?: string;
   role: "user" | "assistant";
   content: string;
   attachmentNames?: string[];
+  /** 本条助手消息是否仍在流式生成 */
+  streaming?: boolean;
+  /** 流式阶段的工具/轮次状态 */
+  status?: string;
+  /** 流式时间线：思考块 / 工具行 / 正文块 */
+  timeline?: TimelineItem[];
+  /** 各折叠项展开状态（key 为 thinking/tool 行 key） */
+  expanded?: Record<string, boolean>;
+  /** 落盘的工作记录摘要 */
+  workMeta?: WorkMeta;
+  /** 发送/完成时间戳（ISO 8601，UTC） */
+  sentAt?: string;
+}
+
+type ChatMode = "manual" | "auto";
+
+interface ApprovalRequest {
+  pending_id: string;
+  request_id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  status: "pending" | "approved" | "rejected";
+}
+
+const CHAT_MODES: Array<{
+  value: ChatMode;
+  label: string;
+  short: string;
+  desc: string;
+  icon: typeof ShieldCheck;
+  warn?: boolean;
+}> = [
+  { value: "manual", label: "手动审批", short: "审批", desc: "危险操作逐次确认，读取与查询直接执行", icon: ShieldCheck },
+  { value: "auto", label: "自动执行", short: "自动", desc: "校验通过后直接运行所有已启用工具", icon: Zap, warn: true },
+];
+
+const CHAT_MODE_KEY = "daybreak.agent.chat.mode.v1";
+const MODEL_PICK_KEY = (agentId: string) => `daybreak.agent.model.v1.${agentId}`;
+const EFFORT_PICK_KEY = (agentId: string) => `daybreak.agent.effort.v1.${agentId}`;
+
+/** 思考等级下拉选项：空串 = 跟随模型配置 */
+const REASONING_EFFORTS: Array<{ value: string; label: string; desc: string }> = [
+  { value: "", label: "默认", desc: "跟随模型配置" },
+  { value: "none", label: "none", desc: "关闭思考" },
+  { value: "minimal", label: "minimal", desc: "最简思考" },
+  { value: "low", label: "low", desc: "低思考" },
+  { value: "medium", label: "medium", desc: "中等思考" },
+  { value: "high", label: "high", desc: "深度思考" },
+  { value: "xhigh", label: "xhigh", desc: "更高深度" },
+  { value: "max", label: "max", desc: "最大思考" },
+];
+
+/** 模型下拉条目（llm.list 的 models 元素） */
+interface ChatModelEntry {
+  id: string;
+  name: string;
+  model?: string;
+  display_name?: string;
+  enabled?: boolean;
+}
+
+function loadSavedPick(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function savePick(key: string, value: string): void {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    /* 隐私模式下 localStorage 不可用，忽略 */
+  }
+}
+
+/** JSON / 数组结果美化：可解析时按缩进展示，其余原样返回 */
+function prettyJson(text: string): string {
+  const t = text.trim();
+  if (!t || (t[0] !== "{" && t[0] !== "[")) return text;
+  try {
+    const parsed = JSON.parse(t);
+    if (parsed === null || typeof parsed !== "object") return text;
+    return JSON.stringify(parsed, null, 2);
+  } catch {
+    return text;
+  }
+}
+
+function loadChatMode(): ChatMode {
+  try {
+    return localStorage.getItem(CHAT_MODE_KEY) === "auto" ? "auto" : "manual";
+  } catch {
+    return "manual";
+  }
+}
+
+function toolLabel(tool: string): string {
+  const key = tool.includes(":") ? tool.split(":").pop() || tool : tool;
+  const labels: Record<string, string> = {
+    run_command: "执行命令",
+    write_file: "写入文件",
+    browser_click: "点击网页元素",
+    browser_input: "向网页输入内容",
+    browser_js: "执行网页 JavaScript",
+  };
+  return labels[key] || key;
+}
+
+function approvalSummary(tool: string, args: Record<string, unknown>): string {
+  const key = tool.includes(":") ? tool.split(":").pop() || tool : tool;
+  const value = (v: unknown) => String(v ?? "").trim();
+  if (key === "run_command") return value(args.command) || value(args.cmd) || "准备执行 Shell 命令";
+  if (key === "write_file") return value(args.path) || value(args.file) || "准备写入工作区文件";
+  if (key === "browser_click") return value(args.selector) || "准备点击页面元素";
+  if (key === "browser_input") return value(args.selector) || value(args.text) || "准备向页面输入内容";
+  if (key === "browser_js") return value(args.script) || value(args.code) || "准备执行 JavaScript";
+  return JSON.stringify(args);
+}
+
+function formatDuration(ms?: number): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return "";
+  const s = ms / 1000;
+  return s < 10 ? `${s.toFixed(1)}s` : `${Math.round(s)}s`;
+}
+
+function toolStatusText(tool: ToolRow): string {
+  switch (tool.status) {
+    case "running": return "执行中…";
+    case "waiting": return "等待确认";
+    case "denied": return "已拒绝";
+    case "error": return "执行失败";
+    default: return formatDuration(tool.durationMs) || "完成";
+  }
+}
+
+/** 工具行状态图标 */
+function ToolStatusIcon({ tool }: { tool: ToolRow }) {
+  switch (tool.status) {
+    case "running": return <Loader2 size={12} className="spin" />;
+    case "waiting": return <Clock size={12} />;
+    case "done": return <Check size={12} />;
+    case "denied": return <X size={12} />;
+    case "error": return <XCircle size={12} />;
+  }
+}
+
+/** 思考块：流式追加思考文本，完成后自动折叠，可手动展开回看 */
+function ThinkingBlock({ item, open, onToggle }: {
+  item: Extract<TimelineItem, { kind: "thinking" }>;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className={"agents-thinking" + (open ? " is-open" : "")}>
+      <button type="button" className="agents-thinking__head" onClick={onToggle}>
+        <Brain size={13} />
+        <span>{item.finished ? "思考完成" : "思考中…"}</span>
+        {!item.finished ? <Loader2 size={11} className="spin" /> : null}
+        <ChevronRight size={12} className={"agents-collapse" + (open ? " is-open" : "")} />
+      </button>
+      {open && item.text ? <div className="agents-thinking__body">{item.text}</div> : null}
+    </div>
+  );
+}
+
+/** 工具行：每行工作明细，展开可见参数与结果预览 */
+function ToolBlock({ item, open, onToggle }: {
+  item: Extract<TimelineItem, { kind: "tool" }>;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const tool = item.tool;
+  // JSON / 数组结果美化展示：可解析时按缩进渲染，其余原样文本
+  const prettyResult = tool.resultPreview ? prettyJson(tool.resultPreview) : "";
+  return (
+    <div className={
+      "agents-tool"
+      + (open ? " is-open" : "")
+      + (tool.status === "error" ? " is-error" : "")
+      + (tool.status === "denied" ? " is-denied" : "")
+      + (tool.status === "waiting" ? " is-waiting" : "")
+    }>
+      <button type="button" className="agents-tool__head" onClick={onToggle}>
+        <ToolStatusIcon tool={tool} />
+        <Wrench size={11} className="agents-tool__wrench" />
+        <span className="agents-tool__name">{toolLabel(tool.name)}</span>
+        <span className="agents-tool__sub">{toolStatusText(tool)}</span>
+        {tool.args ? <span className="agents-tool__hint">详情</span> : null}
+        <ChevronRight size={12} className={"agents-collapse" + (open ? " is-open" : "")} />
+      </button>
+      {open ? (
+        <div className="agents-tool__body">
+          {tool.args && Object.keys(tool.args).length > 0 ? (
+            <div className="agents-tool__field">
+              <span className="agents-tool__field-label">参数</span>
+              <pre className="agents-tool__pre">
+                {JSON.stringify(tool.args, null, 2).slice(0, 2000)}
+              </pre>
+            </div>
+          ) : null}
+          {tool.resultPreview ? (
+            <div className="agents-tool__field">
+              <span className="agents-tool__field-label">
+                结果{tool.resultChars && tool.resultChars > tool.resultPreview.length
+                  ? `（共 ${tool.resultChars} 字符，已截断）` : ""}
+              </span>
+              <pre className="agents-tool__pre">{prettyResult}</pre>
+            </div>
+          ) : null}
+          {tool.error ? (
+            <div className="agents-tool__field">
+              <span className="agents-tool__field-label">错误</span>
+              <pre className="agents-tool__pre is-error">{tool.error}</pre>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 「运行过程」容器：正文置顶后折叠收纳 思考块 / 工具行 / 中间文本块。
+ * 替代完成后独立的 WorkMetaBlock 摘要行；历史消息与流式收尾共用。
+ */
+function ProcessBlock({ msg, onToggle }: {
+  msg: ChatMessage;
+  onToggle: (msgId: string | undefined, key: string) => void;
+}) {
+  const timeline = msg.timeline ?? [];
+  const meta = msg.workMeta;
+  // 复用 WorkMetaBlock 摘要拼接逻辑：工具调用次数 / 耗时 / tokens
+  const tools = meta?.tools?.filter(Boolean) ?? [];
+  const usage = meta?.usage ?? {};
+  const tokens = Number(usage.total_tokens ?? usage.tokens ?? 0);
+  const summary = [
+    tools.length ? `${tools.length} 次工具调用` : null,
+    formatDuration(meta?.duration_ms) || null,
+    tokens > 0 ? `${tokens} tokens` : null,
+  ].filter(Boolean).join(" · ");
+  // 无任何内容时整个组件不渲染
+  if (timeline.length === 0 && !summary) return null;
+
+  const open = msg.expanded?.["process"] ?? false;
+  // 收尾后与 msg.content 相同的最后一个 text 块已被正文统一渲染，去重跳过
+  const lastNonEmptyText = timeline.length > 0
+    ? [...timeline].reverse().find(
+      (t) => t.kind === "text" && t.content.trim() !== "")
+    : undefined;
+
+  return (
+    <div className={"agents-process" + (open ? " is-open" : "")}>
+      <button
+        type="button"
+        className="agents-process__head"
+        onClick={() => onToggle(msg.id, "process")}
+      >
+        <CheckCircle2 size={13} />
+        <span>运行过程{summary ? ` · ${summary}` : ""}</span>
+        <ChevronRight size={12} className={"agents-collapse" + (open ? " is-open" : "")} />
+      </button>
+      {open ? (
+        <div className="agents-process__body">
+          {timeline.map((item) => {
+            if (item.kind === "thinking") {
+              return (
+                <ThinkingBlock
+                  key={item.key}
+                  item={item}
+                  open={Boolean(msg.expanded?.[item.key])}
+                  onToggle={() => onToggle(msg.id, item.key)}
+                />
+              );
+            }
+            if (item.kind === "tool") {
+              return (
+                <ToolBlock
+                  key={item.key}
+                  item={item}
+                  open={Boolean(msg.expanded?.[item.key])}
+                  onToggle={() => onToggle(msg.id, item.key)}
+                />
+              );
+            }
+            // 与 msg.content 完全相同的最后一个 text 块跳过，避免重复
+            if (lastNonEmptyText === item) return null;
+            if (!item.content) return null;
+            return <Markdown key={item.key} className="chat-md">{item.content}</Markdown>;
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 消息 meta 行：时间（紧凑）+（仅助手）token 用量 +（仅助手）耗时 + 复制按钮。
+ * 复制后图标短暂切为 Check + 「已复制」文字，1.5s 还原。
+ */
+function MessageMeta({ role, sentAt, tokens, durationMs, copyText }: {
+  role: "user" | "assistant";
+  sentAt?: string;
+  tokens?: number;
+  durationMs?: number;
+  copyText: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => { if (timerRef.current) clearTimeout(timerRef.current); };
+  }, []);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(copyText);
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1500);
+    } catch { /* 静默忽略 */ }
+  };
+
+  const timeText = useMemo(() => {
+    if (!sentAt) return undefined;
+    const d = new Date(sentAt);
+    if (Number.isNaN(d.getTime())) return undefined;
+    return d.toLocaleString("zh-CN", {
+      month: "numeric", day: "numeric",
+      hour: "2-digit", minute: "2-digit",
+    });
+  }, [sentAt]);
+
+  const durText = role === "assistant" ? formatDuration(durationMs) : "";
+  const tokenText = role === "assistant" && tokens && tokens > 0 ? `${tokens} tokens` : "";
+
+  return (
+    <div className={role === "user" ? "agents-chat__meta agents-chat__meta--user" : "agents-chat__meta"}>
+      {timeText ? <span>{timeText}</span> : null}
+      {tokenText ? <span>{tokenText}</span> : null}
+      {durText ? <span>{durText}</span> : null}
+      <button
+        type="button"
+        className={"agents-chat__meta-copy" + (copied ? " is-copied" : "")}
+        onClick={handleCopy}
+        title={copied ? "已复制" : "复制"}
+      >
+        {copied ? <Check size={11} /> : <Copy size={11} />}
+        {copied ? <span className="agents-chat__meta-copied-text">已复制</span> : null}
+      </button>
+    </div>
+  );
+}
+
+/**
+ * 助手消息渲染：
+ * - 流式中 → 思考块（可折叠）+ 工具行（逐行明细）+ 正文块，按发生顺序展示
+ * - 完成后 → 「运行过程」容器（折叠收纳思考/工具/中间文本）在上，最终回答正文在其下
+ * 收尾后最后一块正文与 msg.content 相同，避免重复渲染。
+ */
+function AssistantMessageContent({ msg, onToggle }: {
+  msg: ChatMessage;
+  onToggle: (msgId: string | undefined, key: string) => void;
+}) {
+  const timeline = msg.timeline ?? [];
+  const idle = msg.streaming && !msg.content && timeline.length === 0;
+  // 流式中：维持原渲染路径；完成后：正文置顶 + ProcessBlock
+  if (msg.streaming) {
+    return (
+      <div className={"agents-chat__bubble" + (idle ? " agents-chat__bubble--thinking" : "")}>
+        {timeline.length > 0 ? (
+          <div className="agents-chat__timeline">
+            {timeline.map((item) => {
+              if (item.kind === "thinking") {
+                return (
+                  <ThinkingBlock
+                    key={item.key}
+                    item={item}
+                    open={Boolean(msg.expanded?.[item.key])}
+                    onToggle={() => onToggle(msg.id, item.key)}
+                  />
+                );
+              }
+              if (item.kind === "tool") {
+                return (
+                  <ToolBlock
+                    key={item.key}
+                    item={item}
+                    open={Boolean(msg.expanded?.[item.key])}
+                    onToggle={() => onToggle(msg.id, item.key)}
+                  />
+                );
+              }
+              // 流式中的正文块全部正常渲染（末尾块与 msg.content 同步由 bubble 内容统一渲染）
+              if (!item.content) return null;
+              return <Markdown key={item.key} className="chat-md">{item.content}</Markdown>;
+            })}
+          </div>
+        ) : null}
+        {msg.content ? <Markdown className="chat-md">{msg.content}</Markdown> : null}
+        <span className="agents-chat__streaming">
+          {msg.content ? <span className="agents-chat__cursor" /> : (
+            <><Loader2 size={13} className="spin" /> {msg.status || "正在思考…"}</>
+          )}
+        </span>
+      </div>
+    );
+  }
+  // 完成后：「运行过程」容器在上（可折叠），其下为最终回答正文
+  const meta = msg.workMeta;
+  const tokens = Number(meta?.usage?.total_tokens ?? meta?.usage?.tokens ?? 0);
+  return (
+    <div className={"agents-chat__bubble"}>
+      <ProcessBlock msg={msg} onToggle={onToggle} />
+      {msg.content ? <Markdown className="chat-md">{msg.content}</Markdown> : null}
+      <MessageMeta
+        role="assistant"
+        sentAt={msg.sentAt}
+        tokens={tokens}
+        durationMs={meta?.duration_ms}
+        copyText={msg.content}
+      />
+    </div>
+  );
 }
 
 const MAX_ATTACHMENTS = 4;
@@ -79,9 +550,9 @@ const ALLOWED_EXTENSIONS = new Set([
 ]);
 
 const BUILTIN_TOOLS = [
-  { name: "run_command", label: "执行命令", desc: "在工作区执行 shell 命令（只读模式下禁用）" },
+  { name: "run_command", label: "执行命令", desc: "在工作区执行 shell 命令（手动模式需确认）" },
   { name: "read_file", label: "读取文件", desc: "读取工作区内的文本文件" },
-  { name: "write_file", label: "写入文件", desc: "写入工作区内的文本文件（只读模式下禁用）" },
+  { name: "write_file", label: "写入文件", desc: "写入工作区内的文本文件（手动模式需确认）" },
   { name: "list_files", label: "列出文件", desc: "列出工作区目录内容" },
   { name: "http_request", label: "HTTP 请求", desc: "发起 HTTP/HTTPS 请求" },
 ];
@@ -89,10 +560,10 @@ const BUILTIN_TOOLS = [
 const BROWSER_TOOLS = [
   { name: "browser_open", label: "打开网页", desc: "browser_open" },
   { name: "browser_wait", label: "等待元素", desc: "browser_wait" },
-  { name: "browser_click", label: "点击元素", desc: "browser_click（只读模式下禁用）" },
-  { name: "browser_input", label: "输入文本", desc: "browser_input（只读模式下禁用）" },
+  { name: "browser_click", label: "点击元素", desc: "browser_click（手动模式需确认）" },
+  { name: "browser_input", label: "输入文本", desc: "browser_input（手动模式需确认）" },
   { name: "browser_extract", label: "提取内容", desc: "browser_extract" },
-  { name: "browser_js", label: "执行 JS", desc: "browser_js（只读模式下禁用）" },
+  { name: "browser_js", label: "执行 JS", desc: "browser_js（手动模式需确认）" },
   { name: "browser_screenshot", label: "页面截图", desc: "browser_screenshot" },
 ];
 
@@ -116,6 +587,45 @@ function formatSize(bytes: number): string {
 function attachmentAllowed(file: File): boolean {
   const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
   return ALLOWED_EXTENSIONS.has(ext);
+}
+
+/** 触发菜单状态：`/` 选技能、`@` 选工作区文件/文件夹 */
+interface MentionState {
+  trigger: "/" | "@";
+  /** 触发字符在输入中的起始下标（含） */
+  start: number;
+  /** 触发字符之后、光标之前的过滤词 */
+  query: string;
+  /** 整个触发词的结束下标（含光标之后的剩余字符，替换时一并删除） */
+  end: number;
+}
+
+/** 工作区文件/文件夹条目（与 AgentSidebar 的 workspace.list 结果一致） */
+interface WorkspaceEntry {
+  path: string;
+  type: "dir" | "file";
+  size: number;
+}
+
+/**
+ * 从光标向前找最近的 `/` 或 `@` 触发字符：
+ * 合法条件是位于行首或空白之后（排除 10/20、a@b 之类），
+ * 且触发字符到光标之间不含空白（`/ ` 即失效）。
+ */
+function detectMention(value: string, cursor: number): MentionState | null {
+  const before = value.slice(0, cursor);
+  for (let i = before.length - 1; i >= 0; i--) {
+    const ch = before[i];
+    if (ch === " " || ch === "\t" || ch === "\n") return null;
+    if (ch === "/" || ch === "@") {
+      const prev = i > 0 ? before[i - 1] : "";
+      if (prev !== "" && !/\s/.test(prev)) return null;
+      let end = cursor;
+      while (end < value.length && !/\s/.test(value[end])) end++;
+      return { trigger: ch, start: i, query: before.slice(i + 1), end };
+    }
+  }
+  return null;
 }
 
 function normalizeDoc(raw: unknown): AgentDoc {
@@ -156,6 +666,8 @@ export function AgentListPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -186,14 +698,21 @@ export function AgentListPage() {
 
   useEffect(() => { void load(); }, [load]);
 
-  async function createAgent() {
+  // 列表页挂载时重置激活标签，让顶部菜单「Agent」按钮指回列表页
+  useEffect(() => {
+    useAgentTabs.getState().setActive("");
+  }, []);
+
+  async function submitCreate() {
     if (busy) return;
     setBusy(true);
     try {
-      const r = await sendCommand("agent.create", { name: "未命名 Agent" });
+      const name = newName.trim() || "未命名 Agent";
+      const r = await sendCommand("agent.create", { name });
       const agent = normalizeDoc(r.agent);
       useAgentTabs.getState().ensure(agent.id, agent.name);
       toast.ok(`已创建 Agent「${agent.name}」`);
+      setCreating(false);
       navigate(`/agents/${encodeURIComponent(agent.id)}`);
     } catch (e) {
       toast.err(`创建 Agent 失败：${errText(e)}`);
@@ -271,7 +790,7 @@ export function AgentListPage() {
         <button className="wf-btn" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={14} className={loading ? "spin" : ""} /> 刷新
         </button>
-        <button className="wf-btn primary" onClick={() => void createAgent()} disabled={busy}>
+        <button className="wf-btn primary" onClick={() => { setNewName(""); setCreating(true); }}>
           <Plus size={14} /> 新建 Agent
         </button>
       </div>
@@ -324,6 +843,33 @@ export function AgentListPage() {
           </div>
         ))}
       </div>
+
+      {creating ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setCreating(false); }}>
+          <div className="prompt-dialog" role="dialog" aria-modal="true">
+            <div className="prompt-dialog__title">
+              新建 Agent
+              <button className="prompt-dialog__close" title="取消" onClick={() => setCreating(false)}><X size={14} /></button>
+            </div>
+            <input
+              className="prompt-dialog__input"
+              autoFocus
+              value={newName}
+              spellCheck={false}
+              placeholder="Agent 名称"
+              onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitCreate(); }}
+            />
+            <div className="prompt-dialog__row">
+              <span className="prompt-dialog__hint">创建后进入配置页；数据保存在 data/agents/</span>
+              <div className="prompt-dialog__btns">
+                <button className="prompt-dialog__btn" onClick={() => setCreating(false)}>取消</button>
+                <button className="prompt-dialog__btn primary" disabled={busy} onClick={() => void submitCreate()}>创建</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -354,21 +900,52 @@ export function AgentDetailPage() {
   const [debugWorkflowName, setDebugWorkflowName] = useState("");
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [references, setReferences] = useState<AgentReference[]>([]);
   const [model, setModel] = useState("");
+  const [modelDisplay, setModelDisplay] = useState("");
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState("");
-  const [readonly, setReadonly] = useState(false);
+  const [chatMode, setChatMode] = useState<ChatMode>(loadChatMode);
+  const [modeOpen, setModeOpen] = useState(false);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [resolvingApproval, setResolvingApproval] = useState("");
+  const modeWrapRef = useRef<HTMLDivElement | null>(null);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
+  // ---- 模型 + 思考等级合并下拉（按 Agent 持久化到 localStorage）----
+  const [chatModels, setChatModels] = useState<ChatModelEntry[]>([]);
+  const [chatModel, setChatModel] = useState(() => loadSavedPick(MODEL_PICK_KEY(id)));
+  const [chatEffort, setChatEffort] = useState(() => loadSavedPick(EFFORT_PICK_KEY(id)));
+  const [modelOpen, setModelOpen] = useState(false);
+  const modelWrapRef = useRef<HTMLDivElement | null>(null);
+  const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  const approvalTimersRef = useRef<number[]>([]);
   const [attachments, setAttachments] = useState<AgentUploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [attachError, setAttachError] = useState("");
   const fileRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // ---- / 选技能、@ 选工作区文件/文件夹（本条消息上下文，发送后清除） ----
+  const [mention, setMention] = useState<MentionState | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [pickedSkills, setPickedSkills] = useState<Set<string>>(new Set());
+  const [pickedFiles, setPickedFiles] = useState<string[]>([]);
+  const [wsEntries, setWsEntries] = useState<WorkspaceEntry[]>([]);
+  const [wsLoading, setWsLoading] = useState(false);
+  const [wsLoaded, setWsLoaded] = useState(false);
+  const [wsError, setWsError] = useState("");
+  // ---- 流式回复：request_id 过滤 + ref 累积 + rAF 节流刷新 ----
+  const streamBufferRef = useRef("");
+  const streamMsgIdRef = useRef("");
+  const streamRafRef = useRef<number | null>(null);
+  const streamStatusRef = useRef("");
+  // 流式时间线：思考块 / 工具行 / 正文块（每次 send 重置）
+  const timelineRef = useRef<TimelineItem[]>([]);
+  const timelineExpandedRef = useRef<Record<string, boolean>>({});
   // 左右分栏宽度：拖拽中不落盘，松手/变更后写入 localStorage 记住上次宽度
   const [configWidth, setConfigWidth] = useState(() => {
     const saved = Number(window.localStorage.getItem("agents.configWidth"));
@@ -490,10 +1067,218 @@ export function AgentDetailPage() {
     void loadKb();
   }, [loadSkills, loadKb]);
 
+  // ---- / 选技能、@ 选工作区文件/文件夹：菜单过滤 + 惰性拉取 + 选中/移除 ----
+  const filteredSkills = useMemo(() => {
+    if (mention?.trigger !== "/") return [];
+    const q = mention.query.toLowerCase();
+    return skills
+      .filter((s) => {
+        if (pickedSkills.has(s.id)) return false;
+        const hay = `${s.name} ${s.id} ${s.description} ${s.category} ${s.author}`.toLowerCase();
+        return q ? hay.includes(q) : true;
+      })
+      .slice(0, 12);
+  }, [mention, skills, pickedSkills]);
+
+  const filteredFiles = useMemo(() => {
+    if (mention?.trigger !== "@") return [];
+    const q = mention.query.toLowerCase();
+    return wsEntries
+      .filter((e) => (q ? e.path.toLowerCase().includes(q) : true))
+      .slice(0, 20);
+  }, [mention, wsEntries]);
+
+  // 首次键入 @ 时惰性拉取工作区条目（同 AgentSidebar 的 workspace.list）
+  const mentionOpenForFile = mention?.trigger === "@";
+  useEffect(() => {
+    if (!mentionOpenForFile || wsLoaded) return;
+    let alive = true;
+    setWsLoading(true);
+    setWsError("");
+    const root = doc?.workspace?.trim() || `data/workspaces/agents/${id}`;
+    void sendCommand("workspace.list", { path: root })
+      .then((r) => {
+        if (!alive) return;
+        const list = Array.isArray(r.entries) ? r.entries : [];
+        setWsEntries(
+          list
+            .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object")
+            .map((item) => ({
+              path: String(item.path ?? ""),
+              type: item.type === "dir" ? "dir" as const : "file" as const,
+              size: Number(item.size) || 0,
+            }))
+            .filter((e) => e.path),
+        );
+        setWsLoaded(true);
+      })
+      .catch((e) => { if (alive) setWsError(errText(e)); })
+      .finally(() => { if (alive) setWsLoading(false); });
+    return () => { alive = false; };
+  }, [mentionOpenForFile, wsLoaded, doc?.workspace, id]);
+
+  /** 选中一个 / 或 @ 项：删除触发文本 + 记入选中集，关闭菜单 */
+  function pickMentionItem(kind: "skill" | "file", payload: { skillId?: string; filePath?: string }) {
+    if (mention) {
+      const before = input.slice(0, mention.start);
+      const after = input.slice(mention.end);
+      setInput(before + after);
+      requestAnimationFrame(() => {
+        if (inputRef.current) inputRef.current.selectionStart = inputRef.current.selectionEnd = before.length;
+      });
+    }
+    setMention(null);
+    setMentionIndex(0);
+    if (kind === "skill" && payload.skillId) {
+      setPickedSkills((cur) => {
+        const next = new Set(cur);
+        next.add(payload.skillId!);
+        return next;
+      });
+    } else if (kind === "file" && payload.filePath) {
+      const p = payload.filePath;
+      setPickedFiles((cur) => (cur.includes(p) ? cur : [...cur, p]));
+    }
+  }
+
+  function closeMention() {
+    setMention(null);
+    setMentionIndex(0);
+  }
+
+  // 点击菜单/输入框以外区域时关闭
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!mention) return;
+    function onDown(e: MouseEvent) {
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      if (inputRef.current && inputRef.current.contains(e.target as Node)) return;
+      closeMention();
+    }
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [mention]);
+
+  // 就近跟随滚动：只有「用户本就在底部附近」或「强制跟随」（发送/载入历史/重置）
+  // 时才滚到底；展开/收起思考块、工具行、工作记录不触发滚动
+  const nearBottomRef = useRef(true);
+  const forceScrollRef = useRef(false);
+
+  // 滚动时更新「是否处于底部附近」（距底 < 80px 视为在底部）
+  function onListScroll(e: ReactUIEvent<HTMLDivElement>) {
+    const el = e.currentTarget;
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }
+
   useEffect(() => {
     const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (forceScrollRef.current || nearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+    forceScrollRef.current = false;
   }, [messages, sending, chatError]);
+
+  // 离开页面时取消未绘制的流式帧，避免卸载后 setState
+  useEffect(() => () => {
+    if (streamRafRef.current !== null) cancelAnimationFrame(streamRafRef.current);
+    approvalTimersRef.current.forEach((timer) => window.clearTimeout(timer));
+  }, []);
+
+  // 模式下拉：点击外部 / Esc 关闭
+  useEffect(() => {
+    if (!modeOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!modeWrapRef.current?.contains(target) && !modeMenuRef.current?.contains(target)) {
+        setModeOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModeOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [modeOpen]);
+
+  // 模型下拉：点击外部 / Esc 关闭
+  useEffect(() => {
+    if (!modelOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!modelWrapRef.current?.contains(target) && !modelMenuRef.current?.contains(target)) {
+        setModelOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModelOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [modelOpen]);
+
+  function changeChatMode(next: ChatMode) {
+    setChatMode(next);
+    setModeOpen(false);
+    setModelOpen(false);
+    try { localStorage.setItem(CHAT_MODE_KEY, next); } catch { /* ignore */ }
+  }
+
+  /** 展开/收起时间线中的思考块或工具行 */
+  function toggleTimelineItem(msgId: string | undefined, key: string) {
+    if (!msgId) return;
+    setMessages((cur) => cur.map((m) => (
+      m.id === msgId
+        ? { ...m, expanded: { ...(m.expanded ?? {}), [key]: !m.expanded?.[key] } }
+        : m
+    )));
+  }
+
+  function markApprovalResolved(pendingId: string, approved: boolean) {
+    setApprovals((cur) => cur.map((a) => (
+      a.pending_id === pendingId
+        ? { ...a, status: approved ? "approved" : "rejected" }
+        : a
+    )));
+    const timer = window.setTimeout(() => {
+      setApprovals((cur) => cur.filter((a) => a.pending_id !== pendingId));
+    }, 2600);
+    approvalTimersRef.current.push(timer);
+  }
+
+  async function resolveApproval(item: ApprovalRequest, approved: boolean) {
+    if (resolvingApproval || item.status !== "pending") return;
+    setResolvingApproval(item.pending_id);
+    try {
+      await sendCommand("agent.chat.approve", {
+        pending_id: item.pending_id,
+        request_id: item.request_id,
+        approved,
+      }, 10000);
+      markApprovalResolved(item.pending_id, approved);
+    } catch (e) {
+      setChatError(errText(e));
+    } finally {
+      setResolvingApproval("");
+    }
+  }
+
+  const currentChatMode = CHAT_MODES.find((m) => m.value === chatMode) ?? CHAT_MODES[0];
+  const selectedChatModel = chatModels.find((m) => m.id === chatModel);
+  const chatModelLabel = chatModel
+    ? (selectedChatModel ? modelMenuLabel(selectedChatModel) : chatModel)
+    : (modelDisplay || model || "全局默认");
+  const chatEffortOption = REASONING_EFFORTS.find((o) => o.value === chatEffort) ?? REASONING_EFFORTS[0];
+  const chatEffortLabel = chatEffortOption.value === "" ? "默认" : chatEffortOption.label;
+  const CurrentModeIcon = currentChatMode.icon;
 
   const loadAgent = useCallback(async () => {
     setLoading(true);
@@ -510,13 +1295,90 @@ export function AgentDetailPage() {
         ? (u.references as AgentReference[]).filter((x) => x && x.workflow_id)
         : []);
       const s = await sendCommand("agent.session", { id, session_id: sessionId });
+      // 载入历史会话时强制跟随到底
+      forceScrollRef.current = true;
       setMessages(Array.isArray(s.messages)
         ? (s.messages as Array<Record<string, unknown>>)
           .filter((m) => m && (m.role === "user" || m.role === "assistant"))
-          .map((m) => ({
-            role: m.role as "user" | "assistant",
-            content: String(m.content ?? ""),
-          }))
+          .map((m, mi) => {
+            const base: ChatMessage = {
+              id: `history-${mi}`,
+              role: m.role as "user" | "assistant",
+              content: String(m.content ?? ""),
+            };
+            const ts = m.ts ? String(m.ts) : undefined;
+            if (ts) base.sentAt = ts;
+            if (m.role === "assistant" && m.work && typeof m.work === "object") {
+              const work = m.work as Record<string, unknown>;
+              const tools = Array.isArray(work.tools)
+                ? work.tools.filter((x): x is string => typeof x === "string" && Boolean(x))
+                : undefined;
+              const usage = work.usage && typeof work.usage === "object"
+                ? work.usage as Record<string, unknown>
+                : undefined;
+              const duration = typeof work.duration_ms === "number"
+                ? work.duration_ms
+                : undefined;
+              if (tools?.length || duration || (usage && Object.keys(usage).length)) {
+                base.workMeta = { tools, duration_ms: duration, usage };
+              }
+              // 历史回看：work.detail 非空数组时映射为时间线，容器默认折叠
+              const rawDetail = work.detail;
+              const detail = Array.isArray(rawDetail)
+                ? (rawDetail as Array<Record<string, unknown>>).filter(
+                    (d): d is NonNullable<WorkMeta["detail"]>[number] =>
+                      d !== null
+                      && typeof d === "object"
+                      && ["thinking", "tool", "text"].includes(String(d.kind)),
+                  )
+                : undefined;
+              if (detail && detail.length > 0) {
+                const timeline: TimelineItem[] = [];
+                for (let i = 0; i < detail.length; i++) {
+                  const d = detail[i]!;
+                  const key = `h-${mi}-${i}`;
+                  const round = typeof d.round === "number" ? d.round : 0;
+                  if (d.kind === "thinking") {
+                    timeline.push({
+                      kind: "thinking", key, round,
+                      text: d.text ?? "", finished: true,
+                    });
+                  } else if (d.kind === "tool") {
+                    let parsedArgs: Record<string, unknown> | undefined;
+                    if (typeof d.args === "string") {
+                      try { parsedArgs = JSON.parse(d.args) as Record<string, unknown>; }
+                      catch { /* 忽略 */ }
+                    } else if (d.args && typeof d.args === "object") {
+                      parsedArgs = d.args as Record<string, unknown>;
+                    }
+                    const status: ToolStatus = (
+                      d.status === "denied" || d.status === "error" || d.status === "waiting"
+                        ? d.status
+                        : "done"
+                    );
+                    timeline.push({
+                      kind: "tool", key,
+                      tool: {
+                        key, round,
+                        name: d.name ?? "",
+                        status,
+                        args: parsedArgs,
+                        resultPreview: d.result_preview || undefined,
+                        resultChars: d.result_chars,
+                        durationMs: d.duration_ms,
+                        error: d.error || undefined,
+                      },
+                    });
+                  } else {
+                    timeline.push({ kind: "text", key, round, content: d.content ?? "" });
+                  }
+                }
+                base.timeline = timeline;
+                base.expanded = { process: false };
+              }
+            }
+            return base;
+          })
         : []);
     } catch (e) {
       setError(`读取 Agent 失败：${errText(e)}`);
@@ -553,17 +1415,85 @@ export function AgentDetailPage() {
     void (async () => {
       try {
         const r = await sendCommand("workflow.agent.config", {});
-        if (!canceled) setModel(String(r.model ?? "").trim());
+        if (canceled) return;
+        const realModel = String(r.model ?? "").trim();
+        setModel(realModel);
+        setModelDisplay(String(r.model_display ?? realModel).trim() || realModel);
       } catch {
-        if (!canceled) setModel("");
+        if (!canceled) {
+          setModel("");
+          setModelDisplay("");
+        }
       }
     })();
     return () => { canceled = true; };
   }, []);
 
+  // 「运行结束后折叠 Agent 思考与运行过程」：agent_collapse_process（缺省 true）
+  const [collapseProcess, setCollapseProcess] = useState(true);
+  const collapseProcessRef = useRef(collapseProcess);
+  collapseProcessRef.current = collapseProcess;
+
+  useEffect(() => {
+    let canceled = false;
+    void (async () => {
+      try {
+        const r = await sendCommand("settings.get", {});
+        if (canceled) return;
+        setCollapseProcess((r.agent_collapse_process as boolean | undefined) ?? true);
+      } catch {
+        if (!canceled) setCollapseProcess(true);
+      }
+    })();
+    return () => { canceled = true; };
+  }, []);
+
+  // 模型下拉列表：llm.list 全量条目（空列表时下拉只显示「全局默认」）
+  useEffect(() => {
+    let canceled = false;
+    void (async () => {
+      try {
+        const r = await sendCommand("llm.list");
+        if (canceled) return;
+        const list: ChatModelEntry[] = Array.isArray(r.models)
+          ? (r.models as Array<Record<string, unknown>>).map((m) => ({
+            id: String(m.id ?? ""),
+            name: String(m.name ?? ""),
+            model: m.model ? String(m.model) : "",
+            display_name: m.display_name ? String(m.display_name) : "",
+            enabled: m.enabled !== false,
+          })).filter((m) => m.id)
+          : [];
+        setChatModels(list);
+        // 记住的模型条目已被删除时回退到全局默认
+        setChatModel((cur) => (cur && !list.some((m) => m.id === cur) ? "" : cur));
+      } catch {
+        if (!canceled) setChatModels([]);
+      }
+    })();
+    return () => { canceled = true; };
+  }, []);
+
+  function modelMenuLabel(entry: ChatModelEntry): string {
+    return entry.display_name || entry.name || entry.model || entry.id;
+  }
+
+  function pickChatModel(next: string) {
+    setChatModel(next);
+    setModelOpen(false);
+    savePick(MODEL_PICK_KEY(id), next);
+  }
+
+  function pickChatEffort(next: string) {
+    setChatEffort(next);
+    setModelOpen(false);
+    savePick(EFFORT_PICK_KEY(id), next);
+  }
+
   function patch(patchData: Partial<AgentDoc>) {
     setDoc((cur) => (cur ? { ...cur, ...patchData } : cur));
     setDirty(true);
+    scheduleAutoSave();
   }
 
   function toggleTool(token: string, checked: boolean) {
@@ -597,25 +1527,54 @@ export function AgentDetailPage() {
     }
   }
 
-  async function saveAgent() {
-    if (!doc || saving) return;
-    setSaving(true);
+  // ---- 自动保存：配置变更后 1 秒防抖触发，无需手动点击 ----
+  const docRef = useRef<AgentDoc | null>(null);
+  docRef.current = doc;
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+  const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  async function doSave() {
+    const current = docRef.current;
+    if (!current) return;
     try {
       const r = await sendCommand("agent.save", {
-        agent: doc,
-        expected_revision: doc.revision,
+        agent: current,
+        expected_revision: current.revision,
       });
       const saved = normalizeDoc(r.agent);
       setDoc(saved);
       useAgentTabs.getState().rename(saved.id, saved.name);
       setDirty(false);
-      toast.ok("已保存 Agent 配置");
+      dirtyRef.current = false;
     } catch (e) {
       toast.err(`保存失败：${errText(e)}`);
-    } finally {
-      setSaving(false);
     }
   }
+
+  function scheduleAutoSave() {
+    if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current);
+    autoSaveTimer.current = setTimeout(() => {
+      autoSaveTimer.current = null;
+      void doSave();
+    }, 1000);
+  }
+
+  // 组件卸载时如果有待保存内容，立即执行
+  useEffect(() => () => {
+    if (autoSaveTimer.current) {
+      clearTimeout(autoSaveTimer.current);
+      autoSaveTimer.current = null;
+      const current = docRef.current;
+      if (current && dirtyRef.current) {
+        // 使用 fire-and-forget，组件已卸载无法 setState
+        sendCommand("agent.save", {
+          agent: current,
+          expected_revision: current.revision,
+        }).catch(() => {});
+      }
+    }
+  }, []);
 
   async function addFiles(files: File[]) {
     if (!files.length || uploading) return;
@@ -660,24 +1619,246 @@ export function AgentDetailPage() {
   async function send() {
     const content = input.trim();
     if (!content || sending || uploading || !doc) return;
+    setModeOpen(false);
+    setApprovals([]);
     const sentAttachments = attachments;
+    const sentSkills = [...pickedSkills];
+    const sentFiles = pickedFiles;
+    const requestId = crypto.randomUUID();
+    const assistantId = `stream-${requestId}`;
+    streamBufferRef.current = "";
+    streamStatusRef.current = "";
+    timelineRef.current = [];
+    timelineExpandedRef.current = {};
+    streamMsgIdRef.current = assistantId;
     setInput("");
+    setMention(null);
+    setMentionIndex(0);
     setChatError("");
     setAttachError("");
     setMessages((cur) => [...cur, {
+      id: `user-${requestId}`,
       role: "user",
       content,
+      sentAt: new Date().toISOString(),
       attachmentNames: sentAttachments.length
         ? sentAttachments.map((a) => a.name)
         : undefined,
+    }, {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      streaming: true,
+      status: "正在思考…",
     }]);
+    // 发送新消息时强制跟随到底（用户在输入框发信即视为回到最新）
+    forceScrollRef.current = true;
     setSending(true);
+
+    const patchStream = (patch: Partial<ChatMessage>) => {
+      const mid = streamMsgIdRef.current;
+      if (!mid) return;
+      setMessages((cur) => cur.map((m) => (
+        m.id === mid ? { ...m, ...patch } : m
+      )));
+    };
+    const flushStream = () => {
+      if (streamRafRef.current !== null) {
+        cancelAnimationFrame(streamRafRef.current);
+        streamRafRef.current = null;
+      }
+      patchStream({
+        content: streamBufferRef.current,
+        status: streamStatusRef.current || undefined,
+        timeline: timelineRef.current,
+        expanded: timelineExpandedRef.current,
+      });
+    };
+    const scheduleFlush = () => {
+      if (streamRafRef.current !== null) return;
+      streamRafRef.current = requestAnimationFrame(() => {
+        streamRafRef.current = null;
+        patchStream({
+          content: streamBufferRef.current,
+          status: streamStatusRef.current || undefined,
+          timeline: timelineRef.current,
+          expanded: timelineExpandedRef.current,
+        });
+      });
+    };
+    // agent_end 汇总（agent.chat.done 兜底），用于收尾时挂 workMeta
+    const agentEndInfo: { duration_ms?: number; usage?: Record<string, unknown> } = {};
+    // ---- 时间线操作（思考块 / 工具行 / 正文块）----
+    let blockSeq = 0;
+    const newTextBlock = (round: number): Extract<TimelineItem, { kind: "text" }> => ({
+      kind: "text", key: `tx-${requestId}-${++blockSeq}`, round, content: "",
+    });
+    const ensureThinking = (round: number) => {
+      const found = timelineRef.current.find((t): t is Extract<TimelineItem, { kind: "thinking" }> => (
+        t.kind === "thinking" && t.round === round
+      ));
+      if (found) return found;
+      const created = {
+        kind: "thinking", key: `th-${requestId}-${round}`, round,
+        text: "", finished: false,
+      } as Extract<TimelineItem, { kind: "thinking" }>;
+      timelineRef.current.push(created);
+      return created;
+    };
+    const findRunningTool = (toolName: string) => {
+      for (let i = timelineRef.current.length - 1; i >= 0; i--) {
+        const item = timelineRef.current[i];
+        if (item.kind !== "tool") continue;
+        const base = toolName.includes(":") ? toolName.split(":").pop() : toolName;
+        if (item.tool.name !== toolName && item.tool.name !== base) continue;
+        if (item.tool.status === "running" || item.tool.status === "waiting") return item;
+      }
+      return null;
+    };
+    const unsubs = [
+      subscribeEvent("agent.chat.delta", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const roundNo = Number(p.round ?? 1);
+        streamBufferRef.current += String(p.text ?? "");
+        // 正文增量同步进时间线当前轮正文块
+        const lastText = [...timelineRef.current].reverse().find(
+          (t) => t.kind === "text" && t.round === roundNo,
+        ) as Extract<TimelineItem, { kind: "text" }> | undefined;
+        if (lastText) {
+          lastText.content += String(p.text ?? "");
+        } else {
+          timelineRef.current.push(newTextBlock(roundNo));
+        }
+        streamStatusRef.current = "";
+        scheduleFlush();
+      }),
+      subscribeEvent("agent.chat.reasoning", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const roundNo = Number(p.round ?? 1);
+        const item = ensureThinking(roundNo);
+        item.text += String(p.text ?? "");
+        timelineExpandedRef.current[item.key] = true;
+        streamStatusRef.current = "";
+        scheduleFlush();
+      }),
+      subscribeEvent("agent.chat.step", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const event = String(p.event ?? "");
+        const roundNo = Number(p.round ?? 1);
+        if (event === "round_start") {
+          // 工具调用后的新一轮：清空上一轮临时正文，最终回复以最后一轮为准
+          if (roundNo > 1 && streamBufferRef.current) {
+            streamBufferRef.current = "";
+          }
+          if (roundNo > 1) timelineRef.current.push(newTextBlock(roundNo));
+          streamStatusRef.current = `第 ${roundNo} 轮思考…`;
+        } else if (event === "model_end") {
+          // 本轮结束：思考块收尾并自动折叠；无正文则显示整理状态
+          const th = timelineRef.current.find(
+            (t) => t.kind === "thinking" && t.round === roundNo,
+          ) as Extract<TimelineItem, { kind: "thinking" }> | undefined;
+          if (th && !th.finished) {
+            th.finished = true;
+            timelineExpandedRef.current[th.key] = false;
+          }
+          if (!streamBufferRef.current) {
+            streamStatusRef.current = "正在整理回复…";
+          }
+        } else if (event === "tool_start") {
+          streamStatusRef.current = `正在调用工具 ${String(p.name ?? "")}…`;
+          const key = `tl-${requestId}-${++blockSeq}`;
+          const args = (p.args && typeof p.args === "object"
+            ? p.args : undefined) as Record<string, unknown> | undefined;
+          timelineRef.current.push({
+            kind: "tool",
+            key,
+            tool: {
+              key, round: roundNo, name: String(p.name ?? ""),
+              status: "running", args,
+            },
+          });
+        } else if (event === "tool_end") {
+          const toolName = String(p.name ?? "");
+          const target = findRunningTool(toolName);
+          if (target) {
+            target.tool.status = p.denied ? "denied" : (p.error ? "error" : "done");
+            target.tool.durationMs = p.duration_ms !== undefined ? Number(p.duration_ms) : undefined;
+            target.tool.resultPreview = p.result_preview ? String(p.result_preview) : undefined;
+            target.tool.resultChars = p.result_chars !== undefined ? Number(p.result_chars) : undefined;
+            target.tool.error = p.error ? String(p.error) : undefined;
+            // 完成/失败后自动展开，把执行结果、参数内联渲染出来（可手动收起）
+            if (target.tool.resultPreview || target.tool.error) {
+              timelineExpandedRef.current[target.key] = true;
+            }
+          }
+        } else if (event === "agent_end") {
+          if (p.duration_ms !== undefined) agentEndInfo.duration_ms = Number(p.duration_ms);
+          if (p.usage && typeof p.usage === "object") agentEndInfo.usage = p.usage;
+        }
+        scheduleFlush();
+      }),
+      subscribeEvent("agent.chat.approval_request", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const pendingId = String(p.pending_id ?? "");
+        if (!pendingId) return;
+        setApprovals((cur) => [...cur.filter((a) => a.pending_id !== pendingId), {
+          pending_id: pendingId,
+          request_id: requestId,
+          tool: String(p.tool ?? ""),
+          args: (p.args && typeof p.args === "object" ? p.args : {}) as Record<string, unknown>,
+          status: "pending",
+        }]);
+        // 同步把对应工具行标记为等待审批
+        const waiting = findRunningTool(String(p.tool ?? ""));
+        if (waiting && waiting.tool.status === "running") {
+          waiting.tool.status = "waiting";
+        }
+        streamStatusRef.current = "等待你确认危险操作…";
+        scheduleFlush();
+      }),
+      subscribeEvent("agent.chat.approval_resolved", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const pendingId = String(p.pending_id ?? "");
+        const approved = Boolean(p.approved);
+        markApprovalResolved(pendingId, approved);
+        const decided = findRunningTool(String(p.tool ?? ""));
+        if (decided && decided.tool.status === "waiting") {
+          decided.tool.status = approved ? "running" : "denied";
+          if (!approved) decided.tool.error = "用户拒绝执行该操作";
+        }
+        streamStatusRef.current = approved ? "已允许，正在执行工具…" : "已拒绝，正在继续处理…";
+        scheduleFlush();
+      }),
+      subscribeEvent("agent.chat.error", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        streamStatusRef.current = String(p.message ?? p.code ?? "生成失败");
+        // 中断时把未完成的工具行标记为失败，避免一直转圈
+        timelineRef.current.forEach((item) => {
+          if (item.kind === "tool" && (item.tool.status === "running" || item.tool.status === "waiting")) {
+            item.tool.status = "error";
+            item.tool.error = "已中止";
+          }
+          if (item.kind === "thinking" && !item.finished) {
+            item.finished = true;
+          }
+        });
+        flushStream();
+      }),
+    ];
+
     try {
       const r = await sendCommand("agent.chat", {
         id,
+        request_id: requestId,
         session_id: sessionId,
         message: content,
-        options: { readonly },
+        options: {
+          mode: chatMode,
+          model: chatModel,
+          reasoning_effort: chatEffort,
+        },
+        skills: sentSkills,
+        context_files: sentFiles,
         attachments: sentAttachments.map((a) => ({
           name: a.name,
           type: "file",
@@ -688,11 +1869,72 @@ export function AgentDetailPage() {
           : undefined,
       }, 600000);
       const reply = String(r.reply ?? "").trim() || "（模型没有返回内容，请重试）";
-      setMessages((cur) => [...cur, { role: "assistant", content: reply }]);
+      const work = (r.work && typeof r.work === "object" ? r.work : {}) as WorkMeta;
+      const workMeta: WorkMeta = {
+        tools: work.tools && work.tools.length ? work.tools : undefined,
+        duration_ms: work.duration_ms ?? agentEndInfo.duration_ms,
+        usage: (work.usage && Object.keys(work.usage).length ? work.usage : undefined)
+          ?? agentEndInfo.usage,
+      };
+      if (collapseProcessRef.current) {
+        // 开启「结束后折叠过程」时，收尾统一折叠思考块与工具明细（不影响流式期间自动展开）
+        timelineRef.current.forEach((item) => {
+          if (item.kind === "thinking" || item.kind === "tool") {
+            timelineExpandedRef.current[item.key] = false;
+          }
+        });
+      }
+      // 「运行过程」容器默认态跟随开关：开=折叠，关=展开；历史消息加载默认 process:false
+      timelineExpandedRef.current["process"] = collapseProcessRef.current ? false : true;
+      const doneSentAt = new Date().toISOString();
+      if (!workMeta.tools && !workMeta.duration_ms && !workMeta.usage) {
+        patchStream({
+          content: reply,
+          streaming: false,
+          status: undefined,
+          workMeta: undefined,
+          sentAt: doneSentAt,
+          expanded: timelineExpandedRef.current,
+        });
+      } else {
+        patchStream({
+          content: reply,
+          streaming: false,
+          status: undefined,
+          workMeta,
+          sentAt: doneSentAt,
+          expanded: timelineExpandedRef.current,
+        });
+      }
       if (sentAttachments.length) setAttachments([]);
+      if (sentSkills.length) setPickedSkills(new Set());
+      if (sentFiles.length) setPickedFiles([]);
     } catch (e) {
+      timelineRef.current.forEach((item) => {
+        if (item.kind === "tool" && (item.tool.status === "running" || item.tool.status === "waiting")) {
+          item.tool.status = "error";
+          item.tool.error = "已中止";
+        }
+        if (item.kind === "thinking" && !item.finished) item.finished = true;
+      });
+      flushStream();
+      patchStream({ streaming: false });
       setChatError(errText(e));
     } finally {
+      unsubs.forEach((fn) => fn());
+      // 请求异常/取消时后端会清理等待中的审批，前端同步移除失效卡片
+      setApprovals((cur) => cur.filter((a) => (
+        a.request_id !== requestId || a.status !== "pending"
+      )));
+      streamMsgIdRef.current = "";
+      streamBufferRef.current = "";
+      streamStatusRef.current = "";
+      timelineRef.current = [];
+      timelineExpandedRef.current = {};
+      if (streamRafRef.current !== null) {
+        cancelAnimationFrame(streamRafRef.current);
+        streamRafRef.current = null;
+      }
       setSending(false);
     }
   }
@@ -738,32 +1980,15 @@ export function AgentDetailPage() {
   return (
     <div className="wf-page agents-detail">
       <AgentTabBar />
-      <div className="wf-topbar">
-        <button className="wf-btn" onClick={() => navigate("/agents")}>
-          <ArrowLeft size={14} /> 全部 Agent
-        </button>
-        <span className="wf-topbar__title">
-          <Bot size={15} /> {doc.name || "未命名 Agent"}
-        </span>
-        <span className="agents-detail__rev">v{doc.revision}</span>
-        <div className="wf-topbar__spacer" />
-        {debugMode ? (
-          <Link className="wf-btn" to={`/workflows/${encodeURIComponent(debugWorkflow)}`}>
-            <WorkflowIcon size={13} /> 返回工作流
-          </Link>
-        ) : null}
-        <button className="wf-btn primary" onClick={() => void saveAgent()} disabled={saving || !dirty}>
-          {saving ? <Loader2 size={14} className="spin" /> : <Check size={14} />}
-          {dirty ? "保存配置" : "已保存"}
-        </button>
-      </div>
-
       <div className="agents-detail__body">
         {configCollapsed ? null : (
         <div className="agents-detail__config" style={{ width: configWidth }}>
           {debugMode ? (
             <div className="agents-debug-banner">
               正在调试工作流「{debugWorkflowName || "未命名工作流"}」的 Agent 节点，使用独立调试会话；消息不会写入主会话。
+              <Link className="agents-debug-banner__link" to={`/workflows/${encodeURIComponent(debugWorkflow)}`}>
+                <WorkflowIcon size={12} /> 返回工作流
+              </Link>
             </div>
           ) : null}
 
@@ -863,7 +2088,7 @@ export function AgentDetailPage() {
           <section className="wf-ai-section">
             <div className="wf-ai-section__head">工具白名单 · 已选 {doc.tools.length}</div>
             <div className="wf-field__hint">
-              工具默认自动执行；对话面板的「只读」开关会临时过滤命令、写文件与浏览器写操作。
+              默认「手动审批」：命令、写文件与浏览器写操作需确认，读取/查询直接执行；切换为「自动执行」后全部直接运行。
             </div>
             <div className="wf-agent-tools">
               <div className="wf-agent-tools__group">
@@ -1036,7 +2261,7 @@ export function AgentDetailPage() {
             </div>
           </div>
 
-          <div className="agents-chat__body" ref={listRef}>
+          <div className="agents-chat__body" ref={listRef} onScroll={onListScroll}>
             {messages.length === 0 ? (
               <div className="agents-chat__welcome">
                 <div className="agents-chat__hello">
@@ -1050,16 +2275,37 @@ export function AgentDetailPage() {
                 </p>
               </div>
             ) : (
-              messages.map((msg, index) => (
-                <div className={`agents-chat__msg agents-chat__msg--${msg.role}`} key={`${msg.role}-${index}`}>
+              messages.map((msg) => (
+                <div className={`agents-chat__msg agents-chat__msg--${msg.role}`} key={msg.id}>
                   {msg.role === "assistant" ? (
                     <span className="agents-chat__avatar"><Sparkles size={12} /></span>
                   ) : null}
-                  <div className="agents-chat__bubble">{msg.content}</div>
+                  {msg.role === "assistant" ? (
+                    <AssistantMessageContent
+                      msg={msg}
+                      onToggle={toggleTimelineItem}
+                    />
+                  ) : (
+                    <div className="agents-chat__content">
+                      <div className="agents-chat__bubble">
+                        <Markdown className="chat-md">{msg.content}</Markdown>
+                        {msg.attachmentNames?.length ? (
+                          <span className="agents-chat__attach">
+                            {msg.attachmentNames.join("、")}
+                          </span>
+                        ) : null}
+                      </div>
+                      <MessageMeta
+                        role="user"
+                        sentAt={msg.sentAt}
+                        copyText={msg.content}
+                      />
+                    </div>
+                  )}
                 </div>
               ))
             )}
-            {sending ? (
+            {sending && !messages.some((m) => m.streaming) ? (
               <div className="agents-chat__msg agents-chat__msg--assistant">
                 <span className="agents-chat__avatar"><Sparkles size={12} /></span>
                 <div className="agents-chat__bubble agents-chat__bubble--thinking">
@@ -1094,15 +2340,180 @@ export function AgentDetailPage() {
               </div>
             ) : null}
             {attachError ? <div className="agents-chat__attach-error">{attachError}</div> : null}
+            {approvals.map((item) => (
+              <div className={"agents-approval" + (item.status !== "pending" ? ` is-${item.status}` : "")}
+                key={item.pending_id}>
+                <div className="agents-approval__head">
+                  <span className="agents-approval__icon"><ShieldCheck size={15} /></span>
+                  <div className="agents-approval__title">
+                    <strong>{toolLabel(item.tool)}</strong>
+                    <span>Agent 请求执行此操作，是否允许？</span>
+                  </div>
+                  {item.status === "pending" ? (
+                    <span className="agents-approval__wait">等待确认</span>
+                  ) : (
+                    <span className="agents-approval__result">
+                      {item.status === "approved" ? "已允许" : "已拒绝"}
+                    </span>
+                  )}
+                </div>
+                <pre className="agents-approval__detail" title={approvalSummary(item.tool, item.args)}>
+                  {approvalSummary(item.tool, item.args)}
+                </pre>
+                {item.status === "pending" ? (
+                  <div className="agents-approval__actions">
+                    <button
+                      type="button"
+                      className="agents-approval__btn agents-approval__btn--deny"
+                      disabled={Boolean(resolvingApproval)}
+                      onClick={() => void resolveApproval(item, false)}
+                    >拒绝</button>
+                    <button
+                      type="button"
+                      className="agents-approval__btn agents-approval__btn--allow"
+                      disabled={Boolean(resolvingApproval)}
+                      onClick={() => void resolveApproval(item, true)}
+                    >
+                      {resolvingApproval === item.pending_id
+                        ? <Loader2 size={12} className="spin" /> : <Check size={12} />}
+                      允许执行
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ))}
+            {(pickedSkills.size > 0 || pickedFiles.length > 0) ? (
+              <div className="agents-chat__ctx">
+                {[...pickedSkills].map((sid) => {
+                  const sk = skills.find((s) => s.id === sid);
+                  return (
+                    <span className="agents-chat__ctx-chip" key={`sk-${sid}`}>
+                      <Sparkles size={11} />
+                      <span className="agents-chat__ctx-name" title={sid}>{sk?.name || sid}</span>
+                      <button
+                        type="button"
+                        className="agents-chat__ctx-del"
+                        title="移除技能"
+                        disabled={sending}
+                        onClick={() => setPickedSkills((cur) => {
+                          const n = new Set(cur);
+                          n.delete(sid);
+                          return n;
+                        })}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  );
+                })}
+                {pickedFiles.map((fp) => (
+                  <span className="agents-chat__ctx-chip" key={`fl-${fp}`}>
+                    <FolderOpen size={11} />
+                    <span className="agents-chat__ctx-name" title={fp}>{fp}</span>
+                    <button
+                      type="button"
+                      className="agents-chat__ctx-del"
+                      title="移除引用"
+                      disabled={sending}
+                      onClick={() => setPickedFiles((cur) => cur.filter((x) => x !== fp))}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
             <div className="agents-chat__composer-box">
+              {mention ? (
+                <div className="agents-chat__menu" ref={menuRef} onMouseDown={(e) => e.stopPropagation()}>
+                  <div className="agents-chat__menu-title">
+                    {mention.trigger === "/" ? "选择技能" : "选择文件 / 文件夹"}
+                  </div>
+                  <div className="agents-chat__menu-list">
+                    {mention.trigger === "/" ? (
+                      filteredSkills.length > 0 ? filteredSkills.map((s, i) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={"agents-chat__menu-item" + (i === mentionIndex ? " is-active" : "")}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => pickMentionItem("skill", { skillId: s.id })}
+                        >
+                          <Sparkles size={13} />
+                          <span className="agents-chat__menu-name">{s.name}</span>
+                          {s.description ? <span className="agents-chat__menu-sub">{s.description}</span> : null}
+                        </button>
+                      )) : (
+                        <div className="agents-chat__menu-empty">
+                          {skillsLoading ? "加载技能中…" : "没有匹配的技能"}
+                        </div>
+                      )
+                    ) : filteredFiles.length > 0 ? filteredFiles.map((f, i) => (
+                      <button
+                        key={f.path}
+                        type="button"
+                        className={"agents-chat__menu-item" + (i === mentionIndex ? " is-active" : "")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => pickMentionItem("file", { filePath: f.path })}
+                      >
+                        {f.type === "dir" ? <Folder size={13} /> : <FileText size={13} />}
+                        <span className="agents-chat__menu-name">{f.path}</span>
+                        {f.type === "file" && f.size > 0 ? <span className="agents-chat__menu-sub">{formatSize(f.size)}</span> : null}
+                      </button>
+                    )) : (
+                      <div className="agents-chat__menu-empty">
+                        {wsLoading ? "加载工作区中…" : wsError ? wsError : "没有匹配的文件 / 文件夹"}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : null}
               <textarea
                 className="agents-chat__input"
+                ref={inputRef}
                 rows={2}
                 value={input}
                 spellCheck={false}
-                placeholder="给 Agent 发消息…（Enter 发送，Shift + Enter 换行）"
-                onChange={(e: ChangeEvent<HTMLTextAreaElement>) => setInput(e.target.value)}
+                placeholder="给 Agent 发消息…（/ 选技能，@ 选文件，Enter 发送，Shift + Enter 换行）"
+                onChange={(e: ChangeEvent<HTMLTextAreaElement>) => {
+                  const v = e.target.value;
+                  setInput(v);
+                  setMention(detectMention(v, e.target.selectionStart));
+                  setMentionIndex(0);
+                }}
                 onKeyDown={(e) => {
+                  if (mention) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      const n = mention.trigger === "/" ? filteredSkills.length : filteredFiles.length;
+                      setMentionIndex((i) => (n ? (i + 1) % n : 0));
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      const n = mention.trigger === "/" ? filteredSkills.length : filteredFiles.length;
+                      setMentionIndex((i) => (n ? (i - 1 + n) % n : 0));
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      closeMention();
+                      return;
+                    }
+                    if (e.key === "Enter" || e.key === "Tab") {
+                      e.preventDefault();
+                      if (mention.trigger === "/") {
+                        const sel = filteredSkills[Math.min(mentionIndex, filteredSkills.length - 1)];
+                        if (sel) pickMentionItem("skill", { skillId: sel.id });
+                        else void send();
+                      } else {
+                        const sel = filteredFiles[Math.min(mentionIndex, filteredFiles.length - 1)];
+                        if (sel) pickMentionItem("file", { filePath: sel.path });
+                        else void send();
+                      }
+                      return;
+                    }
+                  }
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     void send();
@@ -1122,19 +2533,37 @@ export function AgentDetailPage() {
                     void addFiles(files);
                   }}
                 />
-                <span className="agents-chat__model-chip" title="运行时使用设置中的全局模型">
-                  <Bot size={12} />
-                  <span className="agents-chat__model-name">{model || "全局模型"}</span>
-                  <span className="agents-chat__badge">全局</span>
-                </span>
-                <button
-                  type="button"
-                  className={"agents-chat__mode" + (readonly ? " is-on" : "")}
-                  onClick={() => setReadonly((cur) => !cur)}
-                  title="只读模式会过滤命令、写文件与浏览器写操作"
-                >
-                  <Shield size={12} /> {readonly ? "只读" : "自动执行"}
-                </button>
+                <div className="agents-chat__model-wrap" ref={modelWrapRef}>
+                  <button
+                    type="button"
+                    className="agents-chat__model-chip"
+                    title={chatModel
+                      ? `本 Agent 已切换模型：${chatModelLabel}${chatEffort ? `（思考 ${chatEffortLabel}）` : ""}`
+                      : `使用全局默认模型${modelDisplay ? `（${modelDisplay || model}）` : ""}，点击切换模型与思考等级`}
+                    onClick={() => setModelOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={modelOpen}
+                  >
+                    <Bot size={12} />
+                    <span className="agents-chat__model-name">{chatModelLabel}</span>
+                    {chatEffort ? <span className="agents-chat__badge">{chatEffortLabel}</span> : null}
+                    <ChevronDown size={11} className={"agents-chat__model-caret" + (modelOpen ? " is-open" : "")} />
+                  </button>
+                </div>
+                <div className="agents-chat__mode-wrap" ref={modeWrapRef}>
+                  <button
+                    type="button"
+                    className={"agents-chat__mode" + (chatMode === "auto" ? " is-warn" : " is-manual")}
+                    onClick={() => setModeOpen((cur) => !cur)}
+                    aria-expanded={modeOpen}
+                    aria-haspopup="menu"
+                    title={currentChatMode.desc}
+                  >
+                    <CurrentModeIcon size={12} />
+                    <span className="agents-chat__mode-label">{currentChatMode.label}</span>
+                    <ChevronDown size={11} className={"agents-chat__mode-caret" + (modeOpen ? " is-open" : "")} />
+                  </button>
+                </div>
                 <div className="agents-chat__bar-spacer" />
                 <button
                   type="button"
@@ -1154,6 +2583,102 @@ export function AgentDetailPage() {
                   {sending ? <Loader2 size={15} className="spin" /> : <ArrowUp size={16} />}
                 </button>
               </div>
+              {modeOpen ? (
+                <div className="agents-chat-mode-menu" ref={modeMenuRef} role="menu">
+                  {CHAT_MODES.map((option) => {
+                    const Icon = option.icon;
+                    const active = chatMode === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        className={"agents-chat-mode-menu__item"
+                          + (active ? " is-active" : "")
+                          + (option.warn ? " is-warn" : "")}
+                        onClick={() => changeChatMode(option.value)}
+                      >
+                        <span className="agents-chat-mode-menu__icon"><Icon size={16} /></span>
+                        <span className="agents-chat-mode-menu__text">
+                          <strong>{option.label}</strong>
+                          <span>{option.desc}</span>
+                        </span>
+                        <span className="agents-chat-mode-menu__check">
+                          {active ? <Check size={15} /> : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {modelOpen ? (
+                <div className="agents-chat-mode-menu" ref={modelMenuRef} role="menu">
+                  <div className="agents-chat-model-menu__section">模型</div>
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={!chatModel}
+                    className={"agents-chat-mode-menu__item" + (!chatModel ? " is-active" : "")}
+                    onClick={() => pickChatModel("")}
+                  >
+                    <span className="agents-chat-mode-menu__icon"><Bot size={16} /></span>
+                    <span className="agents-chat-mode-menu__text">
+                      <strong>全局默认</strong>
+                      <span>使用当前激活的全局模型{modelDisplay ? `（${modelDisplay || model}）` : ""}</span>
+                    </span>
+                    <span className="agents-chat-mode-menu__check">
+                      {!chatModel ? <Check size={15} /> : null}
+                    </span>
+                  </button>
+                  {chatModels.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={chatModel === entry.id}
+                      className={"agents-chat-mode-menu__item"
+                        + (chatModel === entry.id ? " is-active" : "")
+                        + (entry.enabled === false ? " is-disabled" : "")}
+                      onClick={() => pickChatModel(entry.id)}
+                    >
+                      <span className="agents-chat-mode-menu__icon"><Bot size={16} /></span>
+                      <span className="agents-chat-mode-menu__text">
+                        <strong>{modelMenuLabel(entry)}</strong>
+                        <span>{entry.model || entry.name}{entry.enabled === false ? " · 已停用" : ""}</span>
+                      </span>
+                      <span className="agents-chat-mode-menu__check">
+                        {chatModel === entry.id ? <Check size={15} /> : null}
+                      </span>
+                    </button>
+                  ))}
+                  {chatModels.length === 0 ? (
+                    <div className="agents-chat-mode-menu__empty">
+                      暂无模型条目，可在「设置 · 模型管理」中添加
+                    </div>
+                  ) : null}
+                  <div className="agents-chat-model-menu__section">思考等级</div>
+                  {REASONING_EFFORTS.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={chatEffort === option.value}
+                      className={"agents-chat-mode-menu__item" + (chatEffort === option.value ? " is-active" : "")}
+                      onClick={() => pickChatEffort(option.value)}
+                    >
+                      <span className="agents-chat-mode-menu__icon"><Brain size={16} /></span>
+                      <span className="agents-chat-mode-menu__text">
+                        <strong>{option.value === "" ? "默认（跟随模型）" : option.label}</strong>
+                        <span>{option.desc}</span>
+                      </span>
+                      <span className="agents-chat-mode-menu__check">
+                        {chatEffort === option.value ? <Check size={15} /> : null}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
         </div>

@@ -8,6 +8,8 @@
                  默认 False；仅 Windows 窗口模式（原生 WebView2）生效。
   browser_home_url 「默认浏览器首页」——内置浏览器固定「首页」标签打开的网址。
                  默认 https://cn.bing.com/；保存后立即生效。
+  agent_collapse_process 「Agent 运行结束后折叠思考与运行过程」——Agent 对话成功后前端折叠
+                 该助手消息时间线中的思考块与工具明细行，只留最终正文。默认 True（折叠）。
 
 设计对齐 shortcut_service / menu_service：
   - 相对项目根（frozen → exe 旁；开发 → 仓库根），set_root 供测试隔离
@@ -36,6 +38,7 @@ _DEFAULTS: Dict[str, Any] = {
     "close_to_tray": False,
     "browser_devtools": False,
     "browser_home_url": "https://cn.bing.com/",
+    "agent_collapse_process": True,
 }
 
 

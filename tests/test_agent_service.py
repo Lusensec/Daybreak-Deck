@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bridge import agent_service  # noqa: E402
 from bridge import knowledge_service as ks  # noqa: E402
+from bridge import llm_service  # noqa: E402
 from bridge import mcp_client  # noqa: E402
 from bridge import plugin_service  # noqa: E402
 from bridge import skill_service  # noqa: E402
@@ -146,6 +147,123 @@ def _echo_manifest() -> dict:
             "outputs": [{"name": "echo", "label": "回声", "type": "string"}],
         }],
     }
+
+
+def test_before_tool_denial_skips_execution_and_feeds_observation(monkeypatch):
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+    rounds: list = []
+    messages_seen: list = []
+
+    def fake_chat(messages, **kwargs):
+        messages_seen.append(list(messages))
+        rounds.append(1)
+        if len(rounds) == 1:
+            tool_name = kwargs["tools"][0]["function"]["name"]
+            call = {"id": "call_deny", "type": "function",
+                    "function": {"name": tool_name,
+                                 "arguments": json.dumps({"text": "hi"})}}
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                    "model": "fake", "usage": {}, "finish_reason": "tool_calls"}
+        # 第二轮应看到拒绝 observation，而不是工具执行结果
+        tool_messages = [m for m in messages if m.get("role") == "tool"]
+        assert tool_messages and tool_messages[-1]["tool_call_id"] == "call_deny"
+        assert "TOOL_APPROVAL_DENIED" in tool_messages[-1]["content"]
+        return {"content": "用户拒绝，未执行", "tool_calls": [],
+                "message": {"role": "assistant", "content": "用户拒绝，未执行"},
+                "model": "fake", "usage": {}, "finish_reason": "stop"}
+
+    executed: list = []
+    out = agent_service.run_agent(
+        {"prompt": "回显", "tools": ["plugin:demo:echo"],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk-test"},
+        chat_fn=fake_chat,
+        tool_runner=lambda *a: executed.append(a) or {"ok": True},
+        before_tool=lambda entry, name, args: {
+            "approved": False, "reason": "用户拒绝执行该操作；不要重试。"},
+    )
+    assert executed == []
+    assert out["content"] == "用户拒绝，未执行"
+    tool_step = next(s for s in out["steps"] if s["type"] == "tool")
+    assert tool_step["denied"] is True
+    assert "拒绝" in tool_step["error"]
+
+
+def test_tool_events_carry_args_and_result_preview(monkeypatch):
+    """工具事件带参数与结果预览，供对话时间线逐行展示工作明细。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+
+    def fake_chat(messages, **kwargs):
+        if len([m for m in messages if m.get("role") == "tool"]) == 0:
+            tool_name = kwargs["tools"][0]["function"]["name"]
+            call = {"id": "call_1", "type": "function",
+                    "function": {"name": tool_name,
+                                 "arguments": json.dumps({"text": "hi"})}}
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                    "model": "fake", "usage": {}, "finish_reason": "tool_calls"}
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"},
+                "model": "fake", "usage": {}, "finish_reason": "stop"}
+
+    events: list = []
+    agent_service.run_agent(
+        {"prompt": "hi", "tools": ["plugin:demo:echo"],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk-test"},
+        chat_fn=fake_chat,
+        tool_runner=lambda name, args, timeout: {"echo": "hi"},
+        event_fn=events.append,
+    )
+    by_name: dict[str, list] = {}
+    for record in events:
+        by_name.setdefault(str(record.get("event")), []).append(record)
+    start = by_name["tool_start"][0]
+    assert start["name"].endswith("echo")  # 插件工具完整名 plugin_demo_echo
+    assert start["args"] == {"text": "hi"}
+    end = by_name["tool_end"][0]
+    assert end["result_chars"] > 0
+    assert "hi" in end["result_preview"]
+    assert end.get("error") in (None, "")
+
+
+def test_reasoning_delta_events_stream(monkeypatch):
+    """思考增量以 reasoning_delta 事件独立下发。"""
+    seen: list = []
+
+    def fake_chat(messages, **kwargs):
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"},
+                "model": "fake", "usage": {}, "finish_reason": "stop"}
+
+    agent_service.run_agent(
+        {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk-test"},
+        chat_fn=fake_chat,
+        event_fn=seen.append,
+    )
+    # 模拟流式路径（DeepSeek reasoning_content 增量）：走 llm_service.chat_completion_stream
+    def fake_stream(messages, **kwargs):
+        on_reasoning = kwargs.get("on_reasoning")
+        if on_reasoning is not None:
+            on_reasoning("先分析")
+            on_reasoning("再回答")
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"},
+                "model": "fake", "usage": {}, "finish_reason": "stop"}
+
+    monkeypatch.setattr(llm_service, "chat_completion_stream", fake_stream)
+    seen2: list = []
+    agent_service.run_agent(
+        {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk-test"},
+        event_fn=seen2.append,
+        stream=True,  # 走流式路径才会触发 on_reasoning 回调
+    )
+    deltas = [r for r in seen2 if r.get("event") == "reasoning_delta"]
+    assert [d["text"] for d in deltas] == ["先分析", "再回答"]
+    assert all(d["round"] == 1 for d in deltas)
 
 
 def test_tool_call_then_final_content(monkeypatch):

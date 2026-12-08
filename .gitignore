@@ -18,6 +18,8 @@ config/bridge_secrets.json
 config/ssh_hosts.json
 # 全局快捷键组合（个人偏好；缺省文件即用内置默认）
 config/shortcuts.json
+# 工作台运行偏好（个人开关；缺省文件由 settings_service 用内置默认重建）
+config/settings.json
 
 # Agnes 工作目录（含用户个人上传/截图，不随仓库分发）
 .agnes/

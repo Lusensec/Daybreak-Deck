@@ -258,6 +258,7 @@ export function AgentChatPanel({
   const [uploading, setUploading] = useState(false);
   const [attachError, setAttachError] = useState("");
   const [model, setModel] = useState("");
+  const [modelDisplay, setModelDisplay] = useState("");
   const [prefsState, setPrefsState] = useState<{ id: string; value: AgentPrefs }>(
     () => ({ id: workflowId, value: readAgentPrefs(workflowId) }),
   );
@@ -305,9 +306,15 @@ export function AgentChatPanel({
     void (async () => {
       try {
         const r = await sendCommand("workflow.agent.config", {});
-        if (!canceled) setModel(String(r.model ?? "").trim());
+        if (canceled) return;
+        const realModel = String(r.model ?? "").trim();
+        setModel(realModel);
+        setModelDisplay(String(r.model_display ?? realModel).trim() || realModel);
       } catch {
-        if (!canceled) setModel("");
+        if (!canceled) {
+          setModel("");
+          setModelDisplay("");
+        }
       }
     })();
     return () => { canceled = true; };
@@ -822,10 +829,10 @@ export function AgentChatPanel({
             <div className="wf-agent__composer-left">
               <span
                 className="wf-agent__model"
-                title="当前全局模型，可在设置 → AI 模型中修改"
+                title={model ? `上游模型：${model}` : "当前全局模型，可在设置 → 模型管理中修改"}
               >
                 <Bot size={13} />
-                <span className="wf-agent__model-name">{model || "全局模型"}</span>
+                <span className="wf-agent__model-name">{modelDisplay || model || "全局模型"}</span>
                 <span className="wf-agent__model-badge">全局</span>
               </span>
               <span className="wf-agent__model-sep">·</span>

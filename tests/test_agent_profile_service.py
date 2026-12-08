@@ -155,14 +155,30 @@ def test_resolve_uses_global_llm_config(iso_root, monkeypatch):
     doc = agent_profile_service.create_agent("A")
     monkeypatch.setattr(llm_service, "get_config", lambda: {
         "model": "deepseek-chat",
+        "display_name": "工作助手",
+        "model_display": "工作助手",
         "base_url": "https://api.example.com/v1",
         "api_key": "sk-test",
+        "protocol": "responses",
+        "max_input_tokens": 65536,
+        "max_tokens": 8192,
     })
 
     data = agent_profile_service.resolve(doc["id"])
     assert data["model"] == "deepseek-chat"
+    assert data["model_display"] == "工作助手"
     assert data["base_url"] == "https://api.example.com/v1"
     assert data["api_key"] == "sk-test"
+    assert data["protocol"] == "responses"
+    assert data["max_input_tokens"] == 65536
+    assert data["max_tokens"] == 8192  # 仍是默认 65536，跟随全局输出上限
     assert data["agent_id"] == doc["id"]
     assert data["agent_revision"] == 1
     assert "prompt" not in data
+
+    # Agent 显式设置过的输入/输出上限优先于全局默认
+    agent_profile_service.save_agent(
+        {**doc, "max_tokens": 12345, "max_input_tokens": 54321}, expected_revision=1)
+    resolved = agent_profile_service.resolve(doc["id"])
+    assert resolved["max_tokens"] == 12345
+    assert resolved["max_input_tokens"] == 54321

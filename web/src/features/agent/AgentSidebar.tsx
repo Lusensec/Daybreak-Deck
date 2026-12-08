@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
-  ArrowLeft, ArrowRight, ExternalLink, FileText, Folder, FolderOpen, Globe,
+  ArrowLeft, ArrowRight, ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, Globe,
   Loader2, RefreshCw, X,
 } from "lucide-react";
 import { BridgeCommandError, sendCommand } from "../../services/ws";
@@ -29,6 +29,55 @@ function formatBytes(bytes: number): string {
 function isTextFile(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return TEXT_EXTENSIONS.has(ext);
+}
+
+interface TreeNode {
+  name: string;
+  path: string;
+  type: "dir" | "file";
+  size: number;
+  children: TreeNode[];
+}
+
+function buildTree(entries: WorkspaceEntry[]): TreeNode[] {
+  const nodeMap = new Map<string, TreeNode>();
+  const root: TreeNode[] = [];
+
+  for (const entry of entries) {
+    nodeMap.set(entry.path, {
+      name: entry.path.split("/").pop() || entry.path,
+      path: entry.path,
+      type: entry.type,
+      size: entry.size,
+      children: [],
+    });
+  }
+
+  for (const entry of entries) {
+    const node = nodeMap.get(entry.path)!;
+    const lastSlash = entry.path.lastIndexOf("/");
+    const parentPath = lastSlash === -1 ? "" : entry.path.slice(0, lastSlash);
+    if (parentPath === "") {
+      root.push(node);
+    } else {
+      const parent = nodeMap.get(parentPath);
+      if (parent && parent.type === "dir") {
+        parent.children.push(node);
+      } else {
+        root.push(node);
+      }
+    }
+  }
+
+  const sortRec = (nodes: TreeNode[]) => {
+    nodes.sort((a, b) => {
+      if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+      return a.name.localeCompare(b.name, "en");
+    });
+    for (const n of nodes) sortRec(n.children);
+  };
+  sortRec(root);
+  return root;
 }
 
 /** workspace.list 返回的单个条目（后端按「目录优先 + 路径」排序） */
@@ -78,8 +127,13 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
   const [filter, setFilter] = useState("");
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [previewLoading, setPreviewLoading] = useState("");
+  const [previewRatio, setPreviewRatio] = useState(45);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const resizingRef = useRef(false);
   const listSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
+  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
+  const tree = useMemo(() => buildTree(entries), [entries]);
 
   const loadFiles = useCallback(async () => {
     const seq = ++listSeqRef.current;
@@ -133,6 +187,92 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
     if (!q) return entries;
     return entries.filter((entry) => entry.path.toLowerCase().includes(q));
   }, [entries, filter]);
+
+  const toggleDir = useCallback((path: string) => {
+    setExpandedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
+
+  function startPreviewResize(e: React.MouseEvent) {
+    e.preventDefault();
+    resizingRef.current = true;
+    const pane = paneRef.current;
+    if (!pane) return;
+
+    function onMove(me: MouseEvent) {
+      if (!resizingRef.current || !pane) return;
+      const rect = pane.getBoundingClientRect();
+      const handleY = me.clientY - rect.top;
+      const previewH = rect.bottom - handleY;
+      const ratio = Math.min(80, Math.max(15, (previewH / rect.height) * 100));
+      setPreviewRatio(Math.round(ratio));
+    }
+
+    function onUp() {
+      resizingRef.current = false;
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    }
+
+    document.body.style.cursor = "row-resize";
+    document.body.style.userSelect = "none";
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  }
+
+  function renderTreeNode(node: TreeNode, depth: number) {
+    const pad = 7 + depth * 16;
+    if (node.type === "dir") {
+      const expanded = expandedDirs.has(node.path);
+      return (
+        <div key={node.path}>
+          <button
+            type="button"
+            className={"agent-sidebar__entry is-dir" + (expanded ? " is-expanded" : "")}
+            style={{ paddingLeft: pad }}
+            onClick={() => toggleDir(node.path)}
+            title={node.path}
+          >
+            {expanded ? (
+              <ChevronDown size={12} className="agent-sidebar__chevron" />
+            ) : (
+              <ChevronRight size={12} className="agent-sidebar__chevron" />
+            )}
+            <Folder size={13} />
+            <span className="agent-sidebar__entry-path">{node.name}</span>
+          </button>
+          {expanded && node.children.length > 0 ? (
+            node.children.map((child) => renderTreeNode(child, depth + 1))
+          ) : null}
+        </div>
+      );
+    }
+    return (
+      <button
+        key={node.path}
+        type="button"
+        className={"agent-sidebar__entry" + (preview?.path === node.path ? " is-active" : "")}
+        style={{ paddingLeft: pad }}
+        onClick={() => void openEntry({ path: node.path, type: "file", size: node.size })}
+        title={node.path}
+      >
+        <span className="agent-sidebar__chevron" style={{ visibility: "hidden" }}>
+          <ChevronRight size={12} />
+        </span>
+        <FileText size={13} />
+        <span className="agent-sidebar__entry-path">{node.name}</span>
+        {formatBytes(node.size) ? (
+          <span className="agent-sidebar__entry-size">{formatBytes(node.size)}</span>
+        ) : null}
+      </button>
+    );
+  }
 
   async function openRootFolder() {
     if (!rootAbs) return;
@@ -371,7 +511,7 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
 
       <div className="agent-sidebar__body">
         {tab === "files" ? (
-          <div className="agent-sidebar__pane">
+          <div className="agent-sidebar__pane" ref={paneRef}>
             <div className="agent-sidebar__toolbar">
               <input
                 className="agent-sidebar__filter"
@@ -419,29 +559,35 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
                     重试
                   </button>
                 </div>
-              ) : filteredEntries.length === 0 ? (
-                <div className="agent-sidebar__state">
-                  {entries.length === 0 ? "目录为空" : "没有匹配的文件"}
-                </div>
+              ) : filter.trim() !== "" ? (
+                filteredEntries.length === 0 ? (
+                  <div className="agent-sidebar__state">没有匹配的文件</div>
+                ) : (
+                  filteredEntries.map((entry) => (
+                    <button
+                      type="button"
+                      key={entry.path}
+                      className={"agent-sidebar__entry"
+                        + (entry.type === "dir" ? " is-dir" : "")
+                        + (preview?.path === entry.path ? " is-active" : "")}
+                      onClick={() => void openEntry(entry)}
+                      disabled={entry.type === "dir"}
+                      title={entry.path}
+                    >
+                      {entry.type === "dir" ? <Folder size={13} /> : <FileText size={13} />}
+                      <span className="agent-sidebar__entry-path">{entry.path}</span>
+                      {entry.type === "file" && formatBytes(entry.size) ? (
+                        <span className="agent-sidebar__entry-size">{formatBytes(entry.size)}</span>
+                      ) : null}
+                    </button>
+                  ))
+                )
               ) : (
-                filteredEntries.map((entry) => (
-                  <button
-                    type="button"
-                    key={entry.path}
-                    className={"agent-sidebar__entry"
-                      + (entry.type === "dir" ? " is-dir" : "")
-                      + (preview?.path === entry.path ? " is-active" : "")}
-                    onClick={() => void openEntry(entry)}
-                    disabled={entry.type === "dir"}
-                    title={entry.path}
-                  >
-                    {entry.type === "dir" ? <Folder size={13} /> : <FileText size={13} />}
-                    <span className="agent-sidebar__entry-path">{entry.path}</span>
-                    {entry.type === "file" && formatBytes(entry.size) ? (
-                      <span className="agent-sidebar__entry-size">{formatBytes(entry.size)}</span>
-                    ) : null}
-                  </button>
-                ))
+                tree.length === 0 ? (
+                  <div className="agent-sidebar__state">目录为空</div>
+                ) : (
+                  tree.map((node) => renderTreeNode(node, 0))
+                )
               )}
               {previewLoading ? (
                 <div className="agent-sidebar__state">
@@ -451,26 +597,33 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
             </div>
 
             {preview ? (
-              <div className="agent-sidebar__preview">
-                <div className="agent-sidebar__preview-head">
-                  <FileText size={12} />
-                  <span className="agent-sidebar__preview-name" title={preview.path}>
-                    {preview.path}
-                  </span>
-                  <button
-                    type="button"
-                    className="agent-sidebar__icon-btn"
-                    onClick={() => setPreview(null)}
-                    title="关闭预览"
-                  >
-                    <X size={12} />
-                  </button>
+              <>
+                <div
+                  className="agent-sidebar__preview-resize"
+                  onMouseDown={startPreviewResize}
+                  title="拖动调整预览高度"
+                />
+                <div className="agent-sidebar__preview" style={{ height: `${previewRatio}%` }}>
+                  <div className="agent-sidebar__preview-head">
+                    <FileText size={12} />
+                    <span className="agent-sidebar__preview-name" title={preview.path}>
+                      {preview.path}
+                    </span>
+                    <button
+                      type="button"
+                      className="agent-sidebar__icon-btn"
+                      onClick={() => setPreview(null)}
+                      title="关闭预览"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  {preview.truncated ? (
+                    <div className="agent-sidebar__hint">内容超过 64KB，已截断</div>
+                  ) : null}
+                  <pre className="agent-sidebar__preview-text">{preview.content}</pre>
                 </div>
-                {preview.truncated ? (
-                  <div className="agent-sidebar__hint">内容超过 64KB，已截断</div>
-                ) : null}
-                <pre className="agent-sidebar__preview-text">{preview.content}</pre>
-              </div>
+              </>
             ) : null}
           </div>
         ) : !activeTab ? (

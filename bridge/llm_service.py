@@ -1,17 +1,36 @@
 """AI 模型配置 service：config/llm.json（本机配置，原子写，不写入 config.json）。
 
-字段：
-  enabled        是否启用（UI 开关；供后续 AI 功能读取）
-  provider       deepseek / openai / custom
-  base_url       OpenAI 兼容接口根地址（不含 /chat/completions）
-  api_key        API Key（仅保存在本机配置文件）
-  model          模型名
-  temperature    0 ~ 2
-  max_tokens     >= 1（不设上限，由用户决定）
-  system_prompt  默认系统提示词
+新数据格式（多模型）：
+  {
+    "enabled": false,
+    "active_id": "deepseek",
+    "models": [
+      {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key": "",
+        "model": "deepseek-chat",
+        "temperature": 0.7,
+        "max_tokens": 4096,
+        "system_prompt": ""
+      },
+      ...
+    ]
+  }
 
-约定与 settings_service 一致：相对项目根（frozen → exe 旁）、原子写、
-文件缺失/损坏回退默认值；set_root 供测试隔离。
+旧格式（自动迁移）：
+  {
+    "enabled": false,
+    "provider": "deepseek",
+    "base_url": "...",
+    "api_key": "...",
+    "model": "...",
+    ...
+  }
+
+get_config() 返回 *当前激活模型* 的扁平配置（与旧格式兼容，供其他 service 直接读字段）。
 """
 from __future__ import annotations
 
@@ -27,7 +46,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 # 项目根（bridge/llm_service.py → 上一级；frozen → exe 旁）
 if getattr(sys, "frozen", False):
@@ -36,20 +55,59 @@ else:
     _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _CONFIG_PATH = _PROJECT_ROOT / "config" / "llm.json"
 
-_DEFAULTS: Dict[str, Any] = {
-    "enabled": False,
-    "provider": "deepseek",
-    "base_url": "https://api.deepseek.com/v1",
+_MODEL_FIELD_DEFAULTS: Dict[str, Any] = {
+    "base_url": "",
     "api_key": "",
-    "model": "deepseek-chat",
+    "model": "",
+    "display_name": "",
     "temperature": 0.7,
     "max_tokens": 4096,
+    "max_input_tokens": 0,
+    "reasoning_effort": "",
+    "protocol": "chat_completions",
     "system_prompt": "",
 }
 
-_PROVIDERS = ("deepseek", "openai", "custom")
+# 目前实际实现的两种 OpenAI 系协议；不展示无法工作的占位协议
+_API_PROTOCOLS = ("chat_completions", "responses")
 
-_write_guard = threading.Lock()
+# 内置提供商（始终存在，不可删除；首次加载时自动创建）
+_BUILTIN: List[Dict[str, Any]] = [
+    {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key": "",
+        "model": "deepseek-chat",
+        "display_name": "",
+        "temperature": 0.7,
+        "max_tokens": 4096,
+        "max_input_tokens": 0,
+        "reasoning_effort": "",
+        "protocol": "chat_completions",
+        "system_prompt": "",
+    },
+    {
+        "id": "openai",
+        "name": "OpenAI",
+        "provider": "openai",
+        "base_url": "https://api.openai.com/v1",
+        "api_key": "",
+        "model": "gpt-4o",
+        "display_name": "",
+        "temperature": 0.7,
+        "max_tokens": 4096,
+        "max_input_tokens": 0,
+        "reasoning_effort": "",
+        "protocol": "chat_completions",
+        "system_prompt": "",
+    },
+]
+
+_BUILTIN_IDS = frozenset(m["id"] for m in _BUILTIN)
+
+_WRITE_GUARD = threading.Lock()
 
 
 class LLMError(Exception):
@@ -91,17 +149,141 @@ def _raw() -> dict:
         return {}
 
 
+def _migrate(old: dict) -> dict:
+    """旧格式（扁平）→ 新格式（models 列表）。"""
+    provider = str(old.get("provider") or "deepseek").strip() or "deepseek"
+    if provider not in _BUILTIN_IDS:
+        provider = "custom"
+    # 取内置或自定义模板
+    if provider in _BUILTIN_IDS:
+        template = dict(next(m for m in _BUILTIN if m["id"] == provider))
+    else:
+        template = {
+            "id": "custom_default",
+            "name": old.get("model") or "Custom Model",
+            "provider": "custom",
+            **_MODEL_FIELD_DEFAULTS,
+        }
+    # 用旧字段覆盖（含后续版本新增的可选字段）
+    for key in _MODEL_FIELD_DEFAULTS:
+        if key in old:
+            template[key] = old[key]
+    models = [dict(m) for m in _BUILTIN]
+    # 如果 provider 是内置的，更新对应条目的字段
+    for m in models:
+        if m["id"] == provider:
+            for key in _MODEL_FIELD_DEFAULTS:
+                if key in old:
+                    m[key] = old[key]
+    # 如果 provider 是 custom，追加自定义条目
+    if provider not in _BUILTIN_IDS:
+        models.append(template)
+    return {
+        "enabled": old.get("enabled", False),
+        "active_id": provider if provider in _BUILTIN_IDS else "custom_default",
+        "models": models,
+    }
+
+
+def _load_all() -> dict:
+    """读取完整配置（新格式），自动迁移旧格式。"""
+    raw = _raw()
+    if "models" in raw and isinstance(raw.get("models"), list):
+        data = dict(raw)
+        # 确保内置条目始终存在
+        existing_ids = {m.get("id") for m in data["models"] if isinstance(m, dict)}
+        for b in _BUILTIN:
+            if b["id"] not in existing_ids:
+                data["models"].append(dict(b))
+        if "active_id" not in data:
+            data["active_id"] = data["models"][0]["id"] if data["models"] else "deepseek"
+        if "enabled" not in data:
+            data["enabled"] = False
+        # 旧版本配置：只补内存默认值，保存时自然落盘，不做强制迁移
+        for m in data["models"]:
+            if not isinstance(m, dict):
+                continue
+            for key, default in _MODEL_FIELD_DEFAULTS.items():
+                m.setdefault(key, default)
+            m["display_name"] = str(m.get("display_name") or "")
+            if m.get("protocol") not in _API_PROTOCOLS:
+                m["protocol"] = "chat_completions"
+        return data
+    # 旧格式迁移
+    if not raw:
+        return {
+            "enabled": False,
+            "active_id": "deepseek",
+            "models": [dict(m) for m in _BUILTIN],
+        }
+    return _migrate(raw)
+
+
+def _save_all(data: dict) -> None:
+    _atomic_write(_CONFIG_PATH, data)
+
+
+def _find_model(data: dict, model_id: str) -> dict | None:
+    for m in data.get("models") or []:
+        if isinstance(m, dict) and m.get("id") == model_id:
+            return m
+    return None
+
+
+def _get_active(data: dict) -> dict:
+    active_id = str(data.get("active_id") or "")
+    m = _find_model(data, active_id)
+    if m:
+        return m
+    # 回退到第一个
+    models = data.get("models") or []
+    if models:
+        return models[0]
+    return dict(_BUILTIN[0])
+
+
+# ── 公开 API（保持旧接口兼容）─────────────────────────────────────────
+
 def get_config() -> dict:
-    """返回叠加默认值后的完整配置。"""
-    out = dict(_DEFAULTS)
-    out.update(_raw())
+    """返回 *当前激活模型* 的扁平配置（与旧格式一致）。"""
+    data = _load_all()
+    m = _get_active(data)
+    out: Dict[str, Any] = {k: m.get(k, _MODEL_FIELD_DEFAULTS.get(k, "")) for k in _MODEL_FIELD_DEFAULTS}
+    out["enabled"] = data.get("enabled", False)
+    out["provider"] = m.get("provider", "deepseek")
+    out["id"] = m.get("id", "")
+    out["name"] = m.get("name", "")
+    out["display_name"] = str(m.get("display_name") or "")
+    out["model_display"] = str(m.get("display_name") or m.get("model") or "")
     return out
 
 
+def get_model_config(model_id: str = "") -> dict:
+    """按模型 ID 返回扁平配置；ID 为空/不存在时返回当前激活模型配置。"""
+    mid = str(model_id or "").strip()
+    if not mid:
+        return get_config()
+    for m in _load_all().get("models") or []:
+        if str(m.get("id") or "") == mid:
+            out: Dict[str, Any] = {
+                k: m.get(k, _MODEL_FIELD_DEFAULTS.get(k, ""))
+                for k in _MODEL_FIELD_DEFAULTS
+            }
+            out["enabled"] = True
+            out["provider"] = m.get("provider", "custom")
+            out["id"] = str(m.get("id") or "")
+            out["name"] = str(m.get("name") or "")
+            out["display_name"] = str(m.get("display_name") or "")
+            out["model_display"] = str(m.get("display_name") or m.get("model") or "")
+            return out
+    # 未找到该条目：退回当前激活配置（对话仍可用，不因切换失效）
+    return get_config()
+
+
 def _coerce(key: str, value: Any) -> Any:
-    if key not in _DEFAULTS:
+    if key not in _MODEL_FIELD_DEFAULTS and key not in ("name", "id", "provider"):
         raise LLMError("LLM_KEY_INVALID", f"未知配置项 {key}")
-    default = _DEFAULTS[key]
+    default = _MODEL_FIELD_DEFAULTS.get(key, "")
     if isinstance(default, bool):
         if not isinstance(value, bool):
             raise LLMError("LLM_INVALID", f"配置项 {key} 需要布尔值")
@@ -121,39 +303,182 @@ def _coerce(key: str, value: Any) -> Any:
             if number < 1:
                 raise LLMError("LLM_INVALID", "max_tokens 必须大于等于 1")
             return int(number)
+        if key == "max_input_tokens":
+            if number < 0:
+                raise LLMError("LLM_INVALID", "max_input_tokens 不能小于 0")
+            return int(number)
         return number
     if not isinstance(value, str):
         raise LLMError("LLM_INVALID", f"配置项 {key} 需要字符串")
     text = value.strip()
-    if key == "provider" and text not in _PROVIDERS:
-        raise LLMError("LLM_INVALID", f"provider 必须是 {' / '.join(_PROVIDERS)} 之一")
+    if key == "provider" and text not in ("deepseek", "openai", "custom"):
+        raise LLMError("LLM_INVALID", "provider 必须是 deepseek / openai / custom 之一")
+    if key == "protocol" and text not in _API_PROTOCOLS:
+        raise LLMError("LLM_INVALID", "protocol 必须是 chat_completions / responses 之一")
+    if key == "reasoning_effort":
+        return _reasoning_effort(text)
     if key == "base_url":
-        if not text.lower().startswith(("http://", "https://")):
+        if text and not text.lower().startswith(("http://", "https://")):
             raise LLMError("LLM_INVALID", "base_url 必须以 http:// 或 https:// 开头")
-        return text.rstrip("/")
+        return text.rstrip("/") if text else text
     if key == "model" and not text:
         raise LLMError("LLM_INVALID", "model 不能为空")
+    if key == "display_name":
+        return text[:80]
     return value if key == "system_prompt" else text
 
 
 def save_config(patch: dict) -> dict:
-    """读-改-写（原子）；未知键/类型错误抛 LLMError。返回写入后的全量。"""
+    """更新 *当前激活模型* 的配置（兼容旧接口，返回扁平配置）。
+    支持全局字段 enabled 单独处理。"""
     if not isinstance(patch, dict) or not patch:
         raise LLMError("LLM_INVALID", "config 必须为非空对象")
-    with _write_guard:
-        data = dict(_DEFAULTS)
-        data.update(_raw())
+    with _WRITE_GUARD:
+        data = _load_all()
+        m = _get_active(data)
         for k, v in patch.items():
-            data[str(k)] = _coerce(str(k), v)
-        _atomic_write(_CONFIG_PATH, data)
-        return data
+            if k == "enabled":
+                data["enabled"] = bool(v)
+            else:
+                m[str(k)] = _coerce(str(k), v)
+        _save_all(data)
+    return get_config()
 
 
-def _endpoint(base_url: str) -> str:
-    base = (base_url or "").strip().rstrip("/")
-    if base.endswith("/chat/completions"):
-        return base
-    return f"{base}/chat/completions"
+# ── 多模型 API ──────────────────────────────────────────────────────
+
+def list_all() -> dict:
+    """返回所有模型 + 全局设置。"""
+    data = _load_all()
+    return {
+        "enabled": data.get("enabled", False),
+        "active_id": data.get("active_id", ""),
+        "models": [dict(m) for m in data.get("models") or [] if isinstance(m, dict)],
+    }
+
+
+def add_model(entry: dict) -> dict:
+    """新增一个模型条目，返回完整模型列表。"""
+    if not isinstance(entry, dict):
+        raise LLMError("LLM_INVALID", "model 必须为对象")
+    model_id = str(entry.get("id") or uuid.uuid4().hex[:12])
+    name = str(entry.get("name") or "Custom Model").strip() or "Custom Model"
+    provider = str(entry.get("provider") or "custom").strip()
+    with _WRITE_GUARD:
+        data = _load_all()
+        # 检查 ID 不重复
+        if _find_model(data, model_id):
+            raise LLMError("LLM_ID_EXISTS", f"模型 ID {model_id} 已存在")
+        new_model = {
+            "id": model_id,
+            "name": name,
+            "provider": provider,
+            "base_url": _coerce("base_url", str(entry.get("base_url") or "")),
+            "api_key": _coerce("api_key", str(entry.get("api_key") or "")),
+            "model": _coerce("model", str(entry.get("model") or name)),
+            "display_name": _coerce("display_name", str(entry.get("display_name") or "")),
+            "temperature": _coerce("temperature", entry.get("temperature", 0.7)),
+            "max_tokens": _coerce("max_tokens", entry.get("max_tokens", 4096)),
+            "max_input_tokens": _coerce("max_input_tokens", entry.get("max_input_tokens", 0)),
+            "reasoning_effort": _coerce("reasoning_effort", str(entry.get("reasoning_effort") or "")),
+            "protocol": _coerce("protocol", str(entry.get("protocol") or "chat_completions")),
+            "system_prompt": _coerce("system_prompt", str(entry.get("system_prompt") or "")),
+        }
+        data["models"].append(new_model)
+        _save_all(data)
+    return list_all()
+
+
+def update_model(model_id: str, patch: dict) -> dict:
+    """更新指定模型的配置，返回完整模型列表。"""
+    if not isinstance(patch, dict) or not patch:
+        raise LLMError("LLM_INVALID", "patch 必须为非空对象")
+    with _WRITE_GUARD:
+        data = _load_all()
+        m = _find_model(data, model_id)
+        if not m:
+            raise LLMError("LLM_NOT_FOUND", f"模型 {model_id} 不存在")
+        for k, v in patch.items():
+            m[str(k)] = _coerce(str(k), v)
+        _save_all(data)
+    return list_all()
+
+
+def remove_model(model_id: str) -> dict:
+    """删除指定模型（内置模型不可删除），返回完整模型列表。"""
+    if model_id in _BUILTIN_IDS:
+        raise LLMError("LLM_NOT_DELETABLE", "内置模型不可删除")
+    with _WRITE_GUARD:
+        data = _load_all()
+        if not _find_model(data, model_id):
+            raise LLMError("LLM_NOT_FOUND", f"模型 {model_id} 不存在")
+        data["models"] = [m for m in data.get("models") or [] if m.get("id") != model_id]
+        # 如果删除的是激活模型，切到第一个
+        if data.get("active_id") == model_id:
+            data["active_id"] = data["models"][0]["id"] if data["models"] else "deepseek"
+        _save_all(data)
+    return list_all()
+
+
+def set_active(model_id: str) -> dict:
+    """设置激活模型，返回完整模型列表。"""
+    with _WRITE_GUARD:
+        data = _load_all()
+        if not _find_model(data, model_id):
+            raise LLMError("LLM_NOT_FOUND", f"模型 {model_id} 不存在")
+        data["active_id"] = model_id
+        _save_all(data)
+    return list_all()
+
+
+def set_enabled(enabled: bool) -> dict:
+    """设置全局 AI 能力开关，返回完整模型列表。"""
+    if not isinstance(enabled, bool):
+        raise LLMError("LLM_INVALID", "enabled 需要布尔值")
+    with _WRITE_GUARD:
+        data = _load_all()
+        data["enabled"] = enabled
+        _save_all(data)
+    return list_all()
+
+
+def list_remote_models(override: dict | None = None) -> dict:
+    """从 Base URL 上游 GET /models 获取可用模型 ID 列表。
+
+    可传正在编辑、尚未保存的 base_url/api_key；不读取或返回密钥。
+    """
+    cfg = get_config()
+    override = override if isinstance(override, dict) else {}
+
+    def _value(key: str) -> str:
+        # None 表示未提供；显式空字符串必须尊重用户正在清空的输入，不能回退旧值
+        value = override.get(key) if override.get(key) is not None else cfg.get(key)
+        return str(value or "").strip()
+
+    base_url = _value("base_url")
+    api_key = _value("api_key")
+    if not base_url:
+        raise LLMError("LLM_NO_BASE_URL", "请先填写 Base URL")
+    if not api_key:
+        raise LLMError("LLM_NO_API_KEY", "请先填写 API Key")
+    root = _api_root(base_url)
+    parsed = _request_json("GET", f"{root}/models", api_key, 20.0)
+    raw_items = parsed.get("data") if isinstance(parsed, dict) else None
+    if not isinstance(raw_items, list):
+        raise LLMError("LLM_BAD_RESPONSE", "上游 /models 未返回 data 列表")
+    models: list[str] = []
+    seen: set[str] = set()
+    for item in raw_items:
+        mid = ""
+        if isinstance(item, dict):
+            mid = str(item.get("id") or item.get("model") or "").strip()
+        elif isinstance(item, str):
+            mid = item.strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            models.append(mid)
+    models.sort()
+    return {"models": models, "count": len(models)}
 
 
 def test_connection(override: dict | None = None) -> dict:
@@ -164,7 +489,7 @@ def test_connection(override: dict | None = None) -> dict:
     cfg = get_config()
     if isinstance(override, dict):
         for k, v in override.items():
-            if k in _DEFAULTS:
+            if k in _MODEL_FIELD_DEFAULTS or k in ("enabled", "provider"):
                 cfg[k] = _coerce(k, v)
     api_key = str(cfg.get("api_key") or "").strip()
     if not api_key:
@@ -172,49 +497,37 @@ def test_connection(override: dict | None = None) -> dict:
     model = str(cfg.get("model") or "").strip()
     if not model:
         raise LLMError("LLM_NO_MODEL", "请先填写模型名")
-    body = {
-        "model": model,
-        "messages": [{"role": "user", "content": "ping"}],
-        "temperature": 0,
-        "max_tokens": 1,
-        "stream": False,
-    }
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        _endpoint(str(cfg.get("base_url") or "")),
-        data=data,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-    )
+    root = _api_root(str(cfg.get("base_url") or ""))
+    effort = _reasoning_effort(cfg.get("reasoning_effort"))
+    protocol = _protocol(cfg.get("protocol"))
     started = time.perf_counter()
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as e:
-        detail = ""
-        try:
-            detail = e.read().decode("utf-8", errors="replace")[:500]
-        except Exception:  # noqa: BLE001
-            pass
-        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
-    except urllib.error.URLError as e:
-        raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
-    except (OSError, ValueError) as e:
-        raise LLMError("LLM_NETWORK_ERROR", f"请求模型接口失败：{e}") from None
+    if protocol == "responses":
+        result = _responses_call(
+            root, api_key, model, [{"role": "user", "content": "ping"}],
+            temperature=0, max_output_tokens=1, effort=effort,
+            timeout=20.0, stream=False,
+        )
+        reply = str(result.get("content") or "")
+    else:
+        body = {
+            "model": model,
+            "messages": [{"role": "user", "content": "ping"}],
+            "temperature": 0,
+            "max_tokens": 1,
+            "stream": False,
+        }
+        if effort:
+            body["reasoning_effort"] = effort
+        parsed = _request_json(
+            "POST", f"{root}/chat/completions", api_key, 20.0, body)
+        choices = parsed.get("choices")
+        if not isinstance(choices, list) or not choices:
+            err = parsed.get("error")
+            detail = err.get("message") if isinstance(err, dict) else str(parsed)[:300]
+            raise LLMError("LLM_BAD_RESPONSE", f"模型返回异常：{detail}")
+        message = choices[0].get("message") if isinstance(choices[0], dict) else None
+        reply = str(message.get("content") or "") if isinstance(message, dict) else ""
     latency_ms = int((time.perf_counter() - started) * 1000)
-    reply = ""
-    try:
-        parsed = json.loads(raw.decode("utf-8", errors="replace"))
-        choices = parsed.get("choices") if isinstance(parsed, dict) else None
-        if isinstance(choices, list) and choices:
-            message = choices[0].get("message") if isinstance(choices[0], dict) else None
-            if isinstance(message, dict):
-                reply = str(message.get("content") or "")
-    except (json.JSONDecodeError, ValueError):
-        pass
     return {"ok": True, "latency_ms": latency_ms, "model": model, "reply": reply}
 
 
@@ -409,6 +722,322 @@ def _reasoning_effort(value) -> str:
     return text
 
 
+def _protocol(value) -> str:
+    text = str(value or "chat_completions").strip().lower() or "chat_completions"
+    aliases = {
+        "openai": "chat_completions", "openai_chat": "chat_completions",
+        "chat": "chat_completions", "chat_completion": "chat_completions",
+        "response": "responses", "openai_responses": "responses",
+    }
+    text = aliases.get(text, text)
+    if text not in _API_PROTOCOLS:
+        raise LLMError("LLM_INVALID", "不支持的 API 协议")
+    return text
+
+
+def _responses_tools(tools: list[dict] | None) -> list[dict]:
+    """Chat Completions 的 function 工具定义 → Responses 的扁平格式。"""
+    out: list[dict] = []
+    for raw in tools or []:
+        if not isinstance(raw, dict):
+            continue
+        fn = raw.get("function") if isinstance(raw.get("function"), dict) else raw
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        item = {"type": "function", "name": name}
+        for key in ("description", "parameters", "strict"):
+            if key in fn:
+                item[key] = fn[key]
+        out.append(item)
+    return out
+
+
+def _responses_tool_choice(value):
+    if isinstance(value, dict):
+        fn = value.get("function") if isinstance(value.get("function"), dict) else None
+        if value.get("type") == "function" or fn:
+            name = str((fn or value).get("name") or "")
+            return {"type": "function", "name": name} if name else "auto"
+    return value or "auto"
+
+
+def _responses_input(messages: list[dict]) -> tuple[str, list[dict]]:
+    """把 chat messages 转成 Responses input，并单独提取 system/developer 指令。"""
+    instructions: list[str] = []
+    items: list[dict] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "")
+        content = msg.get("content")
+        if role in ("system", "developer"):
+            if isinstance(content, str) and content.strip():
+                instructions.append(content)
+            continue
+        if role == "tool":
+            items.append({
+                "type": "function_call_output",
+                "call_id": str(msg.get("tool_call_id") or ""),
+                "output": content if isinstance(content, str) else json.dumps(
+                    content, ensure_ascii=False),
+            })
+            continue
+        if role == "assistant":
+            if isinstance(content, str) and content:
+                items.append({"role": "assistant", "content": content})
+            elif isinstance(content, list):
+                items.append({"role": "assistant", "content": content})
+            for call in msg.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                items.append({
+                    "type": "function_call",
+                    "call_id": str(call.get("id") or ""),
+                    "name": str(fn.get("name") or ""),
+                    "arguments": str(fn.get("arguments") or ""),
+                })
+            continue
+        # user / 其他角色：转换多模态 content part 的类型
+        if isinstance(content, list):
+            parts: list[dict] = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = part.get("type")
+                if ptype == "text":
+                    parts.append({"type": "input_text", "text": str(part.get("text") or "")})
+                elif ptype == "image_url":
+                    image = part.get("image_url")
+                    url = image.get("url") if isinstance(image, dict) else image
+                    if url:
+                        image_item = {"type": "input_image", "image_url": str(url)}
+                        if isinstance(image, dict) and image.get("detail"):
+                            image_item["detail"] = image["detail"]
+                        parts.append(image_item)
+                elif ptype in ("input_text", "input_image", "input_file"):
+                    parts.append(part)
+                elif ptype == "file" and isinstance(part.get("file"), dict):
+                    f = part["file"]
+                    file_item = {"type": "input_file"}
+                    for src, dst in (("filename", "filename"), ("file_data", "file_data"),
+                                     ("file_id", "file_id")):
+                        if f.get(src):
+                            file_item[dst] = f[src]
+                    parts.append(file_item)
+                # 其余附件类型 Responses 兼容性不一致，跳过而非让整轮失败
+            items.append({"role": role or "user", "content": parts})
+        else:
+            items.append({"role": role or "user",
+                          "content": str(content or "")})
+    return "\n\n".join(instructions), items
+
+
+def _usage_from_responses(raw_usage: dict) -> dict:
+    usage = dict(raw_usage) if isinstance(raw_usage, dict) else {}
+    if "input_tokens" in usage or "output_tokens" in usage:
+        usage.setdefault("prompt_tokens", int(usage.get("input_tokens") or 0))
+        usage.setdefault("completion_tokens", int(usage.get("output_tokens") or 0))
+        usage.setdefault("total_tokens", int(usage.get("total_tokens") or (
+            usage["prompt_tokens"] + usage["completion_tokens"])))
+    return usage
+
+
+def _parse_responses_output(parsed: dict, model_name: str) -> dict:
+    content_parts: list[str] = []
+    tool_calls: list[dict] = []
+    for item in parsed.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "message":
+            for part in item.get("content") or []:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in ("output_text", "text") and part.get("text"):
+                    content_parts.append(str(part["text"]))
+        elif item.get("type") == "function_call":
+            tool_calls.append({
+                "id": str(item.get("call_id") or item.get("id") or ""),
+                "type": "function",
+                "function": {
+                    "name": str(item.get("name") or ""),
+                    "arguments": str(item.get("arguments") or ""),
+                },
+            })
+    if not content_parts and parsed.get("output_text"):
+        content_parts.append(str(parsed["output_text"]))
+    content = "".join(content_parts)
+    message: dict = {"role": "assistant", "content": content}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    return {
+        "content": content,
+        "tool_calls": tool_calls,
+        "message": message,
+        "model": str(parsed.get("model") or model_name),
+        "usage": _usage_from_responses(parsed.get("usage") or {}),
+        "finish_reason": str(parsed.get("status") or "completed"),
+    }
+
+
+def _responses_body(model_name: str, messages: list[dict], temperature,
+                    max_output_tokens, effort, tools, tool_choice, stream) -> dict:
+    instructions, items = _responses_input(messages)
+    body: dict = {
+        "model": model_name,
+        "input": items,
+        "temperature": temperature,
+        "max_output_tokens": max_output_tokens,
+        "stream": stream,
+    }
+    if instructions:
+        body["instructions"] = instructions
+    if effort:
+        body["reasoning"] = {"effort": effort}
+    if tools:
+        body["tools"] = _responses_tools(tools)
+        body["tool_choice"] = _responses_tool_choice(tool_choice)
+    return body
+
+
+def _responses_call(root: str, key: str, model_name: str, messages: list[dict], *,
+                    temperature, max_output_tokens, effort,
+                    tools=None, tool_choice="auto", timeout=60.0,
+                    stream=False, on_delta=None, on_reasoning=None) -> dict:
+    """Responses API 适配层：输入 chat messages，输出统一 chat completion 结构。"""
+    body = _responses_body(model_name, messages, temperature, max_output_tokens,
+                           effort, tools, tool_choice, stream)
+    url = f"{root}/responses"
+    if not stream:
+        parsed = _request_json("POST", url, key, timeout, body)
+        if parsed.get("error"):
+            err = parsed["error"]
+            detail = err.get("message") if isinstance(err, dict) else str(err)[:300]
+            raise LLMError("LLM_BAD_RESPONSE", f"模型返回异常：{detail}")
+        return _parse_responses_output(parsed, model_name)
+
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="POST", headers={
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+        "Authorization": f"Bearer {key}",
+    })
+    content_parts: list[str] = []
+    tool_acc: dict[str, dict] = {}
+    tool_order: list[str] = []
+    usage: dict = {}
+    response_model = model_name
+    finish_reason = ""
+    completed_response: dict = {}
+    try:
+        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout))) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith(":") or line.startswith("event:"):
+                    continue
+                if line.startswith("data:"):
+                    line = line[5:].lstrip()
+                if not line or line == "[DONE]":
+                    continue
+                try:
+                    event = json.loads(line)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                etype = str(event.get("type") or "")
+                if etype in ("error", "response.failed"):
+                    err = event.get("error") or (event.get("response") or {}).get("error")
+                    detail = err.get("message") if isinstance(err, dict) else str(err or event)[:300]
+                    raise LLMError("LLM_BAD_RESPONSE", f"模型流式响应失败：{detail}")
+                if etype == "response.output_text.delta":
+                    piece = str(event.get("delta") or "")
+                    if piece:
+                        content_parts.append(piece)
+                        if on_delta is not None:
+                            on_delta(piece)
+                elif etype == "response.reasoning_summary_text.delta":
+                    piece = str(event.get("delta") or "")
+                    if piece and on_reasoning is not None:
+                        on_reasoning(piece)
+                elif etype == "response.output_item.added":
+                    item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                    if item.get("type") == "function_call":
+                        item_id = str(item.get("id") or event.get("item_id") or uuid.uuid4().hex)
+                        if item_id not in tool_acc:
+                            tool_order.append(item_id)
+                            tool_acc[item_id] = {
+                                "id": str(item.get("call_id") or item.get("id") or ""),
+                                "name": str(item.get("name") or ""),
+                                "arguments": str(item.get("arguments") or ""),
+                            }
+                elif etype == "response.function_call_arguments.delta":
+                    item_id = str(event.get("item_id") or "")
+                    acc = tool_acc.get(item_id)
+                    if acc is None:
+                        acc = {"id": item_id, "name": "", "arguments": ""}
+                        tool_acc[item_id] = acc
+                        tool_order.append(item_id)
+                    acc["arguments"] += str(event.get("delta") or "")
+                elif etype == "response.output_item.done":
+                    item = event.get("item") if isinstance(event.get("item"), dict) else {}
+                    if item.get("type") == "function_call":
+                        item_id = str(item.get("id") or event.get("item_id") or "")
+                        acc = tool_acc.setdefault(item_id, {
+                            "id": "", "name": "", "arguments": ""})
+                        if item_id not in tool_order:
+                            tool_order.append(item_id)
+                        acc["id"] = str(item.get("call_id") or item.get("id") or acc["id"])
+                        acc["name"] = str(item.get("name") or acc["name"])
+                        # done 携带完整参数，直接覆盖分片，避免重复拼接
+                        acc["arguments"] = str(item.get("arguments") or acc["arguments"])
+                elif etype == "response.completed":
+                    completed_response = event.get("response") if isinstance(
+                        event.get("response"), dict) else {}
+                    usage = _usage_from_responses(completed_response.get("usage") or {})
+                    response_model = str(completed_response.get("model") or response_model)
+                    finish_reason = str(completed_response.get("status") or "completed")
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", errors="replace")[:500]
+        except Exception:  # noqa: BLE001
+            pass
+        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
+    except urllib.error.URLError as e:
+        raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
+    except (OSError, ValueError) as e:
+        raise LLMError("LLM_NETWORK_ERROR", f"流式读取模型响应失败：{e}") from None
+
+    # 某些兼容上游只在 completed.response 给完整 output；仅在未收到增量时补全
+    if completed_response and not content_parts and not tool_acc:
+        parsed = _parse_responses_output(completed_response, model_name)
+        content_parts.append(parsed["content"])
+        tool_calls = parsed["tool_calls"]
+    else:
+        tool_calls = [{
+            "id": tool_acc[item_id]["id"],
+            "type": "function",
+            "function": {
+                "name": tool_acc[item_id]["name"],
+                "arguments": tool_acc[item_id]["arguments"],
+            },
+        } for item_id in tool_order if item_id in tool_acc]
+    content = "".join(content_parts)
+    message: dict = {"role": "assistant", "content": content}
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    return {
+        "content": content,
+        "tool_calls": tool_calls,
+        "message": message,
+        "model": response_model,
+        "usage": usage,
+        "finish_reason": finish_reason or "completed",
+    }
+
+
 def chat(
     prompt: str,
     system_prompt: str = "",
@@ -419,6 +1048,7 @@ def chat(
     max_tokens: int | None = None,
     max_input_tokens: int | None = None,
     reasoning_effort: str = "",
+    protocol: str = "chat_completions",
     timeout: float = 60.0,
     attachments: list[dict] | None = None,
 ) -> dict:
@@ -451,6 +1081,12 @@ def chat(
         for att in atts:
             parts.extend(_attachment_parts(att, timeout))
         messages.append({"role": "user", "content": parts})
+    if _protocol(protocol) == "responses":
+        return _responses_call(
+            root, key, model_name, messages,
+            temperature=temp, max_output_tokens=tokens, effort=effort,
+            timeout=timeout, stream=False,
+        )
     body = {
         "model": model_name,
         "messages": messages,
@@ -488,11 +1124,12 @@ def chat_completion(
     max_tokens: int | None = None,
     max_input_tokens: int | None = None,
     reasoning_effort: str = "",
+    protocol: str = "chat_completions",
     tools: list[dict] | None = None,
     tool_choice: str = "auto",
     timeout: float = 60.0,
 ) -> dict:
-    """多轮对话（支持工具调用）：POST /chat/completions，不启用流式。
+    """多轮对话（支持工具调用），默认 POST /chat/completions，不启用流式。
 
     返回 {content, tool_calls, message, model, usage, finish_reason}；
     message 原样保留，便于把 assistant 的 tool_calls 放回 messages 继续对话。
@@ -505,6 +1142,12 @@ def chat_completion(
     tokens = 2048 if max_tokens is None else _coerce("max_tokens", max_tokens)
     input_tokens = _optional_positive_int("max_input_tokens", max_input_tokens)
     effort = _reasoning_effort(reasoning_effort)
+    if _protocol(protocol) == "responses":
+        return _responses_call(
+            root, key, model_name, messages,
+            temperature=temp, max_output_tokens=tokens, effort=effort,
+            tools=tools, tool_choice=tool_choice, timeout=timeout, stream=False,
+        )
     body = {
         "model": model_name,
         "messages": messages,
@@ -541,10 +1184,196 @@ def chat_completion(
     }
 
 
+def chat_completion_stream(
+    messages: list[dict],
+    *,
+    on_delta=None,
+    on_reasoning=None,
+    model: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    max_input_tokens: int | None = None,
+    reasoning_effort: str = "",
+    protocol: str = "chat_completions",
+    tools: list[dict] | None = None,
+    tool_choice: str = "auto",
+    timeout: float = 60.0,
+) -> dict:
+    """流式多轮对话（支持工具调用分片合并），返回与 chat_completion 相同的结构。
+
+    on_delta(text) 只回调正文 content 增量；on_reasoning(text) 回调思考增量
+    （上游返回 reasoning_content / Responses reasoning summary 时），二者不混入最终回答。
+    tool_calls 按 index 合并 id/name/arguments，保证多轮工具调用可继续放回 messages。
+    """
+    if not isinstance(messages, list) or not messages:
+        raise LLMError("LLM_EMPTY_MESSAGES", "messages 不能为空")
+    root, key, model_name = _resolve_remote(base_url, api_key, model)
+    temp = 0.7 if temperature is None else _coerce("temperature", temperature)
+    tokens = 2048 if max_tokens is None else _coerce("max_tokens", max_tokens)
+    input_tokens = _optional_positive_int("max_input_tokens", max_input_tokens)
+    effort = _reasoning_effort(reasoning_effort)
+    if _protocol(protocol) == "responses":
+        return _responses_call(
+            root, key, model_name, messages,
+            temperature=temp, max_output_tokens=tokens, effort=effort,
+            tools=tools, tool_choice=tool_choice, timeout=timeout, stream=True,
+            on_delta=on_delta, on_reasoning=on_reasoning,
+        )
+    body = {
+        "model": model_name,
+        "messages": messages,
+        "temperature": temp,
+        "max_tokens": tokens,
+        "stream": True,
+    }
+    if input_tokens:
+        body["max_input_tokens"] = input_tokens
+    if effort:
+        body["reasoning_effort"] = effort
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = tool_choice or "auto"
+
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{root}/chat/completions",
+        data=data,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+            "Authorization": f"Bearer {key}",
+        },
+    )
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    tool_acc: dict[int, dict] = {}
+    usage: dict = {}
+    finish_reason = ""
+    response_model = model_name
+    saw_event = False
+    try:
+        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout))) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or line.startswith(":") or line.startswith("event:"):
+                    continue
+                if line.startswith("data:"):
+                    line = line[5:].lstrip()
+                if not line:
+                    continue
+                if line == "[DONE]":
+                    break
+                try:
+                    parsed = json.loads(line)
+                except (json.JSONDecodeError, ValueError):
+                    # 个别兼容实现会在 SSE 中夹非 JSON 注释/心跳，忽略即可
+                    continue
+                if not isinstance(parsed, dict):
+                    continue
+                saw_event = True
+                if parsed.get("error"):
+                    err = parsed.get("error")
+                    detail = err.get("message") if isinstance(err, dict) else str(err)[:300]
+                    raise LLMError("LLM_BAD_RESPONSE", f"模型返回异常：{detail}")
+                if parsed.get("model"):
+                    response_model = str(parsed["model"])
+                raw_usage = parsed.get("usage")
+                if isinstance(raw_usage, dict):
+                    usage = raw_usage
+                choices = parsed.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    continue
+                choice = choices[0] if isinstance(choices[0], dict) else {}
+                if choice.get("finish_reason"):
+                    finish_reason = str(choice["finish_reason"])
+                delta = choice.get("delta")
+                if not isinstance(delta, dict):
+                    # 少数兼容服务流式仍发 message
+                    delta = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+                piece = delta.get("content")
+                if isinstance(piece, list):
+                    piece = "".join(
+                        str(part.get("text") or "")
+                        for part in piece
+                        if isinstance(part, dict)
+                    )
+                if isinstance(piece, str) and piece:
+                    content_parts.append(piece)
+                    if on_delta is not None:
+                        on_delta(piece)
+                # DeepSeek 等兼容上游在流式 delta 里带 reasoning_content（思考增量）
+                reasoning_piece = delta.get("reasoning_content")
+                if isinstance(reasoning_piece, list):
+                    reasoning_piece = "".join(
+                        str(part.get("text") or "")
+                        for part in reasoning_piece
+                        if isinstance(part, dict)
+                    )
+                if isinstance(reasoning_piece, str) and reasoning_piece:
+                    reasoning_parts.append(reasoning_piece)
+                    if on_reasoning is not None:
+                        on_reasoning(reasoning_piece)
+                for raw_call in delta.get("tool_calls") or []:
+                    if not isinstance(raw_call, dict):
+                        continue
+                    try:
+                        index = int(raw_call.get("index", 0))
+                    except (TypeError, ValueError):
+                        index = 0
+                    acc = tool_acc.setdefault(index, {
+                        "id": "", "type": "function",
+                        "function": {"name": "", "arguments": ""},
+                    })
+                    if raw_call.get("id"):
+                        acc["id"] = str(raw_call["id"])
+                    if raw_call.get("type"):
+                        acc["type"] = str(raw_call["type"])
+                    fn = raw_call.get("function")
+                    if isinstance(fn, dict):
+                        if fn.get("name"):
+                            acc["function"]["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            acc["function"]["arguments"] += str(fn["arguments"])
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", errors="replace")[:500]
+        except Exception:  # noqa: BLE001
+            pass
+        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
+    except urllib.error.URLError as e:
+        raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
+    except (OSError, ValueError) as e:
+        raise LLMError("LLM_NETWORK_ERROR", f"流式读取模型响应失败：{e}") from None
+
+    if not saw_event and not content_parts and not tool_acc:
+        raise LLMError("LLM_BAD_RESPONSE", "模型流式响应为空")
+    content = "".join(content_parts)
+    reasoning_text = "".join(reasoning_parts)
+    tool_calls = [tool_acc[i] for i in sorted(tool_acc)]
+    message: dict = {"role": "assistant", "content": content}
+    if reasoning_text:
+        message["reasoning_content"] = reasoning_text
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    return {
+        "content": content,
+        "tool_calls": tool_calls,
+        "message": message,
+        "model": response_model,
+        "usage": usage,
+        "finish_reason": finish_reason,
+    }
+
+
 def _api_root(base_url: str) -> str:
     """把不同的 OpenAI 兼容路径统一还原成接口根地址。"""
     base = str(base_url or "").strip().rstrip("/")
-    for suffix in ("/chat/completions", "/images/generations", "/audio/speech", "/videos"):
+    for suffix in ("/chat/completions", "/responses", "/images/generations",
+                   "/audio/speech", "/videos"):
         if base.endswith(suffix):
             return base[: -len(suffix)]
     return base

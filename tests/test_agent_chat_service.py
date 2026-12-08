@@ -6,11 +6,14 @@
   - 附件：合法上传文件通过，越界路径/超量被拒绝
   - 调试上下文：自动使用 debug 会话，系统提示词包含节点任务提示词
   - 会话重置与选项校验
+  - 过程明细 work.detail（思考/工具/正文）随助手消息落盘
 """
 from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -109,6 +112,99 @@ def test_chat_uses_workspace_default(profile, monkeypatch):
     assert workspace == (
         workflow_service.project_root() / "data" / "workspaces" / "agents" / profile["id"]
     )
+
+
+def test_manual_approval_allows_and_emits_events(profile, monkeypatch):
+    calls: list = []
+    events: list[tuple[str, dict]] = []
+    _fake_run(monkeypatch, calls)
+
+    def fake_run(data, **kwargs):
+        before = kwargs["before_tool"]
+        # 安全工具不应触发审批
+        safe = before({"kind": "builtin", "name": "read_file", "builtin": "read_file"},
+                      "read_file", {"path": "a.txt"})
+        assert safe == {"approved": True}
+
+        def decide():
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                with agent_chat_service._approvals_lock:
+                    pending = next(iter(agent_chat_service._pending_approvals.values()), None)
+                if pending is not None:
+                    with agent_chat_service._approvals_lock:
+                        pid = next(iter(agent_chat_service._pending_approvals))
+                    agent_chat_service.resolve_approval(pid, True, request_id="req-a")
+                    return
+                time.sleep(0.01)
+            raise AssertionError("审批请求未出现")
+
+        threading.Thread(target=decide, daemon=True).start()
+        decision = before(
+            {"kind": "builtin", "name": "run_command", "builtin": "run_command"},
+            "run_command", {"command": "echo hi"})
+        assert decision == {"approved": True}
+        return {"content": "已执行", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    result = agent_chat_service.chat(
+        profile["id"], "执行", options={"mode": "manual"}, request_id="req-a",
+        event_sink=lambda name, payload: events.append((name, payload)))
+    assert result["reply"] == "已执行"
+    names = [name for name, _ in events]
+    assert "approval_request" in names
+    assert "approval_resolved" in names
+    resolved = [p for n, p in events if n == "approval_resolved"][0]
+    assert resolved["approved"] is True
+    assert not agent_chat_service._pending_approvals
+
+
+def test_manual_approval_rejection_returns_reason(profile, monkeypatch):
+    def fake_run(data, **kwargs):
+        before = kwargs["before_tool"]
+
+        def decide():
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                with agent_chat_service._approvals_lock:
+                    ids = list(agent_chat_service._pending_approvals)
+                if ids:
+                    agent_chat_service.resolve_approval(ids[0], False)
+                    return
+                time.sleep(0.01)
+
+        threading.Thread(target=decide, daemon=True).start()
+        decision = before(
+            {"kind": "browser", "name": "browser_click", "browser": "browser_click"},
+            "browser_click", {"selector": "#x"})
+        assert decision["approved"] is False
+        assert "拒绝" in decision["reason"]
+        return {"content": "未执行", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    agent_chat_service.chat(profile["id"], "点击", options={"mode": "manual"})
+    assert not agent_chat_service._pending_approvals
+
+
+def test_auto_mode_bypasses_approval(profile, monkeypatch):
+    def fake_run(data, **kwargs):
+        before = kwargs["before_tool"]
+        decision = before(
+            {"kind": "builtin", "name": "write_file", "builtin": "write_file"},
+            "write_file", {"path": "a.txt", "content": "x"})
+        assert decision == {"approved": True}
+        assert not agent_chat_service._pending_approvals
+        return {"content": "done", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    result = agent_chat_service.chat(profile["id"], "写", options={"mode": "auto"})
+    assert result["reply"] == "done"
+
+
+def test_invalid_chat_mode_rejected(profile):
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service.chat(profile["id"], "hi", options={"mode": "yolo"})
+    assert ei.value.code == "AGENT_CHAT_OPTION_INVALID"
 
 
 def test_chat_rejects_empty_message(profile):
@@ -270,3 +366,304 @@ def test_list_sessions_missing_agent(iso_root):
     with pytest.raises(agent_profile_service.AgentProfileError) as ei:
         agent_chat_service.list_sessions("missing")
     assert ei.value.code == "AGENT_NOT_FOUND"
+
+
+def test_chat_merges_request_skills(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    # profile 预置一个技能
+    agent_profile_service.save_agent({**profile, "skills": ["base-skill"]})
+
+    agent_chat_service.chat(profile["id"], "hi", skills=["req-skill", "base-skill"])
+
+    skills = calls[-1]["data"]["skills"]
+    # 保留 profile 顺序，追加请求独有项，去重
+    assert skills == ["base-skill", "req-skill"]
+    # 未传 skills 时保持 profile 原样
+    calls.clear()
+    agent_chat_service.chat(profile["id"], "hi")
+    assert calls[-1]["data"]["skills"] == ["base-skill"]
+
+
+def test_chat_injects_context_files(profile, monkeypatch, iso_root):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    workspace = iso_root / "data" / "workspaces" / "agents" / profile["id"]
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "note.txt").write_text("引用文件内容 ABC", encoding="utf-8")
+
+    agent_chat_service.chat(profile["id"], "hi", context_files=["note.txt"])
+
+    system_prompt = calls[-1]["data"]["system_prompt"]
+    assert "引用文件内容 ABC" in system_prompt
+    assert "note.txt" in system_prompt
+
+
+def test_chat_context_files_reject_traversal(profile, monkeypatch, iso_root):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    # 先建出工作区目录（默认目录需存在，_context_files_root 才返回根）
+    workspace = iso_root / "data" / "workspaces" / "agents" / profile["id"]
+    workspace.mkdir(parents=True, exist_ok=True)
+    # 越界路径不应读取项目外文件，也不应抛错，只给一行说明
+    agent_chat_service.chat(profile["id"], "hi", context_files=["../../secret.txt"])
+    system_prompt = calls[-1]["data"]["system_prompt"]
+    assert "secret.txt" in system_prompt
+    assert "无法读取" in system_prompt
+
+
+def test_chat_context_files_dir_summary(profile, monkeypatch, iso_root):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    workspace = iso_root / "data" / "workspaces" / "agents" / profile["id"]
+    (workspace / "sub").mkdir(parents=True, exist_ok=True)
+    (workspace / "sub" / "a.md").write_text("# 标题", encoding="utf-8")
+
+    agent_chat_service.chat(profile["id"], "hi", context_files=["sub"])
+
+    system_prompt = calls[-1]["data"]["system_prompt"]
+    assert "### 文件夹：sub" in system_prompt
+    assert "a.md" in system_prompt
+    assert "标题" in system_prompt
+
+
+def test_context_files_block_empty(iso_root):
+    assert agent_chat_service._context_files_block([], "some/root") == ""
+    assert agent_chat_service._context_files_block(None, "some/root") == ""
+    # 无效工作区根返回空
+    assert agent_chat_service._context_files_block(["a.txt"], "") == ""
+
+
+def test_chat_model_override_uses_entry_connection(profile, monkeypatch):
+    """options.model 指定模型条目 ID 时，改用该条目的连接与生成参数。"""
+    added = llm_service.add_model({
+        "name": "备用模型", "model": "backup-model",
+        "base_url": "https://backup.example.com/v1", "api_key": "sk-backup",
+        "protocol": "responses", "max_tokens": 2048, "reasoning_effort": "high",
+    })
+    entry_id = next(m["id"] for m in added["models"] if m.get("model") == "backup-model")
+
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "hi", options={"model": entry_id})
+
+    data = calls[-1]["data"]
+    assert data["model"] == "backup-model"
+    assert data["base_url"] == "https://backup.example.com/v1"
+    assert data["api_key"] == "sk-backup"
+    assert data["protocol"] == "responses"
+    # 思考等级未显式指定时跟随所选模型条目
+    assert data["reasoning_effort"] == "high"
+
+    # 请求级 reasoning_effort 优先于模型条目
+    calls.clear()
+    agent_chat_service.chat(profile["id"], "hi",
+                            options={"model": entry_id, "reasoning_effort": "low"})
+    assert calls[-1]["data"]["reasoning_effort"] == "low"
+
+    # 非法模型 ID：退回当前激活模型，不报错
+    calls.clear()
+    agent_chat_service.chat(profile["id"], "hi", options={"model": "not-exist"})
+    assert calls[-1]["data"]["model"] == "test-model"
+
+
+def test_chat_options_reject_bad_model_field(profile, monkeypatch):
+    _fake_run(monkeypatch, [])
+    with pytest.raises(agent_chat_service.AgentChatError) as e:
+        agent_chat_service.chat(profile["id"], "hi", options={"model": 123})
+    assert e.value.code == "AGENT_CHAT_OPTION_INVALID"
+
+
+def test_chat_emits_stream_deltas_and_done(profile, monkeypatch):
+    events: list[tuple[str, dict]] = []
+
+    def fake_run(data, **kwargs):
+        assert kwargs["stream"] is True
+        event_fn = kwargs["event_fn"]
+        event_fn({"event": "round_start", "round": 1})
+        event_fn({"event": "model_delta", "round": 1, "text": "你"})
+        event_fn({"event": "model_delta", "round": 1, "text": "好"})
+        event_fn({"event": "model_end", "round": 1, "duration_ms": 5})
+        event_fn({"event": "tool_start", "round": 1, "name": "read_file"})
+        return {"content": "你好", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+
+    result = agent_chat_service.chat(
+        profile["id"], "hi", request_id="req-1",
+        event_sink=lambda event, payload: events.append((event, payload)),
+    )
+    assert result["reply"] == "你好"
+    names = [name for name, _ in events]
+    assert names[0] == "start"
+    assert "delta" in names
+    assert "step" in names
+    assert names[-1] == "done"
+    delta_text = "".join(p["text"] for name, p in events if name == "delta")
+    assert delta_text == "你好"
+    for _, payload in events:
+        assert payload["request_id"] == "req-1"
+        assert payload["agent_id"] == profile["id"]
+
+
+def test_chat_emits_reasoning_stream_and_persists_work_meta(profile, monkeypatch):
+    events: list[tuple[str, dict]] = []
+
+    def fake_run(data, **kwargs):
+        event_fn = kwargs["event_fn"]
+        event_fn({"event": "round_start", "round": 1})
+        event_fn({"event": "reasoning_delta", "round": 1, "text": "先看看文件"})
+        event_fn({"event": "reasoning_delta", "round": 1, "text": "再读一下"})
+        event_fn({"event": "tool_start", "round": 1, "name": "read_file",
+                  "args": {"path": "a.txt"}})
+        event_fn({"event": "tool_end", "round": 1, "name": "read_file",
+                  "duration_ms": 12, "result_chars": 40,
+                  "result_preview": "文件内容"})
+        event_fn({"event": "model_delta", "round": 1, "text": "已读完"})
+        event_fn({"event": "agent_end", "duration_ms": 300,
+                  "usage": {"total_tokens": 42}})
+        return {"content": "已读完", "steps": [
+            {"type": "tool", "name": "read_file"},
+        ], "usage": {"total_tokens": 42}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    result = agent_chat_service.chat(
+        profile["id"], "hi", request_id="req-r",
+        event_sink=lambda event, payload: events.append((event, payload)),
+    )
+    # 思考增量独立成 reasoning 事件，不混入正文 delta
+    reasoning_text = "".join(p["text"] for n, p in events if n == "reasoning")
+    assert reasoning_text == "先看看文件再读一下"
+    delta_text = "".join(p["text"] for n, p in events if n == "delta")
+    assert "先看看" not in delta_text
+    # 工具详情字段随 step 事件下发（参数 + 结果预览）
+    tool_start = next(p for n, p in events if n == "step" and p.get("event") == "tool_start")
+    assert tool_start["args"] == {"path": "a.txt"}
+    tool_end = next(p for n, p in events if n == "step" and p.get("event") == "tool_end")
+    assert tool_end["result_preview"] == "文件内容"
+    done = next(p for n, p in events if n == "done")
+    assert done["work"]["tools"] == ["read_file"]
+    assert done["work"]["duration_ms"] == 300
+    # 工作记录随助手消息落盘，历史回看可渲染折叠摘要
+    saved = agent_chat_service.get_session(profile["id"], "main")
+    last = saved["messages"][-1]
+    assert last["role"] == "assistant"
+    assert last.get("work", {}).get("tools") == ["read_file"]
+    assert result["work"]["tools"] == ["read_file"]
+
+
+def test_chat_persists_work_detail(profile, monkeypatch):
+    """Agent 对话过程明细（thinking/tool/text）随助手消息落盘到 work.detail。"""
+    events: list[tuple[str, dict]] = []
+
+    def fake_run(data, **kwargs):
+        event_fn = kwargs["event_fn"]
+        event_fn({"event": "round_start", "round": 1})
+        # 思考超 4000 字符（"思考内容"*1200=4800，应被截断到 4000）
+        event_fn({"event": "reasoning_delta", "round": 1, "text": "思考内容" * 1200})
+        event_fn({"event": "model_delta", "round": 1, "text": "我来读取文件"})
+        event_fn({"event": "model_end", "round": 1})
+        # 一轮模型先输出正文 + 发起工具调用，随后工具执行（事件到达顺序）
+        event_fn({"event": "tool_start", "round": 1, "name": "builtin:list_files",
+                  "args": {"recursive": True}})
+        event_fn({"event": "tool_end", "round": 1, "name": "builtin:list_files",
+                  "result_preview": "[...]", "result_chars": 120, "duration_ms": 42})
+        # 第二轮：正文 + 最终回答
+        event_fn({"event": "round_start", "round": 2})
+        event_fn({"event": "model_delta", "round": 2, "text": "已完成"})
+        event_fn({"event": "model_end", "round": 2})
+        event_fn({"event": "agent_end", "duration_ms": 1234,
+                  "usage": {"total_tokens": 100}})
+        return {"content": "已完成", "steps": [
+            {"type": "tool", "name": "builtin:list_files"},
+        ], "usage": {"total_tokens": 100}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    result = agent_chat_service.chat(
+        profile["id"], "hi", request_id="req-d",
+        event_sink=lambda event, payload: events.append((event, payload)),
+    )
+
+    # 助手消息 work.detail 包含思考 / 工具 / 正文 三类明细
+    detail = result["work"]["detail"]
+    kinds = [d["kind"] for d in detail]
+    assert kinds.count("thinking") == 1
+    assert kinds.count("tool") == 1
+    assert kinds.count("text") == 2  # round1 正文 + round2 正文
+
+    thinking = detail[kinds.index("thinking")]
+    assert thinking["round"] == 1
+    # 输入 4800 字符，被截断到 4000 上限
+    assert len(thinking["text"]) == 4000
+
+    tool = detail[kinds.index("tool")]
+    assert tool["name"] == "builtin:list_files"
+    assert tool["status"] == "done"
+    assert tool["result_preview"] == "[...]"
+    assert tool["result_chars"] == 120
+    assert tool["duration_ms"] == 42
+    assert '"recursive": true' in tool["args"]
+
+    texts = [d for d in detail if d["kind"] == "text"]
+    assert texts[0]["round"] == 1 and texts[0]["content"] == "我来读取文件"
+    assert texts[1]["round"] == 2 and texts[1]["content"] == "已完成"
+
+    # 明细随助手消息落盘到会话文件
+    saved = agent_chat_service.get_session(profile["id"], "main")
+    last = saved["messages"][-1]
+    assert last["role"] == "assistant"
+    saved_kinds = [d["kind"] for d in last["work"]["detail"]]
+    assert saved_kinds.count("thinking") == 1
+    assert saved_kinds.count("tool") == 1
+    assert saved_kinds.count("text") == 2
+
+
+def test_chat_without_event_sink_keeps_non_stream(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "hi")
+    assert calls[-1]["stream"] is False
+    assert calls[-1]["event_fn"] is None
+
+
+def test_chat_messages_have_ts_field(profile, monkeypatch):
+    """落盘后会话文件中 user / assistant 消息各含非空 ts 字段（ISO 时间戳）。"""
+    _fake_run(monkeypatch, [])
+    agent_chat_service.chat(profile["id"], "hi")
+
+    path = agent_chat_service.session_path(profile["id"], "main")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    user_msg = next(m for m in data["messages"] if m["role"] == "user")
+    assistant_msg = next(m for m in data["messages"] if m["role"] == "assistant")
+    assert user_msg["ts"], "user 消息缺少 ts"
+    assert assistant_msg["ts"], "assistant 消息缺少 ts"
+    # 非空 ISO 字符串（含 T 分隔符，UTC 时间戳）
+    assert "T" in user_msg["ts"]
+    assert "T" in assistant_msg["ts"]
+
+
+def test_load_session_old_format_without_ts(profile, monkeypatch):
+    """旧会话 JSON 消息无 ts 字段时 _load_session / get_session 不报错、原样返回。"""
+    # 直接写一个无 ts 的旧格式会话文件
+    folder = agent_profile_service.sessions_dir(profile["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    old_data = {
+        "version": 1,
+        "session_id": "old",
+        "messages": [
+            {"role": "user", "content": "旧消息"},
+            {"role": "assistant", "content": "旧回复"},
+        ],
+        "updated_at": "2025-01-01T00:00:00+00:00",
+    }
+    (folder / "old.json").write_text(
+        json.dumps(old_data, ensure_ascii=False), encoding="utf-8")
+
+    session = agent_chat_service.get_session(profile["id"], "old")
+    assert len(session["messages"]) == 2
+    assert session["messages"][0] == {"role": "user", "content": "旧消息"}
+    assert session["messages"][1] == {"role": "assistant", "content": "旧回复"}
+    # 确认旧消息上没有被强制补写 ts
+    assert "ts" not in session["messages"][0]
+    assert "ts" not in session["messages"][1]
+

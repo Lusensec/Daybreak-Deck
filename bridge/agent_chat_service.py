@@ -7,8 +7,9 @@
   - 历史只保存 user / assistant 文本与附件名，不落 base64 或工具原始输出；
   - 每轮把历史交给 agent_service.run_agent(history=...)，模型即可续接上下文。
 
-工具默认自动执行；options.readonly=True 时过滤命令、写文件与浏览器写操作，
-只保留读取/查询类工具，用于「只看不动」的场景。
+工具默认手动审批：执行命令、写文件与浏览器写操作需用户逐次确认；
+options.mode="auto" 时全部直接执行。安全的读取/查询类工具始终直接运行。
+options.readonly=True 仍保留给旧客户端：直接过滤所有写操作。
 
 错误码：
   AGENT_CHAT_MESSAGE_EMPTY / AGENT_CHAT_MESSAGE_TOO_LONG / AGENT_CHAT_OPTION_INVALID /
@@ -20,6 +21,9 @@ import json
 import os
 import re
 import tempfile
+import threading
+import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -30,6 +34,11 @@ _MAX_MESSAGE = 8000
 _MAX_HISTORY = 40
 _MAX_SESSION_ID = 96
 _MAX_ATTACHMENTS = 4
+_MAX_CONTEXT_FILES = 10
+_CONTEXT_FILE_BYTES = 32768
+_CONTEXT_DIR_ENTRIES = 50
+_CONTEXT_TOTAL_CHARS = 60000
+_STREAM_FLUSH_SECONDS = 0.05
 _DEFAULT_TIMEOUT = 300.0
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,96}$")
 _MAIN_SESSION = "main"
@@ -44,12 +53,49 @@ _READONLY_BLOCKED_TOOLS = frozenset({
     "browser:browser_click", "browser:browser_input", "browser:browser_js",
 })
 
+# 工作记录落盘（work.detail）字段上限：思考全文 / 正文 / 工具参数 / 整个 work_meta
+_DETAIL_THINKING_CHARS = 4000
+_DETAIL_TEXT_CHARS = 2000
+_DETAIL_ARGS_CHARS = 500
+_WORK_META_MAX_CHARS = 20480
+
+# 手动审批模式下需逐次确认的危险工具（registry 中的全名）
+_APPROVAL_REQUIRED_TOOLS = _READONLY_BLOCKED_TOOLS
+
+# pending_id -> _Approval；进程内即可，RPC 与 Agent 工作线程共享
+_approvals_lock = threading.Lock()
+_pending_approvals: dict[str, dict] = {}
+_APPROVAL_WAIT_SECONDS = 600.0
+
+
+def resolve_approval(pending_id: str, approved: bool, request_id: str = "") -> dict:
+    """用户在前端点击同意/拒绝；唤醒正在等待的 Agent 工具调用。"""
+    pid = str(pending_id or "").strip()
+    with _approvals_lock:
+        item = _pending_approvals.get(pid)
+        if item is None:
+            raise AgentChatError("AGENT_APPROVAL_NOT_FOUND", "审批请求不存在或已处理")
+        if request_id and item.get("request_id") != request_id:
+            raise AgentChatError("AGENT_APPROVAL_MISMATCH", "审批请求与当前对话不匹配")
+        if item.get("resolved"):
+            raise AgentChatError("AGENT_APPROVAL_RESOLVED", "该审批请求已处理")
+        item["resolved"] = True
+        item["approved"] = bool(approved)
+        item["event"].set()
+    return {"ok": True, "pending_id": pid, "approved": bool(approved)}
+
 _ATTACHMENT_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
 _ATTACHMENT_TEXT_EXTS = frozenset({".txt", ".md", ".json", ".csv", ".yaml", ".yml", ".log"})
 _ATTACHMENT_DOC_EXTS = frozenset({
     ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
 })
 _ATTACHMENT_EXTS = _ATTACHMENT_IMAGE_EXTS | _ATTACHMENT_TEXT_EXTS | _ATTACHMENT_DOC_EXTS
+
+# @ 引用文件夹时，为「小文本文件」内联摘要的扩展名白名单
+_CONTEXT_TEXT_EXTS = frozenset({
+    ".txt", ".md", ".json", ".csv", ".yaml", ".yml", ".log", ".py", ".js",
+    ".ts", ".tsx", ".jsx", ".html", ".css", ".ini", ".toml", ".xml",
+})
 
 
 class AgentChatError(Exception):
@@ -191,9 +237,17 @@ def reset_session(agent_id: str, session_id: str = "") -> dict:
 # ---------------------------------------------------------------- 选项与附件
 def _normalize_options(raw) -> dict:
     if raw is None:
-        return {"readonly": False, "reasoning_effort": ""}
+        return {"mode": "manual", "readonly": False, "reasoning_effort": "", "model": ""}
     if not isinstance(raw, dict):
         raise AgentChatError("AGENT_CHAT_OPTION_INVALID", "options 必须是对象")
+    # 旧客户端只传 readonly：False 时保持旧的直接执行语义；新客户端显式传 mode。
+    if "mode" in raw:
+        mode = str(raw.get("mode") or "manual").strip().lower()
+        if mode not in {"manual", "auto"}:
+            raise AgentChatError(
+                "AGENT_CHAT_OPTION_INVALID", "mode 必须是 manual / auto 之一")
+    else:
+        mode = "auto" if not bool(raw.get("readonly")) else "manual"
     readonly = bool(raw.get("readonly")) if "readonly" in raw else False
     effort = str(raw.get("reasoning_effort") or "").strip().lower()
     if effort and effort not in llm_service._REASONING_EFFORTS:
@@ -201,7 +255,16 @@ def _normalize_options(raw) -> dict:
             "AGENT_CHAT_OPTION_INVALID",
             "reasoning_effort 必须是 " + " / ".join(llm_service._REASONING_EFFORTS) + " 之一",
         )
-    return {"readonly": readonly, "reasoning_effort": effort}
+    # 请求级模型切换：传模型条目 ID（llm.list 的 id），空串表示沿用全局激活模型
+    raw_model = raw.get("model")
+    if raw_model is not None and raw_model != "" and not isinstance(raw_model, str):
+        raise AgentChatError(
+            "AGENT_CHAT_OPTION_INVALID", "options.model 必须是模型条目 ID（字符串）")
+    model_override = str(raw_model or "").strip()[:64]
+    return {
+        "mode": mode, "readonly": readonly,
+        "reasoning_effort": effort, "model": model_override,
+    }
 
 
 def _attachment_type(path: Path) -> str:
@@ -297,11 +360,128 @@ def _context_text(context) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------- 请求级技能 / 引用文件
+def _merge_skills(profile_skills, request_skills) -> list:
+    """请求技能并入 profile 技能：保留 profile 顺序，追加请求独有的技能，去重。
+
+    合并结果写回 data["skills"]，_skill_prompt 与 skill_load 工具的允许集随之生效。"""
+    base = [str(s).strip() for s in (profile_skills or []) if str(s).strip()]
+    seen = set(base)
+    merged = list(base)
+    for s in (request_skills or []):
+        text = str(s).strip()
+        if text and text not in seen:
+            seen.add(text)
+            merged.append(text)
+    return merged
+
+
+def _context_files_root(workspace_root) -> Path | None:
+    """把 profile 工作区（相对/绝对）解析成项目根下的绝对目录；无效返回 None。"""
+    raw = str(workspace_root or "").strip()
+    if not raw:
+        return None
+    root = Path(raw).expanduser()
+    if not root.is_absolute():
+        root = workflow_service.project_root() / root
+    try:
+        root = root.resolve()
+    except OSError:
+        return None
+    return root if root.is_dir() else None
+
+
+def _read_context_file(target: Path) -> str:
+    """读取引用文件内容：二进制/越限只给一行说明，文本按上限截断。"""
+    try:
+        raw = target.open("rb").read(_CONTEXT_FILE_BYTES + 1)
+    except OSError as e:
+        return f"（文件读取失败：{e}）"
+    size = target.stat().st_size
+    if b"\x00" in raw:
+        return f"（二进制文件，{size} 字节，不内联内容）"
+    text = raw.decode("utf-8", errors="replace")
+    if len(raw) > _CONTEXT_FILE_BYTES:
+        text = text[:_CONTEXT_FILE_BYTES] + "\n…（内容已截断）"
+    return text
+
+
+def _summarize_dir(target: Path, limit: int = _CONTEXT_DIR_ENTRIES) -> str:
+    """列目录结构，为小文本文件内联摘要；超限时截断。"""
+    try:
+        listing = agent_service.list_workspace(str(target), limit=limit)
+    except agent_service.AgentError as e:
+        return f"（目录读取失败：{e.message or e.code}）"
+    lines: list[str] = []
+    for entry in listing.get("entries") or []:
+        etype = entry.get("type")
+        epath = str(entry.get("path") or "")
+        if not epath:
+            continue
+        if etype == "dir":
+            lines.append(f"  [目录] {epath}/")
+            continue
+        abs_p = target / epath
+        size = int(entry.get("size") or 0)
+        if size <= 4096 and abs_p.suffix.lower() in _CONTEXT_TEXT_EXTS:
+            snippet = _read_context_file(abs_p).strip().replace("\n", " ")
+            if len(snippet) > 200:
+                snippet = snippet[:200] + "…"
+            lines.append(f"  [文件] {epath}（{size}B）：{snippet}")
+        else:
+            lines.append(f"  [文件] {epath}（{size}B）")
+    if not lines:
+        return "（空目录）"
+    text = "\n".join(lines)
+    if listing.get("truncated"):
+        text += "\n  …（目录结构已截断）"
+    return text
+
+
+def _context_files_block(context_files, workspace_root) -> str:
+    """把 @ 引用的工作区文件/文件夹读成系统提示词附加块；越界/不存在/超限给一行说明。"""
+    paths = [str(p).strip() for p in (context_files or []) if str(p or "").strip()]
+    if not paths:
+        return ""
+    root = _context_files_root(workspace_root)
+    if root is None:
+        return ""
+    lines = [
+        "【本次 @ 引用文件/文件夹】以下为你在本次对话中用 @ 引用的工作区文件或文件夹内容，"
+        "请结合其内容作答；目录仅给出结构与小文本文件摘要。"
+    ]
+    for idx, rel in enumerate(paths):
+        if idx >= _MAX_CONTEXT_FILES:
+            lines.append(f"- {rel}：（引用数超过上限 {_MAX_CONTEXT_FILES}，已省略）")
+            continue
+        try:
+            target = agent_service._resolve_workspace_path(rel, root, must_exist=True)
+        except RuntimeError as e:
+            lines.append(f"- {rel}：无法读取（{e}）")
+            continue
+        if target.is_file():
+            lines.append(f"### 文件：{rel}\n{_read_context_file(target)}")
+        elif target.is_dir():
+            lines.append(f"### 文件夹：{rel}\n{_summarize_dir(target)}")
+        else:
+            lines.append(f"- {rel}：路径不存在或类型未知")
+    block = "\n\n".join(lines)
+    if len(block) > _CONTEXT_TOTAL_CHARS:
+        block = block[:_CONTEXT_TOTAL_CHARS] + "\n\n…（@ 引用内容过多，已整体截断）"
+    return block
+
+
 # ---------------------------------------------------------------- 对话
 def chat(agent_id: str, message: str, session_id: str = "",
          options: dict | None = None, attachments: list | None = None,
-         context: dict | None = None) -> dict:
-    """执行一轮全局 Agent 对话，并把 user/assistant 文本追加到持久会话。"""
+         context: dict | None = None, skills: list | None = None,
+         context_files: list | None = None, request_id: str = "",
+         event_sink=None) -> dict:
+    """执行一轮全局 Agent 对话，并把 user/assistant 文本追加到持久会话。
+
+    skills：请求级临时技能（并入 profile 技能，仅本轮生效，不持久化）。
+    context_files：请求级 @ 引用的工作区文件/文件夹（相对 workspace 根），本轮注入系统提示词。
+    request_id：本次请求标识；event_sink(event, payload) 用于向外抛流式增量/阶段事件。"""
     aid = agent_profile_service._check_id(agent_id)
     text = str(message or "").strip()
     if not text:
@@ -336,25 +516,269 @@ def chat(agent_id: str, message: str, session_id: str = "",
     if not workspace:
         workspace = str(workflow_service.project_root()
                         / "data" / "workspaces" / "agents" / aid)
+    # @ 引用的文件/文件夹 → 追加到系统提示词（越界/缺失/超限只给一行说明）
+    files_block = _context_files_block(context_files, workspace)
+    if files_block:
+        system_prompt = f"{system_prompt}\n\n{files_block}".strip() if system_prompt else files_block
+    # 请求级技能并入 profile 技能（仅本轮生效，不落盘）
+    merged_skills = _merge_skills(profile.get("skills"), skills)
+    # 请求级模型切换：指定模型条目 ID 时用该条目的连接配置（base_url/api_key/model 等）
+    model_cfg = llm_service.get_model_config(opts["model"]) if opts["model"] else profile
     data = {
         "prompt": text,
         "system_prompt": system_prompt,
-        "model": str(profile.get("model") or ""),
-        "base_url": str(profile.get("base_url") or ""),
-        "api_key": str(profile.get("api_key") or ""),
-        "temperature": profile.get("temperature"),
-        "max_tokens": profile.get("max_tokens"),
-        "max_input_tokens": profile.get("max_input_tokens"),
-        "reasoning_effort": opts["reasoning_effort"] or str(profile.get("reasoning_effort") or ""),
+        "model": str(model_cfg.get("model") or ""),
+        "base_url": str(model_cfg.get("base_url") or ""),
+        "api_key": str(model_cfg.get("api_key") or ""),
+        # 模型条目提供温度/输出上限/协议/思考等级时优先跟随所选模型；
+        # Agent 档案显式设置过的 max_tokens（非默认值）仍优先。
+        "temperature": model_cfg.get("temperature", 0.7),
+        "max_tokens": profile.get("max_tokens") if not opts["model"] else (
+            profile.get("max_tokens") if profile.get("max_tokens") not in (None, 4096, 65536)
+            else (model_cfg.get("max_tokens") or 4096)),
+        "max_input_tokens": model_cfg.get("max_input_tokens",
+                                           profile.get("max_input_tokens") or 0),
+        "reasoning_effort": (opts["reasoning_effort"]
+                             or str(profile.get("reasoning_effort") or "")
+                             or str(model_cfg.get("reasoning_effort") or "")),
+        "protocol": str(model_cfg.get("protocol") or "chat_completions"),
         "max_steps": profile.get("max_steps"),
         "tools": _filter_tools(list(profile.get("tools") or []), opts["readonly"]),
         "tool_params": profile.get("tool_params") or {},
         "knowledge": profile.get("knowledge") or [],
         "knowledge_bases": profile.get("knowledge_bases") or [],
-        "skills": profile.get("skills") or [],
+        "skills": merged_skills,
         "workspace": workspace,
     }
     timeout = float(profile.get("timeout") or _DEFAULT_TIMEOUT)
+    rid = str(request_id or "")
+    delta_buffer: dict[int, list[str]] = {}
+    reasoning_buffer: dict[int, list[str]] = {}
+    last_flush = [time.monotonic()]
+    last_reasoning_flush = [time.monotonic()]
+    # 工作记录：从事件流收集工具调用与总耗时，随助手消息落盘
+    tool_names: list[str] = []
+    agent_end_info: dict = {}
+    # 过程明细（work.detail）：思考全文 / 工具调用 / 正文，按事件到达顺序追加
+    detail: list[dict] = []
+    thinking_full: dict[int, list[str]] = {}     # 各轮思考增量原文（不清空）
+    round_text_parts: list[str] = []             # 当前轮正文增量累积
+    detail_tools: dict[str, list[int]] = {}      # 工具名 -> detail 中 running 条目下标
+    # 本轮创建的审批 id：异常/超时退出时统一清理，避免残留 pending
+    owned_approvals: set[str] = set()
+
+    def _emit(event_name: str, **fields) -> None:
+        if event_sink is None:
+            return
+        try:
+            event_sink(event_name, {"request_id": rid, "agent_id": aid, **fields})
+        except Exception:  # noqa: BLE001 —— 事件广播绝不影响 Agent 执行
+            pass
+
+    def _approve_tool(entry: dict, name: str, args: dict) -> dict:
+        """run_agent 的 before_tool 钩子：危险工具阻塞等待用户决定。"""
+        full_name = str(entry.get("name") or name)
+        if entry.get("kind") == "builtin":
+            full_name = f"builtin:{entry.get('builtin') or name}"
+        elif entry.get("kind") == "browser":
+            full_name = f"browser:{entry.get('browser') or name}"
+        if opts["mode"] != "manual" or full_name not in _APPROVAL_REQUIRED_TOOLS:
+            return {"approved": True}
+        pending_id = uuid.uuid4().hex
+        event = threading.Event()
+        with _approvals_lock:
+            _pending_approvals[pending_id] = {
+                "event": event, "resolved": False, "approved": False,
+                "request_id": rid, "agent_id": aid,
+                "tool": full_name, "args": args,
+                "created_at": time.monotonic(),
+            }
+        owned_approvals.add(pending_id)
+        _emit("approval_request", pending_id=pending_id, tool=full_name,
+              args=workflow_service._mask_secrets(args), status="pending")
+        approved = event.wait(_APPROVAL_WAIT_SECONDS)
+        with _approvals_lock:
+            item = _pending_approvals.pop(pending_id, None)
+        owned_approvals.discard(pending_id)
+        if not approved:
+            _emit("approval_resolved", pending_id=pending_id,
+                  tool=full_name, approved=False, reason="timeout")
+            return {
+                "approved": False,
+                "reason": "用户未在 10 分钟内确认，已自动拒绝该操作；请告知用户操作未执行。",
+            }
+        allowed = bool(item and item.get("approved"))
+        _emit("approval_resolved", pending_id=pending_id,
+              tool=full_name, approved=allowed,
+              reason="user" if allowed else "rejected")
+        if not allowed:
+            return {
+                "approved": False,
+                "reason": "用户拒绝执行该操作；不要重试或绕过，请向用户说明未执行。",
+            }
+        return {"approved": True}
+
+    def _cleanup_approvals() -> None:
+        with _approvals_lock:
+            for pending_id in list(owned_approvals):
+                item = _pending_approvals.pop(pending_id, None)
+                if item is not None:
+                    item["resolved"] = True
+                    item["approved"] = False
+                    item["event"].set()
+        owned_approvals.clear()
+
+    def _flush_deltas(force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - last_flush[0] < _STREAM_FLUSH_SECONDS:
+            return
+        last_flush[0] = now
+        for round_no, parts in list(delta_buffer.items()):
+            if not parts:
+                continue
+            chunk = "".join(parts)
+            parts.clear()
+            if chunk:
+                _emit("delta", round=round_no, text=chunk)
+
+    def _flush_reasoning(force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - last_reasoning_flush[0] < _STREAM_FLUSH_SECONDS:
+            return
+        last_reasoning_flush[0] = now
+        for round_no, parts in list(reasoning_buffer.items()):
+            if not parts:
+                continue
+            chunk = "".join(parts)
+            parts.clear()
+            if chunk:
+                _emit("reasoning", round=round_no, text=chunk)
+
+    def _tool_args_str(args) -> str:
+        """工具参数序列化为明细字符串；dict/None 走 JSON，其余回退 str()，失败兜底截断。"""
+        base = args if isinstance(args, (dict,)) or args is None else str(args)
+        try:
+            text = json.dumps(base, ensure_ascii=False)
+        except (TypeError, ValueError):
+            text = str(args)
+        return text[:_DETAIL_ARGS_CHARS]
+
+    def _on_agent_event(record: dict) -> None:
+        name = str(record.get("event") or "")
+        if name == "model_delta":
+            round_no = int(record.get("round") or 1)
+            chunk = str(record.get("text") or "")
+            delta_buffer.setdefault(round_no, []).append(chunk)
+            round_text_parts.append(chunk)
+            _flush_deltas()
+            return
+        if name == "reasoning_delta":
+            round_no = int(record.get("round") or 1)
+            reasoning_buffer.setdefault(round_no, []).append(str(record.get("text") or ""))
+            # 思考原文与推理缓冲并列累积，供 model_end 统一落成 thinking 明细（不清空）
+            thinking_full.setdefault(round_no, []).append(str(record.get("text") or ""))
+            _flush_reasoning()
+            return
+        if name in ("model_end", "agent_end"):
+            # 一轮/整轮结束（尤其即将进入工具调用）时立即冲刷剩余文本与思考
+            _flush_deltas(force=True)
+            _flush_reasoning(force=True)
+            if name == "model_end":
+                round_no = int(record.get("round") or 1)
+                # 思考全文（若该轮有思考文本）
+                think_parts = thinking_full.pop(round_no, None)
+                if think_parts:
+                    detail.append({
+                        "kind": "thinking", "round": round_no,
+                        "text": "".join(think_parts)[:_DETAIL_THINKING_CHARS],
+                    })
+                # 正文（若该轮有正文输出）
+                text_chunk = "".join(round_text_parts).strip()
+                round_text_parts.clear()
+                if text_chunk:
+                    detail.append({
+                        "kind": "text", "round": round_no,
+                        "content": text_chunk[:_DETAIL_TEXT_CHARS],
+                    })
+            if name == "agent_end":
+                # 收尾兜底：冲刷未闭合的 thinking/text（agent_end 必伴随 model_end）
+                for rno in sorted(thinking_full):
+                    think_parts = thinking_full.pop(rno, [])
+                    if think_parts:
+                        detail.append({
+                            "kind": "thinking", "round": rno,
+                            "text": "".join(think_parts)[:_DETAIL_THINKING_CHARS],
+                        })
+                if round_text_parts:
+                    text_chunk = "".join(round_text_parts).strip()
+                    if text_chunk:
+                        detail.append({
+                            "kind": "text", "round": int(record.get("round") or 1),
+                            "content": text_chunk[:_DETAIL_TEXT_CHARS],
+                        })
+                    round_text_parts.clear()
+        if name == "round_start":
+            # 新轮开始：清空正文累积（与前端语义一致，防御性）
+            round_text_parts.clear()
+        if name in {
+            "round_start", "model_end", "model_error", "tool_start", "tool_end",
+            "agent_end", "agent_error", "cancelled",
+        }:
+            if name == "tool_start":
+                tool_name = str(record.get("name") or "")
+                if tool_name:
+                    tool_names.append(tool_name)
+                    # 追加 running 条目并记录 args；按名称维护 running 下标供 tool_end 回填
+                    entry = {
+                        "kind": "tool", "name": tool_name, "status": "running",
+                        "args": _tool_args_str(record.get("args")),
+                    }
+                    detail.append(entry)
+                    detail_tools.setdefault(tool_name, []).append(len(detail) - 1)
+            elif name == "tool_end":
+                tool_name = str(record.get("name") or "")
+                idxs = detail_tools.get(tool_name)
+                target = None
+                if idxs:
+                    # 取该名称最后一个 running 条目回填（同名多次调用时对应最近一次）
+                    for idx in reversed(idxs):
+                        candidate = detail[idx]
+                        if (isinstance(candidate, dict)
+                                and candidate.get("kind") == "tool"
+                                and candidate.get("name") == tool_name
+                                and candidate.get("status") == "running"):
+                            target = candidate
+                            break
+                    if target is not None:
+                        idxs.remove(detail.index(target))
+                if target is not None:
+                    status = ("denied" if record.get("denied")
+                              else "error" if record.get("error") else "done")
+                    target["status"] = status
+                    result_preview = record.get("result_preview")
+                    if result_preview is not None:
+                        target["result_preview"] = str(result_preview)
+                    result_chars = record.get("result_chars")
+                    if result_chars is not None:
+                        target["result_chars"] = result_chars
+                    duration_ms = record.get("duration_ms")
+                    if duration_ms is not None:
+                        target["duration_ms"] = duration_ms
+                    error_text = record.get("error")
+                    if error_text:
+                        target["error"] = error_text
+            elif name == "agent_end":
+                agent_end_info["duration_ms"] = record.get("duration_ms")
+                agent_end_info["usage"] = record.get("usage")
+            safe = {k: v for k, v in record.items()
+                    if k in {
+                        "round", "model", "duration_ms", "content_chars", "tool_calls",
+                        "usage", "name", "kind", "args", "error", "code", "message",
+                        "result_chars", "result_preview", "denied",
+                    }}
+            _emit("step", event=name, **safe)
+
+    _emit("start", session_id=sid)
     try:
         result = agent_service.run_agent(
             data,
@@ -363,9 +787,18 @@ def chat(agent_id: str, message: str, session_id: str = "",
             node_id="",
             history=history,
             attachments=safe_attachments,
+            stream=event_sink is not None,
+            event_fn=_on_agent_event if event_sink is not None else None,
+            before_tool=_approve_tool,
         )
+        _flush_deltas(force=True)
     except agent_service.AgentError as e:
+        _flush_deltas(force=True)
+        _emit("error", code=e.code or "AGENT_CHAT_FAILED",
+              message=e.message or str(e))
         raise AgentChatError(e.code or "AGENT_CHAT_FAILED", e.message or str(e)) from None
+    finally:
+        _cleanup_approvals()
 
     reply = str(result.get("content") or "").strip()
     if not reply:
@@ -375,16 +808,28 @@ def chat(agent_id: str, message: str, session_id: str = "",
     if safe_attachments:
         names = ", ".join(item["name"] for item in safe_attachments)
         user_text = f"{text}\n\n[附件：{names}]"
+    # 工作记录（工具清单 / 总耗时 / 用量）随助手消息落盘，历史回看时渲染折叠摘要
+    work_meta: dict = {
+        "tools": tool_names,
+        "duration_ms": agent_end_info.get("duration_ms"),
+        "usage": agent_end_info.get("usage") or {},
+    }
+    # 过程明细（思考/工具/正文）并入 work_meta；超限时从尾部截断直至合规
+    if detail:
+        work_meta["detail"] = detail
+        while len(json.dumps(work_meta, ensure_ascii=False)) > _WORK_META_MAX_CHARS and len(detail) > 1:
+            detail.pop()  # 保留 tools/duration/usage，仅从 detail 尾部截断
+    round_ts = _now()
     messages = list(session["messages"]) + [
-        {"role": "user", "content": user_text},
-        {"role": "assistant", "content": reply},
+        {"role": "user", "content": user_text, "ts": round_ts},
+        {"role": "assistant", "content": reply, "work": work_meta, "ts": _now()},
     ]
     session["session_id"] = sid
     session["messages"] = messages[-_MAX_HISTORY:]
     session["updated_at"] = _now()
     _save_session(aid, session)
 
-    return {
+    final = {
         "reply": reply,
         "session_id": sid,
         "readonly": opts["readonly"],
@@ -393,4 +838,8 @@ def chat(agent_id: str, message: str, session_id: str = "",
         "usage": result.get("usage") or {},
         "truncated": bool(result.get("truncated")),
         "warnings": result.get("warnings") or [],
+        "work": work_meta,
     }
+    _emit("done", **{k: final[k] for k in (
+        "session_id", "model", "usage", "truncated", "warnings", "work")})
+    return final
