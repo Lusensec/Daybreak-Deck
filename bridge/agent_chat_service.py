@@ -785,6 +785,9 @@ def chat(agent_id: str, message: str, session_id: str = "",
             timeout=timeout,
             workflow_id="",
             node_id="",
+            # 专属浏览器会话：首次调用浏览器工具时惰性创建（ag::<agent_id>），
+            # 让 browser_open 等工具在全局 Agent 中真正可用，跨轮次保留页面状态
+            tab_id=f"ag::{aid}",
             history=history,
             attachments=safe_attachments,
             stream=event_sink is not None,

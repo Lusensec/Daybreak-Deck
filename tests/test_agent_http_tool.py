@@ -123,6 +123,37 @@ def test_http_request_returns_json(monkeypatch, tmp_path):
     assert response.closed is True
 
 
+def test_http_request_extracts_html_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
+    html = (b"<html><head><title>t</title>"
+            b"<style>.x{color:red}</style>"
+            b"<script>var leak=1;</script></head>"
+            b"<body><h1>\xe6\xa0\x87\xe9\xa2\x98</h1>"
+            b"<p>\xe7\xac\xac\xe4\xb8\x80\xe6\xae\xb5</p>"
+            b"<ul><li>a</li><li>b</li></ul></body></html>")
+    _patch_opener(monkeypatch, _FakeResponse(
+        html, headers={"Content-Type": "text/html; charset=utf-8"}))
+
+    result = agent_service._builtin_http_request(
+        {"url": "https://example.com/page"}, 10, threading.Event(), tmp_path)
+
+    assert result["body_format"] == "html_text"
+    text = result["body"]
+    # 正文保留，脚本/样式不出现
+    assert "标题" in text and "第一段" in text
+    assert "leak" not in text and "color:red" not in text
+    assert "var leak" not in text
+
+
+def test_html_to_text_collapses_whitespace():
+    out = agent_service._html_to_text(
+        "<div><p>a</p><p>b</p><script>x</script><div>c</div></div>")
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    # 顺序保留、脚本内容剔除、无首尾空行
+    assert lines == ["a", "b", "c"]
+    assert not out.startswith("\n") and not out.endswith("\n")
+
+
 def test_http_request_truncates_large_body(monkeypatch, tmp_path):
     monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
     body = b"a" * (agent_service._HTTP_MAX_BYTES + 10)

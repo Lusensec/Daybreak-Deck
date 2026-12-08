@@ -87,6 +87,16 @@ def test_chat_persists_and_reuses_history(profile, monkeypatch):
     assert len(data["messages"]) == 4
 
 
+def test_chat_passes_agent_browser_tab_id(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+
+    agent_chat_service.chat(profile["id"], "在浏览器里打开某页面")
+
+    # 全局 Agent 使用专属浏览器会话，让浏览器工具可惰性创建并跨轮次复用
+    assert calls[0]["tab_id"] == f"ag::{profile['id']}"
+
+
 def test_readonly_filters_write_tools(profile, monkeypatch):
     calls: list = []
     _fake_run(monkeypatch, calls)

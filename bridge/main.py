@@ -511,10 +511,18 @@ def _register_builtin_commands() -> None:
         return {"ok": True, "agent": agent}
 
     async def _agent_delete(p, _ws) -> dict:
+        aid = str(p.get("id", ""))
         result = await asyncio.to_thread(
-            _agent_call, agent_profile_service.delete_agent, str(p.get("id", "")))
-        await _bus.broadcast("agent.changed", {
-            "id": str(p.get("id", "")), "source": "user"})
+            _agent_call, agent_profile_service.delete_agent, aid)
+        # 释放该 Agent 专属的隐藏浏览器会话（ag::<id>），避免 WebView2 泄漏；
+        # 非 Windows / 未开过浏览器时 best-effort 静默失败
+        try:
+            from . import browser_automation as _browser_automation
+            await asyncio.to_thread(
+                _browser_automation.release_session, f"ag::{aid}")
+        except Exception:  # noqa: BLE001 —— 清理失败不阻塞删除
+            pass
+        await _bus.broadcast("agent.changed", {"id": aid, "source": "user"})
         return result
 
     async def _agent_duplicate(p, _ws) -> dict:
@@ -1362,7 +1370,10 @@ def _register_builtin_commands() -> None:
 
     # ---- 列出 / 读取 Agent 工作区运行产物 ----
     async def _workspace_list(p, _ws):
-        return agent_service.list_workspace(str(p.get("path", "")))
+        try:
+            return agent_service.list_workspace(str(p.get("path", "")))
+        except agent_service.AgentError as e:
+            raise BridgeError(e.code, e.message) from None
 
     async def _workspace_read(p, _ws):
         try:

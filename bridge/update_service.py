@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.27"
+APP_VERSION = "3.1.28"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.28":
+"""
+Agent 专属浏览器会话、HTTP HTML 抽取与用户气泡宽度修复：
+1、全局 Agent 惰性创建专属浏览器会话（ag::<agent_id>），跨轮次保留页面状态；删除 Agent 时自动释放会话避免 WebView2 泄漏
+2、HTTP 工具响应 text/html 正文自动抽取为可读纯文本（跳过 script/style，保留段落结构），结果标记 body_format=html_text
+3、用户消息气泡占整行 60% 宽，避免短消息塌成窄条
+4、工作区列表错误处理改为 BridgeError 透传，前端可正确展示错误信息
+""",
     "v3.1.27":
 """
 AI 多模型管理、Agent 审批与过程折叠、Markdown 渲染：

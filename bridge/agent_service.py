@@ -48,6 +48,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 
 from . import (browser_automation, knowledge_service, llm_service, mcp_client,
@@ -81,6 +82,15 @@ _REPEAT_WINDOW = 12
 _UNPRODUCTIVE_BROWSER_LIMIT = 10
 _HTTP_MAX_BYTES = 1024 * 1024
 _HTTP_MAX_REDIRECTS = 3
+# HTML 抽取：跳过无正文价值的标签；块级标签插入换行以保留段落结构
+_HTML_SKIP_TAGS = frozenset(
+    {"script", "style", "noscript", "template", "svg", "iframe", "head"})
+_HTML_BLOCK_TAGS = frozenset({
+    "address", "article", "aside", "blockquote", "br", "div", "dd", "dl",
+    "dt", "fieldset", "figcaption", "figure", "footer", "form",
+    "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main",
+    "nav", "ol", "p", "pre", "section", "table", "tbody", "td", "tfoot",
+    "th", "thead", "tr", "ul"})
 _HTTP_BLOCKED_HOSTS = {"localhost", "metadata.google.internal"}
 _HTTP_BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 _HTTP_TEXT_TYPES = (
@@ -223,7 +233,8 @@ _BUILTIN_TOOLS = {
     "http_request": {
         "description": "发起 HTTP/HTTPS 请求，返回状态码、响应头和正文。"
                        "默认拒绝本机、内网和云元数据地址；"
-                       "响应超过 1MB 会截断，二进制内容会保存到工作区并返回路径",
+                       "响应超过 1MB 会截断，二进制内容会保存到工作区并返回路径；"
+                       "text/html 正文会自动抽取为纯文本（结果带 body_format=html_text）",
         "properties": {
             "url": {"type": "string", "description": "完整的 http/https URL"},
             "method": {"type": "string",
@@ -1057,6 +1068,53 @@ def _http_is_text(content_type: str, raw: bytes) -> bool:
     return content_type.endswith(("+json", "+xml"))
 
 
+class _HtmlTextExtractor(HTMLParser):
+    """抽取 HTML 正文文本：跳过脚本/样式，块级标签插入换行，折叠多余空行。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._parts: list = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag in _HTML_SKIP_TAGS:
+            self._skip_depth += 1
+        elif tag in _HTML_BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _HTML_SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+        elif tag in _HTML_BLOCK_TAGS:
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0:
+            self._parts.append(data)
+
+
+def _html_to_text(html_text: str) -> str:
+    """把 HTML 抽成可读纯文本；解析失败时退回原文，保证不丢数据。"""
+    extractor = _HtmlTextExtractor()
+    try:
+        extractor.feed(html_text)
+        extractor.close()
+    except Exception:  # noqa: BLE001 —— 畸形标记不应阻断 http 工具
+        return html_text
+    lines = [ln.strip() for ln in "".join(extractor._parts).splitlines()]
+    out: list = []
+    prev_blank = True
+    for ln in lines:
+        if ln:
+            out.append(ln)
+            prev_blank = False
+        elif not prev_blank:
+            out.append("")
+            prev_blank = True
+    return "\n".join(out).strip()
+
+
 def _http_save_binary(raw: bytes, url: str, root: Path) -> tuple:
     name = Path(urllib.parse.urlsplit(url).path).name or "download.bin"
     name = _SAFE_FILENAME_RE.sub("_", name).strip("._")[:80] or "download.bin"
@@ -1138,9 +1196,15 @@ def _builtin_http_request(args: dict, remaining: float, cancel_event,
         return result
     if _http_is_text(ctype, raw):
         try:
-            result["body"] = raw.decode(charset, "replace")
+            text = raw.decode(charset, "replace")
         except LookupError:
-            result["body"] = raw.decode("utf-8", "replace")
+            text = raw.decode("utf-8", "replace")
+        if ctype == "text/html":
+            # 原始 HTML 标记会占满工具结果截断上限且模型难读；抽成正文文本再截断
+            result["body_format"] = "html_text"
+            result["body"] = _html_to_text(text)
+        else:
+            result["body"] = text
         return result
     saved_path, relative = _http_save_binary(raw, final_url, root)
     result["saved_path"] = saved_path

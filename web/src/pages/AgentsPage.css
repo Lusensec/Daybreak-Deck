@@ -312,6 +312,16 @@ body.agents-resizing {
   color: #fff;
 }
 
+/* 用户消息占整行 60% 宽：气泡填满该列，避免短消息塌成窄条 */
+.agents-chat__msg--user .agents-chat__content {
+  width: 60%;
+}
+
+.agents-chat__msg--user .agents-chat__bubble {
+  width: 100%;
+  max-width: 100%;
+}
+
 /* 用户气泡内容走 Markdown 渲染，去掉基类 pre-wrap 兜底，避免空行/双换行异常 */
 .agents-chat__msg--user .agents-chat__bubble .chat-md {
   white-space: normal;
