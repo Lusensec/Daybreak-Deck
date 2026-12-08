@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.29"
+APP_VERSION = "3.1.30"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.30":
+"""
+Agent 浏览器标签按 Agent 隔离，避免并发浏览互相串扰：
+1、全局 Agent 的浏览器标签改为「浏览器::Agent-<aid前8位>」按 Agent 隔离，各 Agent 独立页面与宿主，消除两个 Agent 并发浏览同一标签时的导航竞态与读操作打错页问题
+2、前端 AgentDetailPage 在 browser_open 事件时按同一 agentId 前 8 位开同名标签并同步地址栏，保持与后端会话键一致
+3、新增 agent_browser_tab(agent_id) 单一来源函数与对应单测，锚定隔离规则
+""",
     "v3.1.29":
 """
 Agent 浏览并入工作区「浏览器」面板、用户气泡宽度与链接可读性优化：

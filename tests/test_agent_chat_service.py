@@ -93,9 +93,19 @@ def test_chat_passes_agent_browser_tab_id(profile, monkeypatch):
 
     agent_chat_service.chat(profile["id"], "在浏览器里打开某页面")
 
-    # 浏览器会话并入全局浏览器标签「Agent」，让工作区面板可实时看到 Agent 的浏览
-    assert calls[0]["tab_id"] == agent_chat_service.AGENT_BROWSER_TAB
-    assert calls[0]["tab_id"] == "浏览器::Agent"
+    # 浏览器会话并入该 Agent 专属的全局浏览器标签（按 agentId 前 8 位隔离），
+    # 让工作区面板可实时看到该 Agent 的浏览，且不同 Agent 互不串扰
+    assert calls[0]["tab_id"] == agent_chat_service.agent_browser_tab(profile["id"])
+    assert calls[0]["tab_id"] == f"浏览器::Agent-{profile['id'][:8]}"
+
+
+def test_agent_browser_tab_isolated_by_agent_id():
+    # 不同 Agent → 不同浏览器标签键，保证并发浏览互不串扰
+    a = agent_chat_service.agent_browser_tab("06298d3487d243809b32bc5f63944be8")
+    b = agent_chat_service.agent_browser_tab("ffffffffffffffffffffffffffffffff")
+    assert a == "浏览器::Agent-06298d34"
+    assert b == "浏览器::Agent-ffffffff"
+    assert a != b
 
 
 def test_readonly_filters_write_tools(profile, monkeypatch):

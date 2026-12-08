@@ -63,8 +63,15 @@ _WORK_META_MAX_CHARS = 20480
 _APPROVAL_REQUIRED_TOOLS = _READONLY_BLOCKED_TOOLS
 
 # 全局 Agent 的浏览器会话键：并入全局浏览器标签（useBrowserStore 的 id 规则 菜单::名），
-# 让 Agent 驱动的正是工作区「浏览器」面板里可见的那个标签，实时同步 Agent 的浏览
-AGENT_BROWSER_TAB = "浏览器::Agent"
+# 让 Agent 驱动的正是工作区「浏览器」面板里可见的那个标签，实时同步 Agent 的浏览。
+# 按 Agent 隔离（浏览器::Agent-<aid 前 8 位>）：各 Agent 独立页面/宿主，避免两个 Agent
+# 并发浏览同一标签时互相串扰（导航竞态、读操作打错页）。前端据同一 agentId 前 8 位开同名标签
+AGENT_BROWSER_TAB_PREFIX = "浏览器::Agent-"
+
+
+def agent_browser_tab(agent_id: str) -> str:
+    """该 Agent 专属的浏览器标签 / native 会话键：浏览器::Agent-<aid 前 8 位>。"""
+    return f"{AGENT_BROWSER_TAB_PREFIX}{str(agent_id)[:8]}"
 
 # pending_id -> _Approval；进程内即可，RPC 与 Agent 工作线程共享
 _approvals_lock = threading.Lock()
@@ -789,9 +796,10 @@ def chat(agent_id: str, message: str, session_id: str = "",
             timeout=timeout,
             workflow_id="",
             node_id="",
-            # 浏览器会话并入全局浏览器标签「Agent」：首次调用浏览器工具时惰性创建，
-            # 工作区「浏览器」面板显示的就是它，Agent 的浏览对用户实时可见，跨轮次保留页面状态
-            tab_id=AGENT_BROWSER_TAB,
+            # 浏览器会话并入该 Agent 专属的全局浏览器标签（按 agentId 隔离）：首次调用
+            # 浏览器工具时惰性创建，工作区「浏览器」面板可实时看到 Agent 的浏览，跨轮次保留
+            # 页面状态；各 Agent 独立页面，互不串扰
+            tab_id=agent_browser_tab(aid),
             history=history,
             attachments=safe_attachments,
             stream=event_sink is not None,

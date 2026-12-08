@@ -1786,8 +1786,10 @@ export function AgentDetailPage() {
           if (toolBase === "browser_open" && typeof args?.url === "string" && args.url.trim()) {
             const st = useBrowserStore.getState();
             const url = normalizeUrl(args.url);
-            st.openTab("浏览器", "Agent", url);
-            st.syncTabUrl("浏览器::Agent", url);
+            // 与该 Agent 的 native 会话键保持一致（浏览器::Agent-<aid 前 8 位>），按 Agent 隔离
+            const agentTabName = `Agent-${id.slice(0, 8)}`;
+            st.openTab("浏览器", agentTabName, url);
+            st.syncTabUrl(`浏览器::${agentTabName}`, url);
           }
         } else if (event === "tool_end") {
           const toolName = String(p.name ?? "");
