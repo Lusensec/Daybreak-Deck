@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { Routes, Route, useLocation, useNavigate } from "react-router";
 import { X } from "lucide-react";
 import { connectBridge, fetchBridgeToken, sendCommand } from "../../services/ws";
 import { bindMenuEvents, useMenuStore } from "../menu/store";
@@ -15,6 +15,19 @@ const BRIDGE_HOSTED = !import.meta.env.DEV;
 /** 设置模态框与主窗口同源懒加载（浮窗里点「＋添加工具」/右键重命名也要能正常工作） */
 const SettingsModalLazy = lazy(() =>
   import("../../components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
+/** 工作流 / Agent 子窗口：复用主应用的编辑页与详情页（懒加载，避免首包变重） */
+const WorkflowEditorLazy = lazy(() =>
+  import("../../pages/WorkflowPage").then((m) => ({ default: m.WorkflowEditorPage })),
+);
+const WorkflowListLazy = lazy(() =>
+  import("../../pages/WorkflowPage").then((m) => ({ default: m.WorkflowListPage })),
+);
+const AgentDetailLazy = lazy(() =>
+  import("../../pages/AgentsPage").then((m) => ({ default: m.AgentDetailPage })),
+);
+const AgentListLazy = lazy(() =>
+  import("../../pages/AgentsPage").then((m) => ({ default: m.AgentListPage })),
 );
 
 /**
@@ -34,11 +47,14 @@ export default function FloatShell() {
   const [params] = useState(() => new URLSearchParams(window.location.search));
   const key = params.get("key") ?? "";
   const rawKind = params.get("kind");
-  const kind = rawKind === "nav" ? "nav" : rawKind === "browser" ? "browser" : "menu";
+  const kind = (["nav", "browser", "workflow", "agent"].includes(rawKind ?? "")
+    ? rawKind : "menu") as "menu" | "nav" | "browser" | "workflow" | "agent";
   const menu = params.get("menu") ?? "首页";
   const nav = params.get("nav") ?? "首页";
   const url = params.get("url") ?? "";
+  const target = params.get("target") ?? "";
   const label = params.get("label") ?? (key || menu);
+  const isPage = kind === "workflow" || kind === "agent";
   // 订阅菜单数据：首帧菜单未加载时先显示默认蓝点，数据到达/改色后自动更新
   const menus = useMenuStore((s) => s.menus);
   const dotColor = menus.find((m) => m.name === menu)?.menu_color || "#2980b9";
@@ -280,10 +296,26 @@ export default function FloatShell() {
         </button>
       </div>
       <div
-        className={"float-shell__body" + (kind === "browser" ? " float-shell__body--plain" : "")}
+        className={"float-shell__body"
+          + (kind === "browser" ? " float-shell__body--plain" : "")
+          + (isPage ? " float-shell__body--page" : "")}
       >
         {kind === "browser" ? (
           <FloatBrowser floatKey={key} url={url} />
+        ) : kind === "workflow" || kind === "agent" ? (
+          // 工作流 / Agent 子窗口：用嵌套路由复用主应用页面，靠 target 参数落到对应实体
+          !target ? (
+            <div className="tool-canvas__empty tool-canvas__empty--err">缺少目标 ID，无法打开页面</div>
+          ) : (
+            <Suspense fallback={<div className="tool-canvas__empty">加载页面中…</div>}>
+              <Routes>
+                <Route path="/workflows" element={<WorkflowListLazy />} />
+                <Route path="/workflows/:id" element={<WorkflowEditorLazy />} />
+                <Route path="/agents" element={<AgentListLazy />} />
+                <Route path="/agents/:id" element={<AgentDetailLazy />} />
+              </Routes>
+            </Suspense>
+          )
         ) : kind === "nav" ? (
           // 导航栏拖出的子窗口：只保留工具内容（不再重复导航行）
           <FloatingMenuCanvas menu={menu} initialNav={nav} showNav={false} />

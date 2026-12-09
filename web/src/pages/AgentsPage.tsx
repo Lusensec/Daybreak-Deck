@@ -14,6 +14,7 @@ import { sendCommand, subscribeEvent, uploadAgentFile, genId, type AgentUploadFi
 import { useToast } from "../components/toast";
 import { confirmOpen } from "../components/ConfirmDialog";
 import { promptOpen } from "../components/PromptDialog";
+import { PromptOptimizeDialog } from "../components/PromptOptimizeDialog";
 import { AgentHistoryPopover } from "../features/agent/AgentHistoryPopover";
 import { AgentSidebar } from "../features/agent/AgentSidebar";
 import { AgentTabBar } from "../features/agent/AgentTabBar";
@@ -617,6 +618,18 @@ function normalizeDoc(raw: unknown): AgentDoc {
   };
 }
 
+/** 系统提示词 AI 优化时传给后端的上下文：让优化器只基于已有能力改写，不虚构工具 */
+function agentPromptContext(doc: AgentDoc, fallbackModel: string): Record<string, unknown> {
+  return {
+    name: doc.name || "Agent",
+    model: doc.model_override || fallbackModel,
+    tools: doc.tools,
+    workspace: doc.workspace,
+    knowledge: doc.knowledge_bases,
+    skills: doc.skills,
+  };
+}
+
 /** ============================ 全部 Agent 首页 ============================ */
 export function AgentListPage() {
   const navigate = useNavigate();
@@ -843,12 +856,20 @@ export function AgentDetailPage() {
   const debugWorkflow = query.get("workflow") ?? "";
   const debugNode = query.get("node") ?? "";
   const debugMode = Boolean(debugWorkflow && debugNode);
+  // 原生子窗口（?float=1）里的 Agent 页为只读视图：避免两个窗口并发写同一主会话
+  const isFloatWindow = query.get("float") === "1";
 
   // 会话 ID 由 URL 调试参数决定默认值，切换历史会话时直接覆盖
   const [sessionId, setSessionId] = useState(
     () => (debugWorkflow && debugNode ? `debug-${debugWorkflow}-${debugNode}` : "main"),
   );
   const [historyOpen, setHistoryOpen] = useState(false);
+  // 系统提示词 AI 优化弹窗（复用 PromptOptimizeDialog，kind=agent_system）
+  const [promptOptimizeOpen, setPromptOptimizeOpen] = useState(false);
+  // 描述 AI 优化弹窗（kind=agent_description，改写职责说明）
+  const [descOptimizeOpen, setDescOptimizeOpen] = useState(false);
+  // 聊天输入框提示词 AI 优化弹窗（kind=agent_task，优化"这条要发送的消息"）
+  const [taskOptimizeOpen, setTaskOptimizeOpen] = useState(false);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
 
   useEffect(() => {
@@ -2244,6 +2265,36 @@ export function AgentDetailPage() {
   return (
     <div className="wf-page agents-detail">
       <AgentTabBar />
+      {promptOptimizeOpen ? (
+        <PromptOptimizeDialog
+          kind="agent_system"
+          title="系统提示词"
+          original={doc.system_prompt}
+          context={agentPromptContext(doc, model)}
+          onClose={() => setPromptOptimizeOpen(false)}
+          onApply={(text) => patch({ system_prompt: text })}
+        />
+      ) : null}
+      {taskOptimizeOpen ? (
+        <PromptOptimizeDialog
+          kind="agent_task"
+          title="提示词"
+          original={input}
+          context={{ ...agentPromptContext(doc, model), paired_system_prompt: doc.system_prompt }}
+          onClose={() => setTaskOptimizeOpen(false)}
+          onApply={(text) => setInput(text)}
+        />
+      ) : null}
+      {descOptimizeOpen ? (
+        <PromptOptimizeDialog
+          kind="agent_description"
+          title="描述"
+          original={doc.description}
+          context={{ ...agentPromptContext(doc, model), paired_system_prompt: doc.system_prompt }}
+          onClose={() => setDescOptimizeOpen(false)}
+          onApply={(text) => patch({ description: text })}
+        />
+      ) : null}
       <div className="agents-detail__body">
         {configCollapsed ? null : (
         <div className="agents-detail__config" style={{ width: configWidth }}>
@@ -2280,23 +2331,49 @@ export function AgentDetailPage() {
               </label>
               <label className="wf-field">
                 <span className="wf-field__label">描述</span>
-                <input
-                  className="wf-input"
-                  value={doc.description}
-                  onChange={(e) => patch({ description: e.target.value })}
-                  placeholder="一句话说明这个 Agent 的职责"
-                />
+                <div className="agents-prompt-field">
+                  <textarea
+                    className="wf-input agents-textarea"
+                    rows={2}
+                    value={doc.description}
+                    onChange={(e) => patch({ description: e.target.value })}
+                    placeholder="一句话说明这个 Agent 的职责"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="agents-prompt-optimize"
+                    title={doc.description.trim() ? "用 AI 优化描述" : "用 AI 生成描述"}
+                    disabled={isFloatWindow}
+                    onClick={() => setDescOptimizeOpen(true)}
+                  >
+                    <Sparkles size={11} />
+                    <span>{doc.description.trim() ? "AI 优化" : "AI 生成"}</span>
+                  </button>
+                </div>
               </label>
               <label className="wf-field">
                 <span className="wf-field__label">系统提示词</span>
-                <textarea
-                  className="wf-input agents-textarea"
-                  rows={5}
-                  value={doc.system_prompt}
-                  onChange={(e) => patch({ system_prompt: e.target.value })}
-                  placeholder="定义 Agent 的角色、能力与输出要求"
-                  spellCheck={false}
-                />
+                <div className="agents-prompt-field">
+                  <textarea
+                    className="wf-input agents-textarea"
+                    rows={5}
+                    value={doc.system_prompt}
+                    onChange={(e) => patch({ system_prompt: e.target.value })}
+                    placeholder="定义 Agent 的角色、能力与输出要求"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="agents-prompt-optimize"
+                    title={doc.system_prompt.trim() ? "用 AI 优化系统提示词" : "用 AI 生成系统提示词"}
+                    disabled={isFloatWindow}
+                    onClick={() => setPromptOptimizeOpen(true)}
+                  >
+                    <Sparkles size={11} />
+                    <span>{doc.system_prompt.trim() ? "AI 优化" : "AI 生成"}</span>
+                  </button>
+                </div>
               </label>
               <div className="agents-params">
                 <label className="wf-field">
@@ -2765,7 +2842,10 @@ export function AgentDetailPage() {
                 rows={2}
                 value={input}
                 spellCheck={false}
-                placeholder="给 Agent 发消息…（/ 选技能，@ 选文件，Enter 发送，Shift + Enter 换行）"
+                disabled={isFloatWindow}
+                placeholder={isFloatWindow
+                  ? "子窗口为只读视图（避免并发写入同一会话），请在主窗口对话"
+                  : "给 Agent 发消息…（/ 选技能，@ 选文件，Enter 发送，Shift + Enter 换行）"}
                 onChange={(e: ChangeEvent<HTMLTextAreaElement>) => {
                   const v = e.target.value;
                   setInput(v);
@@ -2858,9 +2938,19 @@ export function AgentDetailPage() {
                 <div className="agents-chat__bar-spacer" />
                 <button
                   type="button"
+                  className="agents-chat__optimize"
+                  title="用 AI 优化这条提示词"
+                  disabled={!input.trim() || sending || isFloatWindow}
+                  onClick={() => setTaskOptimizeOpen(true)}
+                >
+                  <Sparkles size={12} />
+                  <span>AI 优化</span>
+                </button>
+                <button
+                  type="button"
                   className="agents-chat__icon-btn"
                   onClick={() => fileRef.current?.click()}
-                  disabled={sending || uploading}
+                  disabled={sending || uploading || isFloatWindow}
                   title="添加附件"
                 >
                   {uploading ? <Loader2 size={14} className="spin" /> : <Paperclip size={15} />}
@@ -2868,7 +2958,7 @@ export function AgentDetailPage() {
                 <button
                   className="agents-chat__send"
                   onClick={() => void send()}
-                  disabled={sending || uploading || !input.trim()}
+                  disabled={sending || uploading || !input.trim() || isFloatWindow}
                   title="发送"
                 >
                   {sending ? <Loader2 size={15} className="spin" /> : <ArrowUp size={16} />}

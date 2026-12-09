@@ -7,6 +7,7 @@ import "./PromptOptimizeDialog.css";
 export type PromptOptimizeKind =
   | "agent_task"
   | "agent_system"
+  | "agent_description"
   | "subagent_description"
   | "subagent_system"
   | "subagent_prefix";

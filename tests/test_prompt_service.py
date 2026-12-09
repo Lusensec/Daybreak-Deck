@@ -148,3 +148,32 @@ def test_subagent_description_prompt_has_routing_rules(monkeypatch):
     assert "调用说明" in system
     assert "200 字" in system
     assert result["optimized"].startswith("处理代码审查")
+
+
+def test_agent_description_kind_short_max_tokens(monkeypatch):
+    captured = _patch_chat(monkeypatch, "负责读取与整理工作区文件，适合批量处理文本任务。")
+
+    result = prompt_service.optimize(
+        "agent_description", "整理文件",
+        {"name": "文件助手", "tools": ["read_file"]})
+
+    assert result["optimized"].startswith("负责读取")
+    assert captured["max_tokens"] == 600
+
+
+def test_agent_description_prompt_targets_responsibility(monkeypatch):
+    captured = _patch_chat(monkeypatch, "负责数据分析与报表生成。")
+
+    prompt_service.optimize("agent_description", "分析数据")
+
+    system = captured["messages"][0]["content"]
+    assert "职责说明" in system
+    assert "200 字" in system
+
+
+def test_agent_description_too_long_warns(monkeypatch):
+    _patch_chat(monkeypatch, "x" * 520)
+
+    result = prompt_service.optimize("agent_description", "整理文件")
+
+    assert any("职责说明建议控制在 200 字以内" in w for w in result["warnings"])

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.39"
+APP_VERSION = "3.1.40"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.40":
+"""
+工作流 / Agent 标签可拖出为原生子浮动窗口；提示词优化新增"Agent 职责说明"类型：
+1、新增可拖拽标签组件（features/floating/DetachableTab）：工作流 / Agent 顶部标签按住拖出标签栏松手即创建原生子浮动窗口，点击仍是切换标签；已脱离的标签显示虚线 +「已脱离」
+2、浮动窗口后端支持 kind=workflow|agent 与 target 参数（float_service）：子窗口 URL 直接落到 /workflows/{id}、/agents/{id} 路由，FloatShell 用嵌套路由复用主应用页面（懒加载，Agent 子窗口只读）；原生子窗口不可用时这两类标签不再回退 HTML 浮层
+3、工作流单实例编辑保持：把当前工作流标签拖出后主窗口离开该编辑页（有未保存修改则保留并提示）
+4、提示词优化新增 agent_description（Agent 职责说明）类型：优化成不超过 200 字的平实中文职责简述，附 3 组新单测
+""",
     "v3.1.39":
 """
 应用级对话快照：Agent 页切走后流式过程不再丢失：

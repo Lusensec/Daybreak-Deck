@@ -14,6 +14,7 @@ from . import llm_service
 _KINDS = {
     "agent_task": "Agent 任务提示词",
     "agent_system": "Agent 系统提示词",
+    "agent_description": "Agent 职责说明",
     "subagent_description": "子 Agent 说明",
     "subagent_system": "子 Agent 系统提示词",
     "subagent_prefix": "子 Agent 任务前缀提示词",
@@ -85,6 +86,9 @@ def _system_prompt(kind: str) -> str:
 写清角色、职责边界、行为规则、异常处理和输出风格。
 与任务提示词互补，不要重复任务步骤，不要虚构上下文中不存在的工具。
 只输出系统提示词正文，不要输出优化说明、规则条款或示例占位符。""",
+        "agent_description": """优化目标：Agent 的职责说明（一句话简述）。
+改写成 1～2 句平实的中文，说明这个 Agent 擅长什么、能完成什么任务、适合什么场景；
+语气客观，不超过 200 字；不要写成角色扮演提示词，不要虚构上下文中没有的能力。""",
         "subagent_description": """优化目标：子 Agent 的说明参数，它会作为工具用途描述展示给主 Agent。
 写成清晰的调用说明：擅长什么、什么时候使用、需要什么输入、返回什么、
 什么情况下不要使用。1～3 句，中文不超过 200 字，不要写成角色扮演提示词。""",
@@ -155,7 +159,7 @@ def optimize(kind: str, text: str, context: Any = None) -> dict:
         user_text += f"\n【上下文】\n{context_text}\n"
     user_text += "\n请只输出优化后的提示词正文。"
 
-    max_tokens = 600 if kind == "subagent_description" else (
+    max_tokens = 600 if kind in ("subagent_description", "agent_description") else (
         1024 if not text.strip() else min(4096, max(512, int(len(text) * 1.5) + 256))
     )
     response = llm_service.chat_completion(
@@ -182,8 +186,11 @@ def optimize(kind: str, text: str, context: Any = None) -> dict:
         warnings.append("输出可能被截断，请缩短原文或重试")
     if len(optimized) > _MAX_OUTPUT:
         warnings.append(f"优化结果较长（超过 {_MAX_OUTPUT} 字符），建议精简")
-    if kind == "subagent_description" and len(optimized) > _DESC_MAX:
-        warnings.append("子 Agent 说明建议控制在 200 字以内")
+    if kind in ("subagent_description", "agent_description") and len(optimized) > _DESC_MAX:
+        warnings.append(
+            "职责说明建议控制在 200 字以内" if kind == "agent_description"
+            else "子 Agent 说明建议控制在 200 字以内"
+        )
 
     original_tokens = _tokens(text)
     optimized_tokens = _tokens(optimized)

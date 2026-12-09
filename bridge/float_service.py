@@ -139,15 +139,23 @@ def _dispose_browser(key: str) -> None:
 
 
 def _build_url(key: str, kind: str, label: str, menu: str, nav: str,
-               url: str = "") -> str:
+               url: str = "", target: str = "") -> str:
     port = _PORT_GETTER() if _PORT_GETTER else None
     if not port:
         raise FloatError("FLOAT_NO_PORT", "桥接服务未就绪，无法创建浮动窗口")
-    # 固定菜单（当前只有「首页」）没有 /tools/:menu 路由，直接回首页
-    fixed = menu == "首页"
-    path = "/" if fixed else f"/tools/{quote(menu)}/{quote(nav or '首页')}"
+    # 工作流 / Agent 子窗口：直接打开对应路由（页面在 FloatShell 内用嵌套路由渲染）
+    if kind == "workflow" and target:
+        path = f"/workflows/{quote(target)}"
+    elif kind == "agent" and target:
+        path = f"/agents/{quote(target)}"
+    else:
+        # 固定菜单（当前只有「首页」）没有 /tools/:menu 路由，直接回首页
+        fixed = menu == "首页"
+        path = "/" if fixed else f"/tools/{quote(menu)}/{quote(nav or '首页')}"
     query = {"float": "1", "kind": kind, "key": key, "label": label,
              "menu": menu, "nav": nav or "首页"}
+    if target:
+        query["target"] = target
     if kind == "browser" and url:
         query["url"] = url
     return f"http://127.0.0.1:{port}{path}?{urlencode(query)}"
@@ -212,18 +220,22 @@ def _win_rect(win) -> dict:
 
 def create(key: str, label: str, kind: str, menu: str, nav: str,
            x: Any = None, y: Any = None, width: Any = 760, height: Any = 480,
-           url: str = "") -> dict:
+           url: str = "", target: str = "") -> dict:
     """创建（或重建）一个原生浮动窗口。x/y 为拖拽松手处相对主窗口视口的 CSS 坐标。
 
     kind=browser 时会把目标网页地址带进 URL，由 FloatShell 在窗口内再嵌一个原生 WebView2。
+    kind=workflow|agent 时用 target 指定实体 ID，FloatShell 直接渲染对应页面（Agent 页只读）。
     """
     key = str(key or "").strip()
     if not key:
         raise FloatError("FLOAT_BAD_KEY", "缺少浮动窗口标识")
     label = str(label or key)
-    kind = "nav" if str(kind) == "nav" else ("browser" if str(kind) == "browser" else "menu")
+    kind = str(kind)
+    if kind not in ("menu", "nav", "browser", "workflow", "agent"):
+        kind = "menu"
     menu = str(menu or key)
     nav = str(nav or "首页")
+    target = str(target or "")
     _require_windowed()  # 仅校验主窗口就绪（浮窗为普通顶层窗口，不再绑定 owner）
     w, h = _norm_size(width, height)
 
@@ -238,7 +250,7 @@ def create(key: str, label: str, kind: str, menu: str, nav: str,
     else:
         sx, sy = 0.0, 0.0
     sx, sy = _clamp_pos(sx, sy, w, h)
-    url = _build_url(key, kind, label, menu, nav, str(url or ""))
+    url = _build_url(key, kind, label, menu, nav, str(url or ""), target)
 
     import webview as _webview
 

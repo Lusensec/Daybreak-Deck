@@ -188,6 +188,17 @@
   display: flex;
   flex-direction: column;
 }
+/* 工作流 / Agent 页面铺满子窗口（页面自带布局与滚动） */
+.float-shell__body--page {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.float-shell__body--page > * {
+  flex: 1 1 auto;
+  min-height: 0;
+}
 /* 浮动子窗口内的浏览器：占位 div 由原生 WebView2 覆盖；占满标题栏以外的全部区域 */
 .float-shell__browser {
   flex: 1 1 auto;

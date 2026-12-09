@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Loader2, Plus, X } from "lucide-react";
 import { sendCommand } from "../../services/ws";
 import { useToast } from "../../components/toast";
 import { useAgentTabs } from "./tabs";
+import { DetachableTab } from "../floating/DetachableTab";
 
 interface AgentSummary {
   id: string;
@@ -28,6 +29,7 @@ export function AgentTabBar() {
   const [query, setQuery] = useState("");
   const [newName, setNewName] = useState("未命名 Agent");
   const [busy, setBusy] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
 
   const routeId = useMemo(() => {
     const m = location.pathname.match(/^\/agents\/([^/]+)/);
@@ -103,7 +105,7 @@ export function AgentTabBar() {
   }
 
   return (
-    <div className="wf-tabs" role="tablist" aria-label="Agent 标签">
+    <div className="wf-tabs" role="tablist" aria-label="Agent 标签" ref={barRef}>
       <button
         className={"wf-tab wf-tab--home" + (routeId ? "" : " is-active")}
         onClick={openList}
@@ -114,31 +116,18 @@ export function AgentTabBar() {
         <span className="wf-tab__label">全部 Agent</span>
       </button>
 
-      {tabs.map((t) => {
-        const active = !routeId ? false : t.id === routeId;
-        return (
-          <div
-            key={t.id}
-            className={"wf-tab wf-tab--item" + (active ? " is-active" : "")}
-            role="tab"
-            aria-selected={active}
-            title={t.name || "未命名 Agent"}
-            onClick={() => openAgent(t.id, t.name)}
-          >
-            <span className="wf-tab__label">{t.name || "未命名 Agent"}</span>
-            <button
-              className="wf-tab__close"
-              title="关闭标签（不会删除 Agent）"
-              onClick={(e) => {
-                e.stopPropagation();
-                closeOne(t.id);
-              }}
-            >
-              <X size={12} />
-            </button>
-          </div>
-        );
-      })}
+      {tabs.map((t) => (
+        <DetachableTab
+          key={t.id}
+          kind="agent"
+          targetId={t.id}
+          name={t.name}
+          active={!routeId ? false : t.id === routeId}
+          barRef={barRef}
+          onOpen={() => openAgent(t.id, t.name)}
+          onClose={() => closeOne(t.id)}
+        />
+      ))}
 
       <button
         className="wf-tab__add"

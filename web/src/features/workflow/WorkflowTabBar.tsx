@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Loader2, Plus, X } from "lucide-react";
 import { useWorkflowStore, confirmLeaveWorkflow } from "./store";
 import type { WorkflowSummary } from "./store";
 import { useWorkflowTabs } from "./tabs";
 import { useToast } from "../../components/toast";
+import { DetachableTab } from "../floating/DetachableTab";
 
 /** 工作流顶部标签栏：固定「全部工作流」+ 已打开工作流标签（类似浏览器标签页） */
 export function WorkflowTabBar() {
@@ -25,6 +26,7 @@ export function WorkflowTabBar() {
   const [query, setQuery] = useState("");
   const [newName, setNewName] = useState("未命名工作流");
   const [busy, setBusy] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
 
   const routeId = useMemo(() => {
     const m = location.pathname.match(/^\/workflows\/([^/]+)/);
@@ -89,7 +91,7 @@ export function WorkflowTabBar() {
   }
 
   return (
-    <div className="wf-tabs" role="tablist" aria-label="工作流标签">
+    <div className="wf-tabs" role="tablist" aria-label="工作流标签" ref={barRef}>
       <button
         className={"wf-tab wf-tab--home" + (routeId ? "" : " is-active")}
         onClick={() => void openList()}
@@ -100,31 +102,27 @@ export function WorkflowTabBar() {
         <span className="wf-tab__label">全部工作流</span>
       </button>
 
-      {tabs.map((t) => {
-        const active = !routeId ? false : t.id === routeId;
-        return (
-          <div
-            key={t.id}
-            className={"wf-tab wf-tab--item" + (active ? " is-active" : "")}
-            role="tab"
-            aria-selected={active}
-            title={t.name || "未命名工作流"}
-            onClick={() => void openWorkflow(t.id, t.name)}
-          >
-            <span className="wf-tab__label">{t.name || "未命名工作流"}</span>
-            <button
-              className="wf-tab__close"
-              title="关闭标签（不会删除工作流）"
-              onClick={(e) => {
-                e.stopPropagation();
-                void closeOne(t.id);
-              }}
-            >
-              <X size={12} />
-            </button>
-          </div>
-        );
-      })}
+      {tabs.map((t) => (
+        <DetachableTab
+          key={t.id}
+          kind="workflow"
+          targetId={t.id}
+          name={t.name}
+          active={!routeId ? false : t.id === routeId}
+          barRef={barRef}
+          onOpen={() => void openWorkflow(t.id, t.name)}
+          onClose={() => void closeOne(t.id)}
+          onDetached={() => {
+            // 单实例编辑：把当前工作流拖出后，主窗口离开该编辑页（未保存时保留，避免丢改动）
+            if (routeId !== t.id) return;
+            if (dirty) {
+              toast.info("主窗口有未保存修改：子窗口已打开，主窗口保留编辑");
+              return;
+            }
+            navigate("/workflows");
+          }}
+        />
+      ))}
 
       <button
         className="wf-tab__add"

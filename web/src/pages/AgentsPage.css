@@ -133,6 +133,47 @@ body.agents-resizing {
   line-height: 1.6;
 }
 
+/* 系统提示词：右下角悬浮「AI 优化」按钮 */
+.agents-prompt-field {
+  position: relative;
+  margin-top: 4px;
+}
+
+.agents-prompt-field .agents-textarea {
+  padding-bottom: 30px; /* 给右下角按钮让位，避免遮挡末尾文字 */
+}
+
+.agents-prompt-optimize {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--entry-bg);
+  color: var(--accent, #4da3ff);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.agents-prompt-optimize:hover {
+  border-color: var(--accent);
+  background: var(--accent-lo);
+}
+
+.agents-prompt-optimize:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .agents-params {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1470,6 +1511,38 @@ body.agents-resizing {
 }
 
 .agents-chat__send:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 聊天输入栏「AI 优化」按钮：优化这条要发送的消息提示词 */
+.agents-chat__optimize {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.agents-chat__optimize svg { color: var(--accent); }
+
+.agents-chat__optimize:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-lo);
+  color: var(--text);
+}
+
+.agents-chat__optimize:disabled {
   opacity: 0.45;
   cursor: default;
 }

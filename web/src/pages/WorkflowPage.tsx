@@ -1744,10 +1744,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     await stopRun();
   }
 
-  const selectedNodes = nodes.filter((n) => n.selected);
-  const activeNode = selectedNodes.length === 1
-    ? selectedNodes[0]
-    : (nodes.find((n) => n.id === selectedId) ?? null);
+  // 详情面板只由「点击选中」驱动（selectedId 由 onNodeClick / 节点右键设置）：
+  // mousedown / 拖拽只会置 ReactFlow 的 selected 标记（供批量拖动、多选删除用），
+  // 不再据此打开面板 —— 修复「只想拖动移动节点，右侧详情框却弹出」的问题。
+  const activeNode = nodes.find((n) => n.id === selectedId) ?? null;
 
   /** 删除节点（开始/结束可删，但至少各保留一个） */
   async function deleteNodes(ids: string[]) {
@@ -5961,12 +5961,12 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
                       <ValueInput value={draft.name} placeholder="显示名称" showVars={false}
                         onChange={(v) => patch({ name: v })} />
                     </AiRow>
-                    <AiRow name="description" label="说明" type="string">
+                    <AiRow name="description" label="描述" type="string">
                       <AiTextArea value={draft.description} showVars={false}
                         placeholder="描述该子 Agent 擅长什么（会展示给主 Agent）"
                         rows={3}
                         onOptimize={() => setOptimize({
-                          kind: "subagent_description", title: "说明",
+                          kind: "subagent_description", title: "描述",
                           text: draft.description,
                         })}
                         onChange={(v) => patch({ description: v })} />
@@ -5979,7 +5979,7 @@ function SubagentManagerModal({ onClose }: { onClose: () => void }) {
                       </select>
                     </AiRow>
                   </div>
-                  <div className="wf-field__hint">ID 保存后不可修改；说明会作为工具用途描述暴露给主 Agent。</div>
+                  <div className="wf-field__hint">ID 保存后不可修改；描述会作为工具用途说明暴露给主 Agent。</div>
                 </section>
 
                 {/* 模型 */}
@@ -6993,28 +6993,29 @@ function AiTextArea({ value, placeholder, rows = 3, onChange, showVars = true, o
 }) {
   const ref = useRef<HTMLTextAreaElement | null>(null);
   return (
-    <div className="wf-ai-textarea">
-      <textarea
-        ref={ref}
-        className="wf-input wf-textarea"
-        rows={rows}
-        value={value}
-        placeholder={placeholder}
-        spellCheck={false}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      {onOptimize ? (
-        <div className="wf-varwrap">
+    <div className={"wf-ai-textarea" + (onOptimize ? " has-optimize" : "")}>
+      <div className="wf-ai-textarea__box">
+        <textarea
+          ref={ref}
+          className="wf-input wf-textarea"
+          rows={rows}
+          value={value}
+          placeholder={placeholder}
+          spellCheck={false}
+          onChange={(e) => onChange(e.target.value)}
+        />
+        {/* 提示词优化按钮：悬浮在输入框右下角（对齐主流对话产品的生成按钮位置） */}
+        {onOptimize ? (
           <button
             type="button"
-            className="wf-var-btn wf-ai-optimize"
+            className="wf-ai-optimize"
             title={value.trim() ? "优化提示词" : "生成提示词"}
             onClick={onOptimize}
           >
-            <Sparkles size={12} />
+            <Sparkles size={13} />
           </button>
-        </div>
-      ) : null}
+        ) : null}
+      </div>
       {showVars ? <VarMenu onPick={(t) => insertAtCursor(ref.current, t, value, onChange)} /> : null}
     </div>
   );

@@ -12,14 +12,17 @@ import { useDetachStore, FLOAT_W, FLOAT_H } from "./detachStore";
  * 保证开发与降级路径行为不丢。
  */
 export interface FloatSpec {
-  /** 唯一标识：菜单=菜单名；导航=`${菜单}::${导航}`；浏览器标签=`browser::${tab.id}` */
+  /** 唯一标识：菜单=菜单名；导航=`${菜单}::${导航}`；浏览器标签=`browser::${tab.id}`；
+   *  工作流标签=`workflow::${id}`；Agent 标签=`agent::${id}` */
   key: string;
   label: string;
-  kind: "menu" | "nav" | "browser";
+  kind: "menu" | "nav" | "browser" | "workflow" | "agent";
   menu: string;
   nav: string;
   /** kind=browser 时的目标网页地址 */
   url?: string;
+  /** kind=workflow|agent 时的目标实体 ID */
+  target?: string;
   /** 松手处相对主窗口视口的 CSS 坐标 */
   x: number;
   y: number;
@@ -43,12 +46,16 @@ export async function detachToFloat(spec: FloatSpec): Promise<boolean> {
         width: spec.width ?? FLOAT_W,
         height: spec.height ?? FLOAT_H,
         url: spec.url ?? "",
+        target: spec.target ?? "",
       },
       30000,
     );
     useDetachStore.getState().markNative(spec.key);
     return true;
   } catch {
+    // 工作流 / Agent 页面无法用 HTML 浮层承载（它们依赖路由与完整页面布局），
+    // 原生子窗口不可用时直接返回 false，由调用方提示，不落回旧浮层。
+    if (spec.kind === "workflow" || spec.kind === "agent") return false;
     // 回退：在松手处开旧的 HTML 浮层（顶边对齐光标，与 v2.3.1 行为一致）
     useDetachStore.getState().open(spec.key, spec.x - FLOAT_W / 2, spec.y);
     return false;
