@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.35"
+APP_VERSION = "3.1.36"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.36":
+"""
+工作流驱动 Agent 的回复实时流式进详情页聊天区：
+1、agent_chat_service 运行结束事件补充 user_message 字段（用户输入原文），随 done 事件广播
+2、Agent 详情页新增常驻订阅：工作流驱动（request_id 以 wf- 开头）时，助手回复经 agent.chat.delta 实时流式进聊天区（临时占位消息），运行结束后刷新主会话载入落盘的完整对话（用户输入 + 回复 + 工作记录）
+""",
     "v3.1.35":
 """
 Agent 档案级执行策略持久化（替代全局 localStorage 记忆）：

@@ -855,7 +855,9 @@ def chat(agent_id: str, message: str, session_id: str = "",
         "truncated": bool(result.get("truncated")),
         "warnings": result.get("warnings") or [],
         "work": work_meta,
+        "user_message": text,
     }
     _emit("done", **{k: final[k] for k in (
-        "session_id", "model", "usage", "truncated", "warnings", "work")})
+        "session_id", "model", "usage", "truncated", "warnings", "work",
+        "user_message")})
     return final

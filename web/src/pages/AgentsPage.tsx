@@ -1375,6 +1375,9 @@ export function AgentDetailPage() {
   }, [id, sessionId]);
 
   useEffect(() => { void loadAgent(); }, [loadAgent]);
+  // 供常驻事件处理器调用最新版 loadAgent（避免把不稳定的回调塞进 effect 依赖）
+  const loadAgentRef = useRef(loadAgent);
+  loadAgentRef.current = loadAgent;
 
   // 工作流驱动本 Agent 的运行：常驻订阅 agent.chat.step（request_id 以 wf- 开头且 agent_id 为本 Agent），
   // 让用户切到 Agent 页即可实时看到"工作流节点在驱动此 Agent"的执行过程（不依赖本地 send）
@@ -1497,6 +1500,45 @@ export function AgentDetailPage() {
       if (timer != null) window.clearInterval(timer);
       u1();
     };
+  }, [id]);
+
+  // 工作流驱动本 Agent 的对话：把助手回复实时流式进聊天（delta）；运行结束（done，会话已落盘）
+  // 后刷新主会话，载入"用户输入 + 完整回复 + 工作记录"，丢弃上面临时的流式占位消息
+  useEffect(() => {
+    if (!id) return;
+    const isWf = (p: Record<string, unknown>) => {
+      const rid = String(p.request_id ?? "");
+      return rid.startsWith("wf-") && String(p.agent_id ?? "") === id;
+    };
+    const onDelta = (p: Record<string, unknown>) => {
+      if (!isWf(p)) return;
+      const rid = String(p.request_id ?? "");
+      const chunk = String(p.text ?? "");
+      if (!chunk) return;
+      setMessages((cur) => {
+        const aid = `wflive-${rid}`;
+        const existing = cur.find((m) => m.id === aid);
+        if (existing) {
+          return cur.map((m) => (m.id === aid
+            ? { ...m, content: m.content + chunk, status: "工作流驱动的回复…" }
+            : m));
+        }
+        return [...cur, {
+          id: aid,
+          role: "assistant" as const,
+          content: chunk,
+          streaming: true,
+          status: "工作流驱动的回复…",
+        }];
+      });
+    };
+    const onDone = (p: Record<string, unknown>) => {
+      if (!isWf(p)) return;
+      loadAgentRef.current();
+    };
+    const u1 = subscribeEvent("agent.chat.delta", onDelta);
+    const u2 = subscribeEvent("agent.chat.done", onDone);
+    return () => { u1(); u2(); };
   }, [id]);
 
   // 调试模式下取工作流名称，提示条避免直接暴露长 ID
