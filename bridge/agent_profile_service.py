@@ -16,6 +16,8 @@
     "max_tokens": 65536,
     "max_input_tokens": 456704,
     "reasoning_effort": "",
+    "model_override": "",
+    "mode": "manual",
     "max_steps": 20,
     "timeout": 300,
     "tools": ["builtin:read_file", ...],
@@ -167,6 +169,15 @@ def _optional_int(value):
         return None
 
 
+_VALID_MODES = ("manual", "auto")
+
+
+def _mode(value) -> str:
+    """执行策略：manual（手动审批，默认）/ auto（自动执行）；非法值回退 manual。"""
+    text = _str(value).lower()
+    return text if text in _VALID_MODES else "manual"
+
+
 def _revision_of(doc: dict) -> int:
     try:
         value = int(doc.get("revision") or 1)
@@ -199,6 +210,7 @@ def _normalize(patch) -> dict:
                              else _DEFAULT_MAX_INPUT_TOKENS),
         "reasoning_effort": _str(patch.get("reasoning_effort")),
         "model_override": _str(patch.get("model_override")),
+        "mode": _mode(patch.get("mode")),
         "max_steps": (max(1, max_steps) if max_steps is not None else _DEFAULT_MAX_STEPS),
         "timeout": (max(1.0, timeout) if timeout is not None else _DEFAULT_TIMEOUT),
         "tools": _str_list(patch.get("tools", defaults.get("tools"))),

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.34"
+APP_VERSION = "3.1.35"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.35":
+"""
+Agent 档案级执行策略持久化（替代全局 localStorage 记忆）：
+1、Agent 档案新增 mode 字段（manual 手动审批 / auto 自动执行），按 Agent 分别持久化到档案 JSON，重启与切换 Agent 后可恢复；旧档案无该字段时 resolve 自动补默认 manual
+2、Agent 详情页执行策略切换直接写回档案（patch mode），不再写 localStorage；加载档案时从 doc.mode 初始化
+3、非法 mode 值服务端校验回退 manual；新增默认值/校验/旧档案迁移三组单测
+""",
     "v3.1.34":
 """
 工作流驱动 Agent 的运行过程在 Agent 详情页实时可见：

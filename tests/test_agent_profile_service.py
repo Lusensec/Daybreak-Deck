@@ -182,3 +182,30 @@ def test_resolve_uses_global_llm_config(iso_root, monkeypatch):
     resolved = agent_profile_service.resolve(doc["id"])
     assert resolved["max_tokens"] == 12345
     assert resolved["max_input_tokens"] == 54321
+
+
+def test_mode_default_and_validation(iso_root):
+    # 新建默认 manual
+    doc = agent_profile_service.create_agent("A")
+    assert doc["mode"] == "manual"
+
+    # 保存 auto 保留
+    saved = agent_profile_service.save_agent(
+        {**doc, "mode": "auto"}, expected_revision=1)
+    assert saved["mode"] == "auto"
+    assert agent_profile_service.resolve(doc["id"])["mode"] == "auto"
+
+    # 非法值回退 manual
+    invalid = agent_profile_service.save_agent(
+        {**doc, "mode": "yolo"}, expected_revision=2)
+    assert invalid["mode"] == "manual"
+
+
+def test_old_profile_without_mode_migrates_to_manual(iso_root):
+    # 旧档案无 mode 字段：resolve 时补默认 manual
+    doc = agent_profile_service.create_agent("A")
+    path = agent_profile_service._path_for(doc["id"])
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.pop("mode", None)
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert agent_profile_service.resolve(doc["id"])["mode"] == "manual"

@@ -51,6 +51,7 @@ interface AgentDoc {
   max_input_tokens: number;
   reasoning_effort: string;
   model_override: string;
+  mode: ChatMode;
   max_steps: number;
   timeout: number;
   tools: string[];
@@ -151,8 +152,6 @@ const CHAT_MODES: Array<{
   { value: "auto", label: "自动执行", short: "自动", desc: "校验通过后直接运行所有已启用工具", icon: Zap, warn: true },
 ];
 
-const CHAT_MODE_KEY = "daybreak.agent.chat.mode.v1";
-
 /** 思考等级下拉选项：默认 = none */
 const REASONING_EFFORTS: Array<{ value: string; label: string; desc: string }> = [
   { value: "none", label: "默认", desc: "关闭思考" },
@@ -183,14 +182,6 @@ function prettyJson(text: string): string {
     return JSON.stringify(parsed, null, 2);
   } catch {
     return text;
-  }
-}
-
-function loadChatMode(): ChatMode {
-  try {
-    return localStorage.getItem(CHAT_MODE_KEY) === "auto" ? "auto" : "manual";
-  } catch {
-    return "manual";
   }
 }
 
@@ -626,6 +617,7 @@ function normalizeDoc(raw: unknown): AgentDoc {
     max_input_tokens: Number(data.max_input_tokens ?? 456704),
     reasoning_effort: String(data.reasoning_effort ?? ""),
     model_override: String(data.model_override ?? ""),
+    mode: String(data.mode ?? "manual") === "auto" ? "auto" : "manual",
     max_steps: Number(data.max_steps ?? 20),
     timeout: Number(data.timeout ?? 300),
     tools: list(data.tools),
@@ -892,7 +884,7 @@ export function AgentDetailPage() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState("");
-  const [chatMode, setChatMode] = useState<ChatMode>(loadChatMode);
+  const [chatMode, setChatMode] = useState<ChatMode>("manual");
   const [modeOpen, setModeOpen] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [resolvingApproval, setResolvingApproval] = useState("");
@@ -1218,7 +1210,8 @@ export function AgentDetailPage() {
     setChatMode(next);
     setModeOpen(false);
     setModelOpen(false);
-    try { localStorage.setItem(CHAT_MODE_KEY, next); } catch { /* ignore */ }
+    // 同步到档案 JSON（mode），按 Agent 分别持久化，重启/切换后可恢复
+    patch({ mode: next });
   }
 
   /** 展开/收起时间线中的思考块或工具行 */
@@ -1276,10 +1269,11 @@ export function AgentDetailPage() {
       const r = await sendCommand("agent.get", { id });
       const agentDoc = normalizeDoc(r.agent);
       setDoc(agentDoc);
-      // 档案驱动的模型/思考等级：直接读档案 JSON（重启后自动恢复）
+      // 档案驱动的模型/思考等级/执行策略：直接读档案 JSON（重启后自动恢复）
       setChatModel(agentDoc.model_override);
       // reasoning_effort 未保存时（空串）默认 none，显示「默认」
       setChatEffort(agentDoc.reasoning_effort || "none");
+      setChatMode(agentDoc.mode);
       // 直接访问 /agents/:id 时也把该 Agent 登记为顶部标签
       useAgentTabs.getState().ensure(agentDoc.id, agentDoc.name);
       setDirty(false);
