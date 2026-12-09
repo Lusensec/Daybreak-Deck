@@ -582,6 +582,13 @@ class _Handler(BaseHTTPRequestHandler):
         if target.is_dir():
             target = target / "index.html"
         if not target.is_file():
+            # 带扩展名的资源（/assets/*.js、*.css、*.png 等）缺失时直接 404：
+            # 若回落 index.html，动态 import() 会拿到 text/html 而解析失败 → 前端白屏。
+            # 仅对无扩展名的 SPA 前端路由（/tools/xxx、/agents/:id 等）回落 index.html。
+            last_segment = rel.rstrip("/").rsplit("/", 1)[-1]
+            if "." in last_segment:
+                self._send_json({"ok": False, "code": E_NOT_FOUND, "message": "not found"}, status=404)
+                return
             target = dist / "index.html"  # SPA 兜底（/tools/xxx 等前端路由）
         if not target.is_file():
             self._send_json({"ok": False, "message": "index.html missing"}, status=404)

@@ -165,6 +165,13 @@ def test_static_assets_and_spa_fallback(server: str):
         assert b"shell" in r.read()
 
 
+def test_missing_asset_returns_404_not_index(server: str):
+    """缺失的带扩展名资源（如懒加载 chunk）应 404，而非回落 index.html（text/html 会让 import() 失败致白屏）。"""
+    with pytest.raises(urllib.error.HTTPError) as ei:
+        urllib.request.urlopen(f"{server}/assets/missing-xyz.js", timeout=5)
+    assert ei.value.code == 404
+
+
 def test_static_blocks_path_traversal(server: str):
     with pytest.raises(urllib.error.HTTPError) as ei:
         urllib.request.urlopen(f"{server}/../bridge/main.py", timeout=5)

@@ -10,12 +10,9 @@ import { FloatingMenuCanvas, renderMenuContent, isFixedMenu } from "./menuConten
 import { FLOAT_MIN, FLOAT_MAX } from "./detachStore";
 import { HANDLES, computeResizedRect, type Dir } from "../../components/WindowResizer";
 import "./FloatingWindow.css";
+import { ErrorBoundary, retryableLazy } from "../../components/ErrorBoundary";
 
 const BRIDGE_HOSTED = !import.meta.env.DEV;
-/** 设置模态框与主窗口同源懒加载（浮窗里点「＋添加工具」/右键重命名也要能正常工作） */
-const SettingsModalLazy = lazy(() =>
-  import("../../components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
-);
 /** 工作流 / Agent 子窗口：复用主应用的编辑页与详情页（懒加载，避免首包变重） */
 const WorkflowEditorLazy = lazy(() =>
   import("../../pages/WorkflowPage").then((m) => ({ default: m.WorkflowEditorPage })),
@@ -59,6 +56,10 @@ export default function FloatShell() {
   const menus = useMenuStore((s) => s.menus);
   const dotColor = menus.find((m) => m.name === menu)?.menu_color || "#2980b9";
   const { open: settingsOpen, closeModal } = useSettingsModal();
+  // 设置弹窗可重试懒加载（chunk 加载失败可重新 import，避免子窗整屏白屏）
+  const [SettingsModalLazy, retrySettingsModal] = retryableLazy(
+    () => import("../../components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+  );
   const resizeTeardown = useRef<null | (() => void)>(null);
   const loc = useLocation();
   const navigate = useNavigate();
@@ -336,7 +337,35 @@ export default function FloatShell() {
       {/* v2.3.5：与主窗口一致的全局宿主 —— 否则浮窗里的「＋添加工具」、右键重命名、操作提示都无反应 */}
       {settingsOpen ? (
         <Suspense fallback={null}>
-          <SettingsModalLazy open={settingsOpen} onClose={closeModal} />
+          <ErrorBoundary
+            fallback={(err, retry) => (
+              <div style={{
+                position: "fixed", inset: 0, display: "flex", alignItems: "center",
+                justifyContent: "center", background: "rgba(0,0,0,0.4)",
+              }}>
+                <div style={{
+                  background: "var(--panel, #1e2130)", color: "var(--text, #fff)",
+                  border: "1px solid var(--border)", borderRadius: 10, padding: "18px 22px",
+                  maxWidth: 340, textAlign: "center", font: "14px/1.5 var(--font-ui, system-ui)",
+                }}>
+                  <div style={{ fontWeight: 600, marginBottom: 6 }}>设置面板加载失败</div>
+                  <div style={{ opacity: 0.7, marginBottom: 12 }}>{err.message || "未知错误"}</div>
+                  <button
+                    onClick={() => { retrySettingsModal(); retry(); }}
+                    style={{
+                      padding: "7px 16px", border: "none", borderRadius: 8, cursor: "pointer",
+                      background: "var(--accent, #4da3ff)", color: "#fff", fontSize: 13,
+                    }}
+                  >
+                    重新加载设置
+                  </button>
+                </div>
+              </div>
+            )}
+            onCatch={(e) => console.error("[settings-modal] 加载失败:", e)}
+          >
+            <SettingsModalLazy open={settingsOpen} onClose={closeModal} />
+          </ErrorBoundary>
         </Suspense>
       ) : null}
       <ToastHost />

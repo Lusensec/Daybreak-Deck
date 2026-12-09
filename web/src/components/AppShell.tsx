@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { Outlet, NavLink, useLocation, useNavigate } from "react-router";
 import { Maximize, Copy, Minus, X, Menu } from "lucide-react";
 import { useTheme } from "../theme/ThemeProvider";
@@ -28,8 +28,7 @@ import { GlobalShortcuts } from "../features/shortcuts/GlobalShortcuts";
 import { bindShortcutEvents } from "../features/shortcuts/store";
 import "./AppShell.css";
 
-/** 工作台设置模态框懒加载（设置 UI 较重：多个标签页 + 表单/列表；仅在打开时才需要） */
-const SettingsModalLazy = lazy(() => import("./SettingsModal").then((m) => ({ default: m.SettingsModal })));
+import { ErrorBoundary, retryableLazy } from "./ErrorBoundary";
 
 // bridge 自托管生产模式：同源部署（pnpm build 后由 python -m bridge.main 托管）。
 // 此模式下自动取 /api/token 并连接，隐藏 dev 桥接 dock。
@@ -104,6 +103,10 @@ export default function AppShell() {
   const [connected, setConnected] = useState(false);
   const [booting, setBooting] = useState(BRIDGE_HOSTED);
   const { open: settingsOpen, closeModal } = useSettingsModal();
+  // 设置弹窗可重试懒加载（设置 UI 较重；chunk 加载失败可重新 import，不炸全屏）
+  const [SettingsModalLazy, retrySettingsModal] = retryableLazy(
+    () => import("./SettingsModal").then((m) => ({ default: m.SettingsModal })),
+  );
   const location = useLocation();
   const navigate = useNavigate();
   const menuNavRef = useRef<HTMLElement>(null);
@@ -706,7 +709,37 @@ export default function AppShell() {
       {/* 工作台设置：右侧按钮 / 首页卡 → 模态框操作（通用 / 菜单管理 / 工具管理 / AI 模型设置） */}
       {settingsOpen ? (
         <Suspense fallback={null}>
-          <SettingsModalLazy open={settingsOpen} onClose={closeModal} />
+          <ErrorBoundary
+            fallback={(err, retry) => (
+              <div
+                style={{
+                  position: "fixed", inset: 0, display: "flex", alignItems: "center",
+                  justifyContent: "center", background: "rgba(0,0,0,0.4)",
+                }}
+              >
+                <div style={{
+                  background: "var(--panel, #1e2130)", color: "var(--text, #fff)",
+                  border: "1px solid var(--border)", borderRadius: 10, padding: "18px 22px",
+                  maxWidth: 360, textAlign: "center", font: "14px/1.5 var(--font-ui, system-ui)",
+                }}>
+                  <div style={{ fontWeight: 600, marginBottom: 6 }}>设置面板加载失败</div>
+                  <div style={{ opacity: 0.7, marginBottom: 12 }}>{err.message || "未知错误"}</div>
+                  <button
+                    onClick={() => { retrySettingsModal(); retry(); }}
+                    style={{
+                      padding: "7px 16px", border: "none", borderRadius: 8, cursor: "pointer",
+                      background: "var(--accent, #4da3ff)", color: "#fff", fontSize: 13,
+                    }}
+                  >
+                    重新加载设置
+                  </button>
+                </div>
+              </div>
+            )}
+            onCatch={(e) => console.error("[settings-modal] 加载失败:", e)}
+          >
+            <SettingsModalLazy open={settingsOpen} onClose={closeModal} />
+          </ErrorBoundary>
         </Suspense>
       ) : null}
 

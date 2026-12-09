@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.40"
+APP_VERSION = "3.1.41"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.41":
+"""
+白屏兜底：渲染错误不再导致整应用挂掉：
+1、新增 ErrorBoundary 组件（web/src/components/ErrorBoundary.tsx）：接住子树未捕获渲染错误（含 React.lazy chunk 加载失败）；配 retryableLazy——chunk 失败后重建 lazy 重新 import，可局部重试而无需整页刷新
+2、main.tsx 全局兜底：整棵应用因渲染错误被卸载时展示全屏兜底页（"页面出错了" + 重新加载按钮），不再白屏；AppShell / FloatShell 的懒加载组件改用 retryableLazy 包裹
+3、桥接静态服务器：缺失的带扩展名资源（懒加载 chunk 等）直接返回 404，仅无扩展名的 SPA 前端路由才回落 index.html——避免 import() 拿到 text/html 解析失败白屏；附新单测
+""",
     "v3.1.40":
 """
 工作流 / Agent 标签可拖出为原生子浮动窗口；提示词优化新增"Agent 职责说明"类型：
