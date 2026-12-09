@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.37"
+APP_VERSION = "3.1.38"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.38":
+"""
+完善"进行中对话接回"的消息覆盖与占位逻辑：
+1、Agent 详情页载入历史会话时，若该 Agent 有进行中对话（应用级 in-flight）则跳过覆盖，保留"接回"的实时消息；运行结束（done）时 in-flight 已清除，再次载入含本轮的完整会话
+2、接回重新订阅时新增 agent.chat.step 事件处理：工具调用/轮次阶段（无正文增量）也确保流式占位消息存在
+3、agent.chat.delta 增量处理改为"缺失则新建、存在则追加"，兜底 loadAgent 跳过覆盖后占位消息丢失的场景
+""",
     "v3.1.37":
 """
 Agent 进行中的对话离开页面后可接回：

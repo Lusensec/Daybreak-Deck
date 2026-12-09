@@ -1285,7 +1285,7 @@ export function AgentDetailPage() {
       const s = await sendCommand("agent.session", { id, session_id: sessionId });
       // 载入历史会话时强制跟随到底
       forceScrollRef.current = true;
-      setMessages(Array.isArray(s.messages)
+      const historyMsgs = Array.isArray(s.messages)
         ? (s.messages as Array<Record<string, unknown>>)
           .filter((m) => m && (m.role === "user" || m.role === "assistant"))
           .map((m, mi) => {
@@ -1367,7 +1367,12 @@ export function AgentDetailPage() {
             }
             return base;
           })
-        : []);
+        : [];
+      // 该 Agent 有进行中的对话（应用级 in-flight）时不覆盖当前消息，保留"接回"的实时消息；
+      // 运行结束（done）时会再次调 loadAgent（此时 in-flight 已清除），载入含本轮的完整会话
+      if (!useLiveAgentRun.getState().byAgent[id]) {
+        setMessages(historyMsgs);
+      }
     } catch (e) {
       setError(`读取 Agent 失败：${errText(e)}`);
     } finally {
@@ -1396,13 +1401,33 @@ export function AgentDetailPage() {
           status: "任务进行中（离开后自动接回）…",
         }]));
     const unsubs = [
+      // 步骤事件（工具调用/轮次）：确保占位消息存在（覆盖无正文增量的工具阶段）
+      subscribeEvent("agent.chat.step", (p) => {
+        if (String(p.request_id ?? "") !== rid) return;
+        setMessages((cur) => (cur.some((m) => m.id === aid)
+          ? cur
+          : [...cur, {
+              id: aid, role: "assistant" as const, content: "", streaming: true,
+              status: "任务进行中（离开后自动接回）…",
+            }]));
+      }),
+      // 正文增量：缺失则新建，存在则追加（loadAgent 已跳过 in-flight 的覆盖，这里兜底重建）
       subscribeEvent("agent.chat.delta", (p) => {
         if (String(p.request_id ?? "") !== rid) return;
         const chunk = String(p.text ?? "");
         if (!chunk) return;
-        setMessages((cur) => cur.map((m) => (m.id === aid
-          ? { ...m, content: m.content + chunk, status: "正在回复…" }
-          : m)));
+        setMessages((cur) => {
+          const existing = cur.find((m) => m.id === aid);
+          if (existing) {
+            return cur.map((m) => (m.id === aid
+              ? { ...m, content: m.content + chunk, status: "正在回复…" }
+              : m));
+          }
+          return [...cur, {
+            id: aid, role: "assistant" as const, content: chunk, streaming: true,
+            status: "正在回复…",
+          }];
+        });
       }),
       subscribeEvent("agent.chat.done", (p) => {
         if (String(p.request_id ?? "") !== rid) return;
