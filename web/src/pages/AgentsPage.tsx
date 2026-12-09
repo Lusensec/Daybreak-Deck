@@ -24,6 +24,7 @@ import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKn
 import { useSkillStore } from "../features/workflow/skills";
 import { useKnowledgeStore } from "../features/workflow/knowledge";
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
+import { useLiveAgentRun } from "../features/agent/liveAgentRun";
 import "./WorkflowPage.css";
 import "./AgentsPage.css";
 
@@ -1379,6 +1380,46 @@ export function AgentDetailPage() {
   const loadAgentRef = useRef(loadAgent);
   loadAgentRef.current = loadAgent;
 
+  // 从别的菜单返回时接回"进行中的对话"：应用级 in-flight（features/agent/liveAgentRun）存着
+  // request_id，据此重新订阅 agent.chat.*（SSE 是应用级单例，任务切走期间仍在发事件），
+  // 重建一条流式占位消息；done 时收尾并重载会话（保证看到完整对话），error 时标记失败
+  useEffect(() => {
+    if (!id) return;
+    const live = useLiveAgentRun.getState().byAgent[id];
+    if (!live) return; // 无进行中任务，或已结束（已被清除）
+    const rid = live.request_id;
+    const aid = `stream-${rid}`;
+    setMessages((cur) => (cur.some((m) => m.id === aid)
+      ? cur
+      : [...cur, {
+          id: aid, role: "assistant" as const, content: "", streaming: true,
+          status: "任务进行中（离开后自动接回）…",
+        }]));
+    const unsubs = [
+      subscribeEvent("agent.chat.delta", (p) => {
+        if (String(p.request_id ?? "") !== rid) return;
+        const chunk = String(p.text ?? "");
+        if (!chunk) return;
+        setMessages((cur) => cur.map((m) => (m.id === aid
+          ? { ...m, content: m.content + chunk, status: "正在回复…" }
+          : m)));
+      }),
+      subscribeEvent("agent.chat.done", (p) => {
+        if (String(p.request_id ?? "") !== rid) return;
+        useLiveAgentRun.getState().clear(id, rid);
+        loadAgentRef.current(); // 重载完整会话：用户输入 + 完整回复 + 工作记录
+      }),
+      subscribeEvent("agent.chat.error", (p) => {
+        if (String(p.request_id ?? "") !== rid) return;
+        useLiveAgentRun.getState().clear(id, rid);
+        setMessages((cur) => cur.map((m) => (m.id === aid
+          ? { ...m, streaming: false, status: "任务失败", content: m.content || "（任务失败）" }
+          : m)));
+      }),
+    ];
+    return () => { unsubs.forEach((fn) => fn()); };
+  }, [id, sessionId]);
+
   // 工作流驱动本 Agent 的运行：常驻订阅 agent.chat.step（request_id 以 wf- 开头且 agent_id 为本 Agent），
   // 让用户切到 Agent 页即可实时看到"工作流节点在驱动此 Agent"的执行过程（不依赖本地 send）
   useEffect(() => {
@@ -1797,6 +1838,8 @@ export function AgentDetailPage() {
     const sentSkills = [...pickedSkills];
     const sentFiles = pickedFiles;
     const requestId = genId();
+    // 登记到应用级 in-flight：切走再回来时可据此接回（features/agent/liveAgentRun）
+    useLiveAgentRun.getState().mark(id, requestId);
     const assistantId = `stream-${requestId}`;
     streamBufferRef.current = "";
     streamStatusRef.current = "";
@@ -2127,6 +2170,8 @@ export function AgentDetailPage() {
         streamRafRef.current = null;
       }
       setSending(false);
+      // 任务结束（成功/异常）即清除应用级 in-flight 标记；离开期间结束的会由 AppShell 兜底清除
+      useLiveAgentRun.getState().clear(id, requestId);
     }
   }
 

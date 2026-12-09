@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.36"
+APP_VERSION = "3.1.37"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.37":
+"""
+Agent 进行中的对话离开页面后可接回：
+1、新增应用级 in-flight 跟踪（features/agent/liveAgentRun，zustand 模块级 store，跨路由/组件卸载存活）：Agent 详情页发起对话时登记 request_id，任务结束（成功/异常）即清除
+2、从其他菜单返回 Agent 详情页时自动接回进行中的对话：按登记的 request_id 重新订阅 agent.chat.*（SSE 应用级单例，切走期间仍在发事件），重建流式占位消息；done 时重载完整会话，error 时标记失败
+3、AppShell 跨路由常驻兜底：订阅 agent.chat.done / agent.chat.error，任务在页面卸载期间结束时清除 in-flight 标记，避免"已结束"被误判为"仍在运行"而错误接回
+""",
     "v3.1.36":
 """
 工作流驱动 Agent 的回复实时流式进详情页聊天区：

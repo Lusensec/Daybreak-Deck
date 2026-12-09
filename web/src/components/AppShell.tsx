@@ -17,6 +17,7 @@ import { useBrowserStore, BROWSER_MENU, BROWSER_HOME_NAME } from "../features/br
 import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
 import { useAgentTabs, agentEntryPath } from "../features/agent/tabs";
+import { useLiveAgentRun } from "../features/agent/liveAgentRun";
 import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
@@ -377,6 +378,18 @@ export default function AppShell() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // 常驻：跟踪"进行中的全局 Agent 对话"的终结。agent.chat.done / agent.chat.error 触发即清除
+  // 应用级 in-flight 标记（features/agent/liveAgentRun）。AppShell 跨路由常驻，故 Agent 页
+  // 卸载期间任务结束时也能被清理，避免"离开期间已结束"被 Agent 页误判为仍在运行而接回。
+  useEffect(() => {
+    const onTerminal = (p: Record<string, unknown>) => {
+      useLiveAgentRun.getState().clear(String(p.agent_id ?? ""), String(p.request_id ?? ""));
+    };
+    const u1 = subscribeEvent("agent.chat.done", onTerminal);
+    const u2 = subscribeEvent("agent.chat.error", onTerminal);
+    return () => { u1(); u2(); };
   }, []);
 
   // 连接桥接（dev 手动点连接；prod 由上方自动置 connected=true）
