@@ -1,0 +1,263 @@
+import { create } from "zustand";
+import { useBrowserStore, normalizeUrl } from "../browser/store";
+
+/** ============================ 时间线类型 ============================ */
+/** 工具行状态：running 执行中 / waiting 等审批 / done 完成 / denied 被拒 / error 失败 */
+export type ToolStatus = "running" | "waiting" | "done" | "denied" | "error";
+
+export interface ToolRow {
+  key: string;
+  round: number;
+  name: string;
+  status: ToolStatus;
+  args?: Record<string, unknown>;
+  resultPreview?: string;
+  resultChars?: number;
+  error?: string;
+  durationMs?: number;
+}
+
+export type TimelineItem =
+  | { kind: "thinking"; key: string; round: number; text: string; finished: boolean }
+  | { kind: "text"; key: string; round: number; content: string }
+  | { kind: "tool"; key: string; tool: ToolRow };
+
+interface LiveApproval {
+  pending_id: string;
+  tool: string;
+  args: Record<string, unknown>;
+  status: "pending" | "approved" | "rejected";
+}
+
+/**
+ * 进行中的全局 Agent 对话快照（按 request_id 存）。
+ *
+ * 设计目的：`agent.chat.*` 事件由 AppShell 常驻订阅并持续写入本 store，
+ * 因此即使 Agent 页被卸载（切到别的顶部菜单），事件仍会被完整聚合。
+ * 再次回到 Agent 页时直接读取本快照，即可还原"离开期间流过"的正文、
+ * 思考与工具时间线；结束时后端已落盘，页面重载正式会话后清除快照。
+ */
+export interface LiveRunSnapshot {
+  agent_id: string;
+  request_id: string;
+  user_message: string;
+  attachment_names?: string[];
+  sent_at: string;
+  /** 当前轮正文（最后一轮为准，与页面流式逻辑一致） */
+  content: string;
+  status: string;
+  timeline: TimelineItem[];
+  expanded: Record<string, boolean>;
+  /** 时间线 key 自增序号 */
+  seq: number;
+  streaming: boolean;
+  ended: boolean;
+  error?: string;
+  approvals: LiveApproval[];
+}
+
+interface LiveRunState {
+  runs: Record<string, LiveRunSnapshot>;
+  start: (init: Pick<
+    LiveRunSnapshot,
+    "agent_id" | "request_id" | "user_message" | "attachment_names" | "sent_at"
+  >) => void;
+  remove: (request_id: string) => void;
+  /** 按 Agent 找到进行中的 run（正常情况下每个 Agent 至多一条） */
+  byAgent: (agent_id: string) => LiveRunSnapshot | undefined;
+  /** 处理一条 agent.chat.* 事件（无对应 run 时忽略，如工作流 wf- 运行） */
+  handle: (event: string, payload: Record<string, unknown>) => void;
+}
+
+function newTextBlock(run: LiveRunSnapshot, round: number): TimelineItem {
+  return { kind: "text", key: `tx-${run.request_id}-${++run.seq}`, round, content: "" };
+}
+
+function ensureThinking(run: LiveRunSnapshot, round: number) {
+  const found = run.timeline.find(
+    (t): t is Extract<TimelineItem, { kind: "thinking" }> =>
+      t.kind === "thinking" && t.round === round,
+  );
+  if (found) return found;
+  const created: Extract<TimelineItem, { kind: "thinking" }> = {
+    kind: "thinking", key: `th-${run.request_id}-${round}`, round, text: "", finished: false,
+  };
+  run.timeline.push(created);
+  return created;
+}
+
+function findRunningTool(run: LiveRunSnapshot, toolName: string) {
+  for (let i = run.timeline.length - 1; i >= 0; i--) {
+    const item = run.timeline[i];
+    if (item.kind !== "tool") continue;
+    const base = toolName.includes(":") ? toolName.split(":").pop() : toolName;
+    if (item.tool.name !== toolName && item.tool.name !== base) continue;
+    if (item.tool.status === "running" || item.tool.status === "waiting") return item;
+  }
+  return null;
+}
+
+export const useLiveRun = create<LiveRunState>((set, get) => ({
+  runs: {},
+
+  start: (init) => set((s) => ({
+    runs: {
+      ...s.runs,
+      [init.request_id]: {
+        ...init,
+        content: "",
+        status: "正在思考…",
+        timeline: [],
+        expanded: {},
+        seq: 0,
+        streaming: true,
+        ended: false,
+        approvals: [],
+      },
+    },
+  })),
+
+  remove: (request_id) => set((s) => {
+    if (!s.runs[request_id]) return s;
+    const runs = { ...s.runs };
+    delete runs[request_id];
+    return { runs };
+  }),
+
+  byAgent: (agent_id) => Object.values(get().runs).find((r) => r.agent_id === agent_id),
+
+  handle: (event, p) => {
+    const rid = String(p.request_id ?? "");
+    if (!rid) return;
+    const run = get().runs[rid];
+    if (!run) return; // 非本 store 跟踪的运行（工作流 wf- 等）
+    const roundNo = Number(p.round ?? 1);
+
+    switch (event) {
+      case "agent.chat.delta": {
+        const chunk = String(p.text ?? "");
+        if (!chunk) return;
+        run.content += chunk;
+        const lastText = [...run.timeline].reverse().find(
+          (t): t is Extract<TimelineItem, { kind: "text" }> =>
+            t.kind === "text" && t.round === roundNo,
+        );
+        if (lastText) lastText.content += chunk;
+        else run.timeline.push(newTextBlock(run, roundNo));
+        run.status = "";
+        break;
+      }
+      case "agent.chat.reasoning": {
+        const item = ensureThinking(run, roundNo);
+        item.text += String(p.text ?? "");
+        run.expanded[item.key] = true;
+        run.status = "";
+        break;
+      }
+      case "agent.chat.step": {
+        const ev = String(p.event ?? "");
+        if (ev === "round_start") {
+          if (roundNo > 1 && run.content) run.content = "";
+          if (roundNo > 1) run.timeline.push(newTextBlock(run, roundNo));
+          run.status = `第 ${roundNo} 轮思考…`;
+        } else if (ev === "model_end") {
+          const th = run.timeline.find(
+            (t): t is Extract<TimelineItem, { kind: "thinking" }> =>
+              t.kind === "thinking" && t.round === roundNo,
+          );
+          if (th && !th.finished) {
+            th.finished = true;
+            run.expanded[th.key] = false;
+          }
+          if (!run.content) run.status = "正在整理回复…";
+        } else if (ev === "tool_start") {
+          const name = String(p.name ?? "");
+          run.status = `正在调用工具 ${name}…`;
+          const key = `tl-${rid}-${++run.seq}`;
+          const args = (p.args && typeof p.args === "object"
+            ? p.args : undefined) as Record<string, unknown> | undefined;
+          run.timeline.push({
+            kind: "tool", key,
+            tool: { key, round: roundNo, name, status: "running", args },
+          });
+          // Agent 驱动全局「浏览器::Agent」标签：同步工作区浏览器面板
+          const toolBase = name.includes(":") ? name.split(":").pop()! : name;
+          if (toolBase === "browser_open" && typeof args?.url === "string" && args.url.trim()) {
+            const st = useBrowserStore.getState();
+            const url = normalizeUrl(args.url);
+            const agentTabName = `Agent-${run.agent_id.slice(0, 8)}`;
+            st.openTab("浏览器", agentTabName, url);
+            st.syncTabUrl(`浏览器::${agentTabName}`, url);
+          }
+        } else if (ev === "tool_end") {
+          const target = findRunningTool(run, String(p.name ?? ""));
+          if (target) {
+            target.tool.status = p.denied
+              ? "denied" : (p.error ? "error" : "done");
+            target.tool.durationMs = p.duration_ms !== undefined ? Number(p.duration_ms) : undefined;
+            target.tool.resultPreview = p.result_preview ? String(p.result_preview) : undefined;
+            target.tool.resultChars = p.result_chars !== undefined ? Number(p.result_chars) : undefined;
+            target.tool.error = p.error ? String(p.error) : undefined;
+            if (target.tool.resultPreview || target.tool.error) {
+              run.expanded[target.key] = true;
+            }
+          }
+        }
+        break;
+      }
+      case "agent.chat.approval_request": {
+        const pendingId = String(p.pending_id ?? "");
+        if (!pendingId) return;
+        run.approvals = [...run.approvals.filter((a) => a.pending_id !== pendingId), {
+          pending_id: pendingId,
+          tool: String(p.tool ?? ""),
+          args: (p.args && typeof p.args === "object" ? p.args : {}) as Record<string, unknown>,
+          status: "pending",
+        }];
+        const waiting = findRunningTool(run, String(p.tool ?? ""));
+        if (waiting && waiting.tool.status === "running") waiting.tool.status = "waiting";
+        run.status = "等待你确认危险操作…";
+        break;
+      }
+      case "agent.chat.approval_resolved": {
+        const pendingId = String(p.pending_id ?? "");
+        const approved = Boolean(p.approved);
+        run.approvals = run.approvals.map((a) => (
+          a.pending_id === pendingId ? { ...a, status: approved ? "approved" : "rejected" } : a
+        ));
+        const decided = findRunningTool(run, String(p.tool ?? ""));
+        if (decided && decided.tool.status === "waiting") {
+          decided.tool.status = approved ? "running" : "denied";
+          if (!approved) decided.tool.error = "用户拒绝执行该操作";
+        }
+        run.status = approved ? "已允许，正在执行工具…" : "已拒绝，正在继续处理…";
+        break;
+      }
+      case "agent.chat.error": {
+        run.status = String(p.message ?? p.code ?? "生成失败");
+        run.error = run.status;
+        run.timeline.forEach((item) => {
+          if (item.kind === "tool" && (item.tool.status === "running" || item.tool.status === "waiting")) {
+            item.tool.status = "error";
+            item.tool.error = "已中止";
+          }
+          if (item.kind === "thinking" && !item.finished) item.finished = true;
+        });
+        run.streaming = false;
+        run.ended = true;
+        break;
+      }
+      case "agent.chat.done": {
+        run.streaming = false;
+        run.ended = true;
+        run.status = "";
+        break;
+      }
+      default:
+        return;
+    }
+
+    // 嵌套对象原地更新；替换 runs 引用触发所有订阅者（AppShell 不渲染，页面用 subscribe 读取）
+    set((s) => ({ runs: { ...s.runs } }));
+  },
+}));

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.38"
+APP_VERSION = "3.1.39"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.39":
+"""
+应用级对话快照：Agent 页切走后流式过程不再丢失：
+1、新增应用级快照模块（features/agent/liveRun，zustand）：AppShell 常驻订阅 agent.chat.*（delta/reasoning/step/approval_request/approval_resolved/error/done），把正文、思考与工具时间线、审批状态持续聚合进快照；Agent 页卸载期间事件不丢失
+2、回到 Agent 详情页时直接读快照还原"离开期间流过"的完整内容（历史 + 实时消息一起渲染），并订阅后续变化；任务结束时后端已落盘，重载正式会话后清除快照
+3、发起对话时同时在快照中开一条运行；页面仍在时结束即移除快照，已离开则保留供下次接回；工具 browser_open 在离开期间也会同步工作区浏览器面板
+""",
     "v3.1.38":
 """
 完善"进行中对话接回"的消息覆盖与占位逻辑：

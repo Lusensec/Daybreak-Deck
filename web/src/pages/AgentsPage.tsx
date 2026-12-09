@@ -25,6 +25,7 @@ import { useSkillStore } from "../features/workflow/skills";
 import { useKnowledgeStore } from "../features/workflow/knowledge";
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
+import { useLiveRun, type ToolStatus, type ToolRow, type TimelineItem } from "../features/agent/liveRun";
 import "./WorkflowPage.css";
 import "./AgentsPage.css";
 
@@ -71,25 +72,7 @@ interface AgentReference {
   node_id: string;
 }
 
-/** 工具行状态：running 执行中 / waiting 等审批 / done 完成 / denied 被拒 / error 失败 */
-type ToolStatus = "running" | "waiting" | "done" | "denied" | "error";
-
-interface ToolRow {
-  key: string;
-  round: number;
-  name: string;
-  status: ToolStatus;
-  args?: Record<string, unknown>;
-  resultPreview?: string;
-  resultChars?: number;
-  error?: string;
-  durationMs?: number;
-}
-
-type TimelineItem =
-  | { kind: "thinking"; key: string; round: number; text: string; finished: boolean }
-  | { kind: "text"; key: string; round: number; content: string }
-  | { kind: "tool"; key: string; tool: ToolRow };
+/** 时间线/工具行类型统一由应用级快照模块提供（AppShell 常驻聚合事件时也用它） */
 
 /** 落盘的轻量工作记录（历史消息回看用，不含思考全文） */
 interface WorkMeta {
@@ -916,6 +899,9 @@ export function AgentDetailPage() {
   const [wsLoaded, setWsLoaded] = useState(false);
   const [wsError, setWsError] = useState("");
   // ---- 流式回复：request_id 过滤 + ref 累积 + rAF 节流刷新 ----
+  // 是否仍挂载：离开页面时不要把应用级快照删掉（任务仍在跑，回来还要靠它还原）
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
   const streamBufferRef = useRef("");
   const streamMsgIdRef = useRef("");
   const streamRafRef = useRef<number | null>(null);
@@ -1368,10 +1354,22 @@ export function AgentDetailPage() {
             return base;
           })
         : [];
-      // 该 Agent 有进行中的对话（应用级 in-flight）时不覆盖当前消息，保留"接回"的实时消息；
-      // 运行结束（done）时会再次调 loadAgent（此时 in-flight 已清除），载入含本轮的完整会话
-      if (!useLiveAgentRun.getState().byAgent[id]) {
+      // 该 Agent 有进行中的对话时：历史 + 应用级快照里的实时消息一起渲染，
+      // 既保留之前轮次，又接回离开期间流过的那一轮（结束后重载会得到含本轮的完整历史）
+      const live = useLiveRun.getState().byAgent(id);
+      if (!live || !live.streaming) {
         setMessages(historyMsgs);
+      } else {
+        const uid = `user-${live.request_id}`;
+        const aid = `stream-${live.request_id}`;
+        setMessages([...historyMsgs, {
+          id: uid, role: "user" as const, content: live.user_message,
+          sentAt: live.sent_at, attachmentNames: live.attachment_names,
+        }, {
+          id: aid, role: "assistant" as const, content: live.content,
+          streaming: live.streaming, status: live.status || undefined,
+          timeline: live.timeline, expanded: live.expanded,
+        }]);
       }
     } catch (e) {
       setError(`读取 Agent 失败：${errText(e)}`);
@@ -1385,64 +1383,55 @@ export function AgentDetailPage() {
   const loadAgentRef = useRef(loadAgent);
   loadAgentRef.current = loadAgent;
 
-  // 从别的菜单返回时接回"进行中的对话"：应用级 in-flight（features/agent/liveAgentRun）存着
-  // request_id，据此重新订阅 agent.chat.*（SSE 是应用级单例，任务切走期间仍在发事件），
-  // 重建一条流式占位消息；done 时收尾并重载会话（保证看到完整对话），error 时标记失败
+  // 从别的菜单返回时接回"进行中的对话"：AppShell 已把切走期间的事件持续聚合进应用级快照
+  // （features/agent/liveRun），这里直接读快照还原完整正文/思考/工具时间线，并订阅后续变化；
+  // 结束时后端已落盘，重载正式会话后移除快照。
   useEffect(() => {
     if (!id) return;
-    const live = useLiveAgentRun.getState().byAgent[id];
-    if (!live) return; // 无进行中任务，或已结束（已被清除）
-    const rid = live.request_id;
+    const shadow = useLiveRun.getState().byAgent(id);
+    if (!shadow) return; // 无进行中任务
+    const rid = shadow.request_id;
+    const uid = `user-${rid}`;
     const aid = `stream-${rid}`;
-    setMessages((cur) => (cur.some((m) => m.id === aid)
-      ? cur
-      : [...cur, {
-          id: aid, role: "assistant" as const, content: "", streaming: true,
-          status: "任务进行中（离开后自动接回）…",
-        }]));
-    const unsubs = [
-      // 步骤事件（工具调用/轮次）：确保占位消息存在（覆盖无正文增量的工具阶段）
-      subscribeEvent("agent.chat.step", (p) => {
-        if (String(p.request_id ?? "") !== rid) return;
-        setMessages((cur) => (cur.some((m) => m.id === aid)
-          ? cur
-          : [...cur, {
-              id: aid, role: "assistant" as const, content: "", streaming: true,
-              status: "任务进行中（离开后自动接回）…",
-            }]));
-      }),
-      // 正文增量：缺失则新建，存在则追加（loadAgent 已跳过 in-flight 的覆盖，这里兜底重建）
-      subscribeEvent("agent.chat.delta", (p) => {
-        if (String(p.request_id ?? "") !== rid) return;
-        const chunk = String(p.text ?? "");
-        if (!chunk) return;
-        setMessages((cur) => {
-          const existing = cur.find((m) => m.id === aid);
-          if (existing) {
-            return cur.map((m) => (m.id === aid
-              ? { ...m, content: m.content + chunk, status: "正在回复…" }
-              : m));
-          }
-          return [...cur, {
-            id: aid, role: "assistant" as const, content: chunk, streaming: true,
-            status: "正在回复…",
-          }];
-        });
-      }),
-      subscribeEvent("agent.chat.done", (p) => {
-        if (String(p.request_id ?? "") !== rid) return;
-        useLiveAgentRun.getState().clear(id, rid);
-        loadAgentRef.current(); // 重载完整会话：用户输入 + 完整回复 + 工作记录
-      }),
-      subscribeEvent("agent.chat.error", (p) => {
-        if (String(p.request_id ?? "") !== rid) return;
-        useLiveAgentRun.getState().clear(id, rid);
-        setMessages((cur) => cur.map((m) => (m.id === aid
-          ? { ...m, streaming: false, status: "任务失败", content: m.content || "（任务失败）" }
-          : m)));
-      }),
-    ];
-    return () => { unsubs.forEach((fn) => fn()); };
+    let finished = false;
+
+    const applyRun = () => {
+      const r = useLiveRun.getState().runs[rid];
+      if (!r) return;
+      if (r.ended) {
+        // 已结束：后端已落盘（历史含本轮），重载正式会话，随后移除快照
+        if (finished) return;
+        finished = true;
+        setSending(false);
+        void Promise.resolve(loadAgentRef.current())
+          .finally(() => useLiveRun.getState().remove(rid));
+        return;
+      }
+      setSending(true);
+      setChatError(r.error ?? "");
+      setApprovals(r.approvals.map((a) => ({
+        pending_id: a.pending_id,
+        request_id: rid,
+        tool: a.tool,
+        args: a.args,
+        status: a.status,
+      })));
+      setMessages((cur) => {
+        const rest = cur.filter((m) => m.id !== uid && m.id !== aid);
+        return [...rest, {
+          id: uid, role: "user" as const, content: r.user_message,
+          sentAt: r.sent_at, attachmentNames: r.attachment_names,
+        }, {
+          id: aid, role: "assistant" as const, content: r.content,
+          streaming: r.streaming, status: r.status || undefined,
+          timeline: r.timeline, expanded: r.expanded,
+        }];
+      });
+    };
+
+    applyRun();
+    const unsub = useLiveRun.subscribe(applyRun);
+    return () => { unsub(); };
   }, [id, sessionId]);
 
   // 工作流驱动本 Agent 的运行：常驻订阅 agent.chat.step（request_id 以 wf- 开头且 agent_id 为本 Agent），
@@ -1865,6 +1854,17 @@ export function AgentDetailPage() {
     const requestId = genId();
     // 登记到应用级 in-flight：切走再回来时可据此接回（features/agent/liveAgentRun）
     useLiveAgentRun.getState().mark(id, requestId);
+    // 同时在应用级快照里开一条运行：AppShell 常驻把 agent.chat.* 聚合进去，
+    // 即使本页卸载，切走期间的内容也不会丢（features/agent/liveRun）
+    useLiveRun.getState().start({
+      agent_id: id,
+      request_id: requestId,
+      user_message: content,
+      attachment_names: sentAttachments.length
+        ? sentAttachments.map((a) => a.name)
+        : undefined,
+      sent_at: new Date().toISOString(),
+    });
     const assistantId = `stream-${requestId}`;
     streamBufferRef.current = "";
     streamStatusRef.current = "";
@@ -2197,6 +2197,9 @@ export function AgentDetailPage() {
       setSending(false);
       // 任务结束（成功/异常）即清除应用级 in-flight 标记；离开期间结束的会由 AppShell 兜底清除
       useLiveAgentRun.getState().clear(id, requestId);
+      // 仍在页面时结束：本地已收尾，移除应用级快照；若已离开（卸载）则保留，
+      // 供下次回到页面时读取完整快照并重载正式会话
+      if (mountedRef.current) useLiveRun.getState().remove(requestId);
     }
   }
 

@@ -18,6 +18,7 @@ import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
 import { useAgentTabs, agentEntryPath } from "../features/agent/tabs";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
+import { useLiveRun } from "../features/agent/liveRun";
 import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
@@ -390,6 +391,20 @@ export default function AppShell() {
     const u1 = subscribeEvent("agent.chat.done", onTerminal);
     const u2 = subscribeEvent("agent.chat.error", onTerminal);
     return () => { u1(); u2(); };
+  }, []);
+
+  // 常驻：把 agent.chat.* 事件持续聚合到应用级快照（features/agent/liveRun）。
+  // Agent 页卸载期间事件不会丢，回到页面时据此还原离开期间流过的正文/思考/工具时间线。
+  useEffect(() => {
+    const types = [
+      "agent.chat.delta", "agent.chat.reasoning", "agent.chat.step",
+      "agent.chat.approval_request", "agent.chat.approval_resolved",
+      "agent.chat.error", "agent.chat.done",
+    ];
+    const unsubs = types.map((t) => subscribeEvent(t, (p) => {
+      useLiveRun.getState().handle(t, p as Record<string, unknown>);
+    }));
+    return () => { unsubs.forEach((fn) => fn()); };
   }, []);
 
   // 连接桥接（dev 手动点连接；prod 由上方自动置 connected=true）
