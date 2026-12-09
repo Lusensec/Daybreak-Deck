@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.33"
+APP_VERSION = "3.1.34"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.34":
+"""
+工作流驱动 Agent 的运行过程在 Agent 详情页实时可见：
+1、工作流 Agent 节点提交到全局 Agent 主会话时，agent.chat.* 事件经 event_sink 转发到工作流 bus（request_id 以 wf- 前缀标识），跨进程广播
+2、Agent 详情页新增「工作流驱动的 Agent 运行」实时卡片：常驻订阅 agent.chat.step/error，展示轮次状态与工具明细（运行中/完成/失败），无需本地 send 即可旁观
+3、Agent 浏览器跟随增强：工作流驱动浏览期间自动激活该 Agent 专属标签并轮询同步页面 URL（页内跳转/重定向可见），标签非激活时停止轮询
+""",
     "v3.1.33":
 """
 局域网非安全源 UUID 兜底，修复 http://<IP> 访问时 RPC 请求 id 生成崩溃：

@@ -930,6 +930,11 @@ export function AgentDetailPage() {
   // 流式时间线：思考块 / 工具行 / 正文块（每次 send 重置）
   const timelineRef = useRef<TimelineItem[]>([]);
   const timelineExpandedRef = useRef<Record<string, boolean>>({});
+  // 工作流驱动本 Agent 的运行实时卡片（不依赖本地 send，常驻订阅 agent.chat.step）
+  const [wfLive, setWfLive] = useState<{
+    request_id: string; round: number; status: string; done: boolean;
+    error: string; tools: { name: string; status: string }[];
+  } | null>(null);
   // 左右分栏宽度：拖拽中不落盘，松手/变更后写入 localStorage 记住上次宽度
   const [configWidth, setConfigWidth] = useState(() => {
     const saved = Number(window.localStorage.getItem("agents.configWidth"));
@@ -1377,6 +1382,129 @@ export function AgentDetailPage() {
 
   useEffect(() => { void loadAgent(); }, [loadAgent]);
 
+  // 工作流驱动本 Agent 的运行：常驻订阅 agent.chat.step（request_id 以 wf- 开头且 agent_id 为本 Agent），
+  // 让用户切到 Agent 页即可实时看到"工作流节点在驱动此 Agent"的执行过程（不依赖本地 send）
+  useEffect(() => {
+    if (!id) return;
+    const isWfRun = (p: Record<string, unknown>) => {
+      const rid = String(p.request_id ?? "");
+      return rid.startsWith("wf-") && String(p.agent_id ?? "") === id;
+    };
+    const onStep = (p: Record<string, unknown>) => {
+      if (!isWfRun(p)) return;
+      const rid = String(p.request_id ?? "");
+      const ev = String(p.event ?? "");
+      const round = Number(p.round ?? 1);
+      setWfLive((cur) => {
+        const base = cur && cur.request_id === rid
+          ? { ...cur, tools: [...cur.tools] }
+          : { request_id: rid, round: 1, status: "", done: false, error: "", tools: [] };
+        base.round = round;
+        if (ev === "round_start") {
+          base.status = `第 ${round} 轮思考…`;
+          base.done = false;
+        } else if (ev === "tool_start") {
+          const name = String(p.name ?? "");
+          base.status = `正在调用工具 ${name}…`;
+          base.tools.push({ name, status: "running" });
+        } else if (ev === "tool_end") {
+          const name = String(p.name ?? "");
+          const st = p.error ? "error" : "done";
+          for (let i = base.tools.length - 1; i >= 0; i--) {
+            if (base.tools[i].name === name && base.tools[i].status === "running") {
+              base.tools[i] = { name, status: st };
+              break;
+            }
+          }
+          base.status = st === "error" ? `工具 ${name} 失败` : `工具 ${name} 完成`;
+        } else if (ev === "model_end") {
+          base.status = "正在整理回复…";
+        } else if (ev === "agent_end") {
+          base.done = true;
+          base.status = "运行结束";
+        }
+        return base;
+      });
+    };
+    const onErr = (p: Record<string, unknown>) => {
+      if (!isWfRun(p)) return;
+      const rid = String(p.request_id ?? "");
+      const msg = String(p.message ?? p.error ?? "出错了");
+      setWfLive((cur) => (cur && cur.request_id === rid
+        ? { ...cur, done: true, error: msg, status: "出错了" }
+        : { request_id: rid, round: 1, status: "出错了", done: true, error: msg, tools: [] }));
+    };
+    const u1 = subscribeEvent("agent.chat.step", onStep);
+    const u2 = subscribeEvent("agent.chat.error", onErr);
+    return () => { u1(); u2(); };
+  }, [id]);
+
+  // Agent 浏览器跟随：让工作区「浏览器」面板始终显示该 Agent 的原生会话（而非停留在 bing 首页）
+  // 挂载时若会话已有 URL 则激活其标签；浏览器工具活动时重新激活；标签激活期间轮询 browser.state
+  // 同步页内跳转/重定向的真实 URL（syncTabUrl 只改地址，不写应用内历史）
+  useEffect(() => {
+    if (!id) return;
+    const agentTabName = `Agent-${id.slice(0, 8)}`;
+    const agentTabId = `浏览器::${agentTabName}`;
+    let stopped = false;
+    let timer: number | null = null;
+
+    const ensureTab = (url?: string) => {
+      const st = useBrowserStore.getState();
+      if (url && url !== "about:blank" && !/chrome-error|error/i.test(url)) {
+        st.openTab("浏览器", agentTabName, url);   // 存在则激活、不存在则创建
+        st.syncTabUrl(agentTabId, url);
+      } else if (st.tabs.some((t) => t.id === agentTabId)) {
+        st.setActive(agentTabId);
+      }
+    };
+
+    const readState = async () => {
+      try {
+        const r = await sendCommand("browser.state", { tab_id: agentTabId }, 5000);
+        if (stopped) return;
+        ensureTab(String((r as { url?: string })?.url ?? "") || undefined);
+      } catch { /* 会话尚未建立或不可用，忽略 */ }
+    };
+
+    const startPoll = () => {
+      if (timer != null) return;
+      timer = window.setInterval(async () => {
+        const st = useBrowserStore.getState();
+        if (stopped || st.activeId !== agentTabId) return;
+        try {
+          const r = await sendCommand("browser.state", { tab_id: agentTabId }, 5000);
+          if (stopped) return;
+          const url = String((r as { url?: string })?.url ?? "");
+          const cur = useBrowserStore.getState().tabs.find((t) => t.id === agentTabId)?.url;
+          if (url && url !== "about:blank" && !/chrome-error|error/i.test(url) && cur !== url) {
+            useBrowserStore.getState().syncTabUrl(agentTabId, url);
+          }
+        } catch { /* 忽略瞬时轮询失败 */ }
+      }, 1500);
+    };
+
+    // 挂载时：覆盖"工作流驱动的运行已结束、用户才切到本页"的场景——若会话有 URL 就激活
+    void readState();
+
+    const onStep = (p: Record<string, unknown>) => {
+      if (String(p.agent_id ?? "") !== id) return;
+      if (String(p.event ?? "") !== "tool_start") return;
+      const name = String(p.name ?? "");
+      const base = name.includes(":") ? name.split(":").pop()! : name;
+      if (!base.startsWith("browser_")) return;
+      void readState();
+      startPoll();
+    };
+    const u1 = subscribeEvent("agent.chat.step", onStep);
+
+    return () => {
+      stopped = true;
+      if (timer != null) window.clearInterval(timer);
+      u1();
+    };
+  }, [id]);
+
   // 调试模式下取工作流名称，提示条避免直接暴露长 ID
   useEffect(() => {
     if (!debugMode) {
@@ -1723,9 +1851,15 @@ export function AgentDetailPage() {
       }
       return null;
     };
+    // 执行过程实时可见：自身交互（request_id 匹配）或工作流驱动本 Agent（request_id 以 wf- 开头且 agent_id 为本 Agent）
+    const isLiveStep = (p: Record<string, unknown>) => {
+      const rid = String(p.request_id ?? "");
+      return rid === requestId
+        || (rid.startsWith("wf-") && String(p.agent_id ?? "") === id);
+    };
     const unsubs = [
       subscribeEvent("agent.chat.delta", (p) => {
-        if (String(p.request_id ?? "") !== requestId) return;
+        if (!isLiveStep(p)) return;
         const roundNo = Number(p.round ?? 1);
         streamBufferRef.current += String(p.text ?? "");
         // 正文增量同步进时间线当前轮正文块
@@ -1741,7 +1875,7 @@ export function AgentDetailPage() {
         scheduleFlush();
       }),
       subscribeEvent("agent.chat.reasoning", (p) => {
-        if (String(p.request_id ?? "") !== requestId) return;
+        if (!isLiveStep(p)) return;
         const roundNo = Number(p.round ?? 1);
         const item = ensureThinking(roundNo);
         item.text += String(p.text ?? "");
@@ -1750,7 +1884,7 @@ export function AgentDetailPage() {
         scheduleFlush();
       }),
       subscribeEvent("agent.chat.step", (p) => {
-        if (String(p.request_id ?? "") !== requestId) return;
+        if (!isLiveStep(p)) return;
         const event = String(p.event ?? "");
         const roundNo = Number(p.round ?? 1);
         if (event === "round_start") {
@@ -2283,6 +2417,33 @@ export function AgentDetailPage() {
           </div>
 
           <div className="agents-chat__body" ref={listRef} onScroll={onListScroll}>
+            {wfLive ? (
+              <div className={"agents-chat__wf-live" + (wfLive.done ? " is-done" : "")}>
+                <div className="agents-chat__wf-live-head">
+                  <span className="agents-chat__wf-live-title">
+                    {wfLive.done ? "工作流驱动的 Agent 运行已结束" : "工作流正在驱动此 Agent"}
+                  </span>
+                  <button
+                    className="agents-chat__wf-live-x"
+                    onClick={() => setWfLive(null)}
+                    aria-label="关闭"
+                  >×</button>
+                </div>
+                <div className="agents-chat__wf-live-status">
+                  {wfLive.error || wfLive.status || "…"}
+                </div>
+                {wfLive.tools.length ? (
+                  <ul className="agents-chat__wf-live-tools">
+                    {wfLive.tools.map((t, i) => (
+                      <li
+                        key={i}
+                        className={`agents-chat__wf-live-tool agents-chat__wf-live-tool--${t.status}`}
+                      >{t.name}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
             {messages.length === 0 ? (
               <div className="agents-chat__welcome">
                 <div className="agents-chat__hello">

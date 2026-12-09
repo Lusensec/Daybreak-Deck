@@ -1523,7 +1523,7 @@ def _run_llm_node(data: dict, timeout: float) -> dict:
 
 
 def _run_agent_node(node: dict, data: dict, run: dict, timeout: float,
-                    cancel_event: threading.Event) -> dict:
+                    cancel_event: threading.Event, emit=None) -> dict:
     """执行 Agent 节点（多轮模型 + 工具调用）；错误码透传给运行记录。"""
     from . import agent_chat_service, agent_profile_service, agent_service
     node_id = str(node.get("id") or "")
@@ -1546,11 +1546,21 @@ def _run_agent_node(node: dict, data: dict, run: dict, timeout: float,
             rec["agent_revision"] = int(profile.get("agent_revision") or 1)
         if node_prompt.strip():
             # 绑定且 prompt 非空：把节点输入作为用户消息提交给该 Agent 的【主会话】真·接续对话；
-            # 浏览器会话跟随 浏览器::Agent-<aid8>，从而读到聊天里打开的页面；无人值守用 auto 模式
+            # 浏览器会话跟随 浏览器::Agent-<aid8>，从而读到聊天里打开的页面；无人值守用 auto 模式。
+            # event_sink 转发到工作流 bus（agent.chat.* 事件自带 agent_id/request_id），
+            # 让全局 Agent 页在工作流驱动期间也能实时看到执行过程。
+            wf_request_id = f"wf-{run.get('run_id') or ''}-{node_id}"
+
+            def _agent_event_sink(event, payload):
+                if emit is None:
+                    return
+                _emit_event(emit, f"agent.chat.{event}", payload)
+
             try:
                 final = agent_chat_service.chat(
                     bound_id, node_prompt, session_id="",
-                    options={"mode": "auto"})
+                    options={"mode": "auto"}, request_id=wf_request_id,
+                    event_sink=_agent_event_sink)
             except agent_chat_service.AgentChatError as e:
                 raise WorkflowError(e.code or "NODE_AGENT_FAILED",
                                     e.message or str(e)) from None
@@ -2554,7 +2564,7 @@ def _run_workflow_node(node: dict, data: dict, run: dict, timeout: float,
     return result
 
 
-def _execute_node(node: dict, data: dict, run: dict):
+def _execute_node(node: dict, data: dict, run: dict, emit=None):
     ntype = str(node.get("type") or "")
     cancel_event = run["cancel_event"]
     if ntype == "start":
@@ -2584,7 +2594,8 @@ def _execute_node(node: dict, data: dict, run: dict):
     if ntype == "llm":
         return _run_llm_node(data, _node_timeout(ntype, data))
     if ntype == "agent":
-        return _run_agent_node(node, data, run, _node_timeout(ntype, data), cancel_event)
+        return _run_agent_node(
+            node, data, run, _node_timeout(ntype, data), cancel_event, emit)
     if ntype == "workflow":
         return _run_workflow_node(
             node, data, run, _node_timeout(ntype, data), cancel_event)
@@ -2772,7 +2783,7 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
             # _debug_input 保留未脱敏的已解析输入，仅供节点级重跑；不进入快照
             rec["_debug_input"] = copy.deepcopy(data)
             rec["input"] = _mask_secrets(copy.deepcopy(data))
-            output = _execute_node(node, data, run)
+            output = _execute_node(node, data, run, emit)
             rec["output"] = output
             rec["artifacts"] = _archive_node_artifacts(run, rec, output)
             rec["status"] = "success"
@@ -2971,7 +2982,7 @@ def debug_node(run_id, node_id) -> dict:
     output = None
     error = None
     try:
-        output = _execute_node(node, data, debug_run)
+        output = _execute_node(node, data, debug_run, None)
     except WorkflowError as e:
         error = {"code": e.code, "message": e.message}
     except Exception as e:  # noqa: BLE001 —— 调试重跑失败同样收敛
