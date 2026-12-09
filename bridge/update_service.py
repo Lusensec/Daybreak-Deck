@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.41"
+APP_VERSION = "3.1.42"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.42":
+"""
+资源管理面板抽取共享，设置弹窗新增四个资源标签页：
+1、把知识库 / Skill 库 / MCP 服务器 / 子 Agent 四个管理面板（含相关选择器与默认值弹窗）从 WorkflowPage 抽取到共享模块（web/src/features/workflow/managers.tsx），WorkflowPage 瘦身约 4800 行，工作流页与 Agent 页复用同一套面板；面板支持 embedded 模式（页内嵌入、自带滚动）
+2、设置弹窗新增「Skill 库」「MCP 服务器」「知识库」「子 Agent」四个标签页：直接嵌入管理面板（不带遮罩），资源管理可在设置中集中完成
+""",
     "v3.1.41":
 """
 白屏兜底：渲染错误不再导致整应用挂掉：

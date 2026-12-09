@@ -7,7 +7,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown, ChevronLeft,
   ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, History, Loader2,
-  PanelRight, Paperclip, Pencil, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2,
+  PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings, ShieldCheck, Sparkles, Trash2,
   Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
 import { sendCommand, subscribeEvent, uploadAgentFile, genId, type AgentUploadFile } from "../services/ws";
@@ -24,6 +24,8 @@ import { AgentSkillPicker } from "../features/workflow/agent/pickers/AgentSkillP
 import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKnowledgePicker";
 import { useSkillStore } from "../features/workflow/skills";
 import { useKnowledgeStore } from "../features/workflow/knowledge";
+import { createPortal } from "react-dom";
+import { KnowledgeManagerModal, SkillLibraryModal } from "../features/workflow/managers";
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
 import { useLiveRun, type ToolStatus, type ToolRow, type TimelineItem } from "../features/agent/liveRun";
@@ -868,6 +870,9 @@ export function AgentDetailPage() {
   const [promptOptimizeOpen, setPromptOptimizeOpen] = useState(false);
   // 描述 AI 优化弹窗（kind=agent_description，改写职责说明）
   const [descOptimizeOpen, setDescOptimizeOpen] = useState(false);
+  // 全局资源管理器（与工作流节点面板同源，复用 features/workflow/managers）
+  const [skillMgrOpen, setSkillMgrOpen] = useState(false);
+  const [kbMgrOpen, setKbMgrOpen] = useState(false);
   // 聊天输入框提示词 AI 优化弹窗（kind=agent_task，优化"这条要发送的消息"）
   const [taskOptimizeOpen, setTaskOptimizeOpen] = useState(false);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
@@ -2295,6 +2300,14 @@ export function AgentDetailPage() {
           onApply={(text) => patch({ description: text })}
         />
       ) : null}
+      {skillMgrOpen ? createPortal(
+        <SkillLibraryModal onClose={() => setSkillMgrOpen(false)} />,
+        document.body,
+      ) : null}
+      {kbMgrOpen ? createPortal(
+        <KnowledgeManagerModal onClose={() => setKbMgrOpen(false)} />,
+        document.body,
+      ) : null}
       <div className="agents-detail__body">
         {configCollapsed ? null : (
         <div className="agents-detail__config" style={{ width: configWidth }}>
@@ -2472,12 +2485,22 @@ export function AgentDetailPage() {
           <section className="wf-ai-section">
             <div className="wf-agent-tools__head">
               <div className="wf-ai-section__head">Skill · 已挂载 {doc.skills.length}</div>
-              <AgentSkillPicker
-                skills={skills}
-                selected={selectedSkills}
-                loading={skillsLoading}
-                onToggle={toggleSkill}
-              />
+              <div className="wf-agent-tools__headactions">
+                <AgentSkillPicker
+                  skills={skills}
+                  selected={selectedSkills}
+                  loading={skillsLoading}
+                  onToggle={toggleSkill}
+                />
+                <button
+                  type="button"
+                  className="wf-btn wf-btn--sm"
+                  title="管理 Skill 库（新增/编辑/删除）"
+                  onClick={() => setSkillMgrOpen(true)}
+                >
+                  <Settings size={13} /> 管理
+                </button>
+              </div>
             </div>
             <div className="wf-field__hint">
               选中的技能会注入系统提示词概要，Agent 通过 skill_load 按需读取正文。
@@ -2489,12 +2512,22 @@ export function AgentDetailPage() {
               <div className="wf-ai-section__head">
                 知识库 · 已挂载 {doc.knowledge_bases.length + doc.knowledge.length}
               </div>
-              <AgentKnowledgePicker
-                bases={kbBases}
-                selected={selectedKnowledge}
-                loading={kbLoading}
-                onToggle={toggleKnowledge}
-              />
+              <div className="wf-agent-tools__headactions">
+                <AgentKnowledgePicker
+                  bases={kbBases}
+                  selected={selectedKnowledge}
+                  loading={kbLoading}
+                  onToggle={toggleKnowledge}
+                />
+                <button
+                  type="button"
+                  className="wf-btn wf-btn--sm"
+                  title="管理知识库（新增/编辑/删除）"
+                  onClick={() => setKbMgrOpen(true)}
+                >
+                  <Settings size={13} /> 管理
+                </button>
+              </div>
             </div>
             <div className="wf-field__hint">
               选中的知识库会自动暴露 knowledge_search 工具，只检索已勾选的资料。

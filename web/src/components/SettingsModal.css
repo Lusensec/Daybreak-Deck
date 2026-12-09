@@ -173,6 +173,23 @@
 .settings-content::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: content-box; }
 .settings-content::-webkit-scrollbar-track { background: transparent; }
 
+/* 资源页签：内容区铺满、内部由管理面板自己滚动 */
+.settings-content--fill {
+  padding: 12px 16px 16px;
+  overflow: hidden;
+}
+.settings-content--fill > .wf-pluginlib.is-embedded {
+  flex: 1 1 auto;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  border-radius: 10px;
+  box-shadow: none;
+}
+.wf-pluginlib.is-embedded .wf-pluginlib__head { cursor: default; }
+.wf-pluginlib.is-embedded .wf-pluginlib__head:active { cursor: default; }
+
 .settings-notice {
   font-size: 12.5px;
   padding: 9px 12px;

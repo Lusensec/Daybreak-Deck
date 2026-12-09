@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
+import { KnowledgeManagerModal, SkillLibraryModal, McpManagerModal, SubagentManagerModal } from "../features/workflow/managers";
 import { AboutDialog } from "./AboutDialog";
 import { ToolIcon } from "./ToolIcon";
 import { useToast } from "./toast";
@@ -17,7 +18,9 @@ import { useDraggable } from "../hooks/useDraggable";
 import { useResize } from "../hooks/useResize";
 import "./SettingsModal.css";
 
-export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "update";
+export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "update";
+
+const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents"]);
 
 type LlmConfig = {
   provider: string;
@@ -944,6 +947,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "navs", label: "导航栏管理", icon: List },
     { key: "tools", label: "工具管理", icon: Wrench },
     { key: "llm", label: "模型管理", icon: Bot },
+    { key: "skills", label: "Skill 库", icon: Sparkles },
+    { key: "mcps", label: "MCP 服务器", icon: PlugZap },
+    { key: "knowledge", label: "知识库", icon: FolderOpen },
+    { key: "subagents", label: "子 Agent", icon: Bot },
     { key: "update", label: "更新检查", icon: Download },
   ];
 
@@ -989,7 +996,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             })}
           </nav>
 
-          <div className="settings-content">
+          <div className={"settings-content" + (FILL_TABS.has(tab) ? " settings-content--fill" : "")}>
 
 
           {/* ================= 通用设置页（默认打开页；基础设置：当前 主题，后续逐步增加） ================= */}
@@ -1808,6 +1815,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               </div>
             </div>
           ) : null}
+
+          {/* ================= 资源页签：直接嵌入管理面板（不带遮罩，由面板自己滚动） ================= */}
+          {tab === "skills" ? <SkillLibraryModal embedded /> : null}
+          {tab === "mcps" ? <McpManagerModal embedded onClose={() => {}} /> : null}
+          {tab === "knowledge" ? <KnowledgeManagerModal embedded /> : null}
+          {tab === "subagents" ? <SubagentManagerModal embedded onClose={() => {}} /> : null}
 
           {/* ================= 更新设置（GitHub 检查更新 + 工作台介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}
