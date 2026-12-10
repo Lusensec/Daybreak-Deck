@@ -405,21 +405,18 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     try {
       const r = await sendCommand("update.check", { source: upSource });
       if (r.has_update) {
-        // 取可自动安装的 Windows 资产（后端按命名约定筛选；非 win 平台仅给链接）
-        let asset: UpAsset | null = null;
+        // 可自动安装的 Windows 安装包由 update.check 同一次响应直接给出（v3.1.48：
+        // 不再二次调 update.pick_asset 重打 API —— Gitee 无 token 限流敏感，
+        // 且取资产失败不再误报"当前平台暂不支持"）；仅取 platform 走 app.env
         let platform = "";
         try {
-          const [pick, env] = await Promise.all([
-            sendCommand("update.pick_asset", { source: upSource }) as Promise<{ asset?: UpAsset | null }>,
-            sendCommand("app.env", {}) as Promise<{ platform?: string }>,
-          ]);
-          asset = pick.asset ?? null;
+          const env = (await sendCommand("app.env", {})) as { platform?: string };
           platform = String(env.platform ?? "");
-        } catch { /* 取资产失败则退化为「查看更新内容」链接 */ }
+        } catch { /* 取平台失败按空串处理（非 win 分支兜底文案） */ }
         setUpResult({
           kind: "update",
           msg: `发现新版本 ${String(r.latest_version)}（当前 ${String(r.local_version)}）`,
-          url: String(r.release_url ?? ""), asset, platform,
+          url: String(r.release_url ?? ""), asset: (r.installer_asset ?? null) as UpAsset | null, platform,
         });
       } else {
         const name = upSource === "gitee" ? "Gitee" : "GitHub";
@@ -1926,9 +1923,17 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                         </p>
                       </>
                     ) : (
-                      <p className="up-install__note">
-                        当前平台暂不支持程序内自动安装，请点上方「查看更新内容」前往 {upSource === "gitee" ? "Gitee" : "GitHub"} 手动下载。
-                      </p>
+                      /* v3.1.48：区分两种情况——Windows 但该 Release 没有 win-setup.exe 安装包（去手动下载）；
+                          非 Windows 平台才提示"暂不支持程序内自动安装" */
+                      upResult.platform.includes("win") ? (
+                        <p className="up-install__note">
+                          该 Release 未提供可自动安装的安装包（*-win-setup.exe），请点上方「查看更新内容」前往 {upSource === "gitee" ? "Gitee" : "GitHub"} 手动下载。
+                        </p>
+                      ) : (
+                        <p className="up-install__note">
+                          当前平台暂不支持程序内自动安装，请点上方「查看更新内容」前往 {upSource === "gitee" ? "Gitee" : "GitHub"} 手动下载。
+                        </p>
+                      )
                     )}
                   </div>
                 ) : null}

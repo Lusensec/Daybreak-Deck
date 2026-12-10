@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.47"
+APP_VERSION = "3.1.48"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -168,6 +168,17 @@ def check_update(repo: str = "", source: str = "") -> dict:
         has_update = False
     site = "gitee.com" if src == "gitee" else "github.com"
     rel_url = str(data.get("html_url") or "").strip() or f"https://{site}/{repo}/releases/tag/{tag}"
+    # v3.1.48：资产清单与可自动安装的安装包同一次响应给出（pick_installer_asset 为纯函数），
+    # 前端不再二次调 update.pick_asset 重打 API（Gitee 无 token 限流敏感）
+    assets_list = [
+        {
+            "name": str(a.get("name") or ""),
+            "size": int(a.get("size") or 0),
+            "download_url": str(a.get("browser_download_url") or ""),
+        }
+        for a in (data.get("assets") or [])
+        if isinstance(a, dict) and a.get("browser_download_url")
+    ]
     return {
         "ok": True,
         "source": src,
@@ -180,15 +191,8 @@ def check_update(repo: str = "", source: str = "") -> dict:
         "has_update": has_update,
         "repo_url": f"https://{site}/{repo}",
         # v2.2.4：Release 资产清单（供程序内一键下载安装；仅暴露必要字段）
-        "assets": [
-            {
-                "name": str(a.get("name") or ""),
-                "size": int(a.get("size") or 0),
-                "download_url": str(a.get("browser_download_url") or ""),
-            }
-            for a in (data.get("assets") or [])
-            if isinstance(a, dict) and a.get("browser_download_url")
-        ],
+        "assets": assets_list,
+        "installer_asset": pick_installer_asset(assets_list),
     }
 
 
@@ -285,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.48":
+"""
+更新检查：修复"暂不支持程序内自动安装"误报，减少 Gitee API 二次调用：
+1、check_update 响应直接携带 installer_asset（可自动安装的 win-setup.exe），前端不再二次调 update.pick_asset 重打 API——此前一次"检查更新"对 Gitee 无 token API 打两次，限流时取资产失败
+2、前端提示文案区分两种情况：Windows 平台但 Release 没有安装包 → "该 Release 未提供可自动安装的安装包，请手动下载"；仅非 Windows 平台才提示"暂不支持程序内自动安装"；附 2 组新单测
+""",
     "v3.1.47":
 """
 画布节点失败态去重与 Agent 技能菜单收敛：

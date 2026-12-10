@@ -148,6 +148,29 @@ class CheckUpdateTest(_IsolatedTestCase):
         self.assertEqual(r["repo_url"], "https://gitee.com/owner/repo")
         self.assertTrue(r["release_url"].startswith("https://gitee.com/owner/repo/releases/tag/"))
 
+    def test_check_result_carries_installer_asset(self):
+        """v3.1.48：check_update 同一次响应直接给出 installer_asset，前端无需二次调 API。"""
+        release = {
+            "tag_name": "v9.9.9",
+            "assets": [
+                {"name": "Daybreak-Deck-v9.9.9-win-x64.zip", "size": 1,
+                 "browser_download_url": "https://github.com/o/r/releases/download/v9.9.9/a.zip"},
+                {"name": "Daybreak-Deck-v9.9.9-win-setup.exe", "size": 2,
+                 "browser_download_url": "https://github.com/o/r/releases/download/v9.9.9/setup.exe"},
+            ],
+        }
+        self._fake_http({"owner/repo": release})
+        r = us.check_update("owner/repo")
+        self.assertEqual(r["installer_asset"]["name"], "Daybreak-Deck-v9.9.9-win-setup.exe")
+
+    def test_check_result_installer_asset_none_without_installer(self):
+        """Release 只有源码包等非安装包资产时，installer_asset 为 None（前端提示手动下载）。"""
+        release = {"tag_name": "v9.9.9",
+                   "assets": [{"name": "v9.9.9.zip", "size": 1,
+                               "browser_download_url": "https://github.com/o/r/archive/refs/tags/v9.9.9.zip"}]}
+        self._fake_http({"owner/repo": release})
+        self.assertIsNone(us.check_update("owner/repo")["installer_asset"])
+
 
 class InstallAssetTest(_IsolatedTestCase):
     """v2.2.4：程序内一键下载安装 —— 资产筛选 / 目标路径 / URL 校验（纯函数单测）。"""
