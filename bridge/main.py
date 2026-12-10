@@ -73,6 +73,7 @@ from . import subagent_service
 from . import global_variable_service
 from . import knowledge_service
 from . import skill_service
+from . import memory_service
 from . import skill_market
 from .tray import start_tray
 
@@ -538,6 +539,11 @@ def _register_builtin_commands() -> None:
         aid = str(p.get("id", ""))
         result = await asyncio.to_thread(
             _agent_call, agent_profile_service.delete_agent, aid)
+        # 连带清理该 Agent 的专属记忆（全局共享记忆保留）
+        try:
+            await asyncio.to_thread(memory_service.delete_agent, aid)
+        except Exception:  # noqa: BLE001 —— 记忆清理失败不阻塞 Agent 删除
+            pass
         await _bus.broadcast("agent.changed", {"id": aid, "source": "user"})
         return result
 
@@ -552,6 +558,10 @@ def _register_builtin_commands() -> None:
     async def _agent_usage(p, _ws) -> dict:
         return await asyncio.to_thread(
             _agent_call, agent_profile_service.usage, str(p.get("id", "")))
+
+    async def _agent_usage_stats(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _agent_call, agent_chat_service.usage_stats, str(p.get("id", "")))
 
     async def _agent_chat(p, _ws) -> dict:
         # 模型调用可能持续数十秒：不占全局写锁（见 server.UNTETHERED_COMMANDS）
@@ -593,6 +603,18 @@ def _register_builtin_commands() -> None:
             _agent_call, agent_chat_service.reset_session,
             str(p.get("id", "")), str(p.get("session_id", "")))
 
+    async def _agent_session_rename(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _agent_call, agent_chat_service.rename_session,
+            str(p.get("id", "")), str(p.get("session_id", "")),
+            str(p.get("title", "")))
+
+    async def _agent_session_autoname(p, _ws) -> dict:
+        # AI 命名需模型调用（数秒内），与重置/改名一样放工作线程
+        return await asyncio.to_thread(
+            _agent_call, agent_chat_service.auto_title_session,
+            str(p.get("id", "")), str(p.get("session_id", "")))
+
     _bus.register("agent.list", _agent_list)
     _bus.register("agent.get", _agent_get)
     _bus.register("agent.create", _agent_create)
@@ -600,10 +622,13 @@ def _register_builtin_commands() -> None:
     _bus.register("agent.delete", _agent_delete)
     _bus.register("agent.duplicate", _agent_duplicate)
     _bus.register("agent.usage", _agent_usage)
+    _bus.register("agent.usage.stats", _agent_usage_stats)
     _bus.register("agent.chat", _agent_chat)
     _bus.register("agent.session", _agent_session)
     _bus.register("agent.sessions.list", _agent_sessions_list)
     _bus.register("agent.session.reset", _agent_session_reset)
+    _bus.register("agent.session.rename", _agent_session_rename)
+    _bus.register("agent.session.autoname", _agent_session_autoname)
 
     async def _agent_chat_approve(p, _ws) -> dict:
         try:
@@ -909,6 +934,28 @@ def _register_builtin_commands() -> None:
     _bus.register("knowledge.delete", _knowledge_delete)
     _bus.register("knowledge.files", _knowledge_files)
     _bus.register("knowledge.read_file", _knowledge_read_file)
+
+    # ---- Agent 记忆（全局共享 + 单 Agent 专属）----
+    def _memory_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except memory_service.MemoryError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _memory_get(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _memory_call, memory_service.get_texts, str(p.get("agent_id", "")))
+
+    async def _memory_save(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _memory_call, memory_service.save_text,
+            str(p.get("scope", "agent")), str(p.get("agent_id", "")),
+            str(p.get("text", "")))
+        await _bus.broadcast("memory.changed", {})
+        return {"ok": True, "entry": result}
+
+    _bus.register("memory.get", _memory_get)
+    _bus.register("memory.save", _memory_save)
 
     # ---- AI 模型配置（config/llm.json，独立于 config.json / settings.json）----
     async def _llm_get(_p, _ws):

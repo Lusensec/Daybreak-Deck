@@ -52,7 +52,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from . import (browser_automation, knowledge_service, llm_service, mcp_client,
-               plugin_service, skill_service, subagent_service, workflow_service)
+               plugin_service, skill_service, subagent_service, workflow_service,
+               memory_service)
 
 _MAX_STEPS_DEFAULT = 20
 _MAX_SUBAGENT_DEPTH = 3
@@ -252,6 +253,17 @@ _BUILTIN_TOOLS = {
                         "description": "超时秒数，默认 30，最大 60，受节点剩余时间限制"},
         },
         "required": ["url"],
+    },
+    "save_memory": {
+        "description": "覆盖保存 Agent 记忆（长期有效的事实/偏好/约定，勿写临时对话内容）。"
+                       "scope=global 保存所有 Agent 共享的记忆；"
+                       "scope=agent 保存当前 Agent 专属记忆。text 为覆盖后的完整文本（非追加）。",
+        "properties": {
+            "scope": {"type": "string", "enum": ["global", "agent"],
+                      "description": "global=全局共享记忆，agent=当前 Agent 专属记忆"},
+            "text": {"type": "string", "description": "覆盖后的完整记忆文本"},
+        },
+        "required": ["scope", "text"],
     },
 }
 
@@ -1213,7 +1225,26 @@ def _builtin_http_request(args: dict, remaining: float, cancel_event,
     return result
 
 
-def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, root: Path):
+def _builtin_save_memory(args: dict, data: dict) -> dict:
+    """覆盖保存 Agent 记忆（memory_service 统一落盘；上限由其校验）。"""
+    scope = str(args.get("scope") or "agent").strip()
+    text = str(args.get("text") or "")
+    agent_id = ""
+    if scope == "agent":
+        agent_id = str((data or {}).get("memory_agent_id") or "").strip()
+        if not agent_id:
+            raise RuntimeError(
+                "当前上下文没有可用的 Agent 专属记忆（全局 Agent 对话中 scope=agent 自动绑定该 Agent；"
+                "工作流节点上下文请使用 scope=global）")
+    try:
+        entry = memory_service.save_text(scope, agent_id, text)
+    except memory_service.MemoryError as e:
+        raise RuntimeError(e.message or e.code) from None
+    return {"ok": True, "scope": entry["scope"], "chars": entry["chars"]}
+
+
+def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, root: Path,
+                      data: dict | None = None):
     name = entry["builtin"]
     if name == "run_command":
         return _builtin_run_command(args, remaining, cancel_event, root)
@@ -1225,6 +1256,8 @@ def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, r
         return _builtin_list_files(args, root)
     if name == "http_request":
         return _builtin_http_request(args, remaining, cancel_event, root)
+    if name == "save_memory":
+        return _builtin_save_memory(args, data)
     raise RuntimeError(f"未知内置工具：{name}")
 
 
@@ -2147,7 +2180,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     if tool_runner is not None:
                         result = tool_runner(name, args, tool_timeout)
                     elif entry["kind"] == "builtin":
-                        result = _run_builtin_tool(entry, args, tool_timeout, cancel_event, workspace)
+                        result = _run_builtin_tool(entry, args, tool_timeout, cancel_event, workspace, data)
                     elif entry["kind"] == "plugin":
                         result = _run_plugin_tool(entry, args, tool_timeout, cancel_event)
                     elif entry["kind"] == "mcp":

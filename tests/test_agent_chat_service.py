@@ -688,3 +688,281 @@ def test_load_session_old_format_without_ts(profile, monkeypatch):
     assert "ts" not in session["messages"][0]
     assert "ts" not in session["messages"][1]
 
+
+def test_chat_compresses_long_history_and_persists_summary(profile, monkeypatch):
+    """历史超阈值时：早期消息压成摘要注入系统提示词，只保留最近数轮原文。"""
+    calls: list = []
+    events: list[tuple[str, dict]] = []
+    compress_prompts: list = []
+    _fake_run(monkeypatch, calls)
+
+    def fake_llm_chat(prompt, **kwargs):
+        compress_prompts.append(prompt)
+        return {"content": "压缩摘要：之前讨论A，结论B",
+                "model": "test-model", "usage": {}}
+
+    monkeypatch.setattr(llm_service, "chat", fake_llm_chat)
+
+    # 关闭记忆自动沉淀，保证 llm.chat 只被压缩路径调用一次
+    real_resolve = agent_profile_service.resolve
+
+    def no_automem(aid):
+        data = real_resolve(aid)
+        data["auto_memory"] = False
+        return data
+
+    monkeypatch.setattr(agent_profile_service, "resolve", no_automem)
+
+    # 预置一条超长主会话（20 条 × 约 700 字符 > 12000 阈值）
+    session = agent_chat_service._load_session(profile["id"], "main")
+    session["messages"] = [
+        {"role": "user" if i % 2 == 0 else "assistant",
+         "content": f"old{i}" + "x" * 700, "ts": "t0"}
+        for i in range(20)
+    ]
+    agent_chat_service._save_session(profile["id"], session)
+
+    result = agent_chat_service.chat(
+        profile["id"], "新问题",
+        event_sink=lambda name, payload: events.append((name, payload)))
+    assert result["reply"] == "收到"
+
+    # 压缩被触发一次；历史只保留最近 8 条原文
+    assert len(compress_prompts) == 1
+    assert len(calls[-1]["history"]) == 8
+    # 摘要注入系统提示词
+    assert "早期对话摘要" in calls[-1]["data"]["system_prompt"]
+    assert "压缩摘要：之前讨论A，结论B" in calls[-1]["data"]["system_prompt"]
+    # 抛出压缩事件
+    compressed = [p for n, p in events if n == "history_compressed"]
+    assert len(compressed) == 1 and compressed[0]["kept"] == 8
+
+    # 会话落盘：8 条保留 + 本轮 user/assistant 共 10 条，摘要一并持久化
+    saved = agent_chat_service.get_session(profile["id"], "main")
+    assert len(saved["messages"]) == 10
+    assert saved["summary"] == "压缩摘要：之前讨论A，结论B"
+
+    # 第二轮：历史已短于阈值不再压缩，摘要继续注入
+    agent_chat_service.chat(profile["id"], "继续")
+    assert len(compress_prompts) == 1
+    assert "压缩摘要：之前讨论A，结论B" in calls[-1]["data"]["system_prompt"]
+
+
+def test_chat_compression_failure_falls_back(profile, monkeypatch):
+    """压缩调用失败时回退旧策略：全量截断历史、不更新摘要、不报错。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+
+    def boom(prompt, **kwargs):
+        raise llm_service.LLMError("LLM_UNREACHABLE", "模型不可达")
+
+    monkeypatch.setattr(llm_service, "chat", boom)
+
+    session = agent_chat_service._load_session(profile["id"], "main")
+    session["messages"] = [
+        {"role": "user" if i % 2 == 0 else "assistant",
+         "content": f"old{i}" + "x" * 700, "ts": "t0"}
+        for i in range(20)
+    ]
+    agent_chat_service._save_session(profile["id"], session)
+
+    agent_chat_service.chat(profile["id"], "新问题")
+
+    # 未压缩：历史按旧策略取最近 40 条（20 条全给）
+    assert len(calls[-1]["history"]) == 20
+    assert "早期对话摘要" not in calls[-1]["data"]["system_prompt"]
+    # 消息原样保留（20 + 本轮 2 条，_MAX_HISTORY=40 内）
+    assert len(agent_chat_service.get_session(profile["id"], "main")["messages"]) == 22
+
+
+def test_get_session_returns_summary_field(profile, monkeypatch):
+    """旧会话文件无 summary 字段时 get_session 返回空串，不报错。"""
+    _fake_run(monkeypatch, [])
+    agent_chat_service.chat(profile["id"], "hi")
+    saved = agent_chat_service.get_session(profile["id"], "main")
+    assert saved["summary"] == ""
+
+
+def test_rename_session_persists_title(profile, monkeypatch):
+    """手动改名落盘 title，list_sessions 优先展示命名（而非首条消息截断）。"""
+    _fake_run(monkeypatch, [])
+    agent_chat_service.chat(profile["id"], "帮我总结文件A")
+    out = agent_chat_service.rename_session(profile["id"], "main", "  我的命名  ")
+    assert out["title"] == "我的命名"
+    data = json.loads(
+        agent_chat_service.session_path(profile["id"], "main").read_text(encoding="utf-8"))
+    assert data["title"] == "我的命名"
+    listing = agent_chat_service.list_sessions(profile["id"])
+    main = next(s for s in listing if s["session_id"] == "main")
+    assert main["title"] == "我的命名"
+
+
+def test_rename_session_rejects_empty_and_too_long(profile, monkeypatch):
+    _fake_run(monkeypatch, [])
+    with pytest.raises(agent_chat_service.AgentChatError) as e:
+        agent_chat_service.rename_session(profile["id"], "main", "   ")
+    assert e.value.code == "AGENT_CHAT_TITLE_EMPTY"
+    with pytest.raises(agent_chat_service.AgentChatError) as e:
+        agent_chat_service.rename_session(profile["id"], "main", "长" * 49)
+    assert e.value.code == "AGENT_CHAT_TITLE_TOO_LONG"
+
+
+def test_auto_title_session_uses_model_and_persists(profile, monkeypatch):
+    """AI 命名：模型结果（去空白/引号）落盘 title。"""
+    _fake_run(monkeypatch, [])
+    agent_chat_service.chat(profile["id"], "帮我总结文件A")
+    monkeypatch.setattr(
+        llm_service, "chat", lambda prompt, **kw: {"content": " 文件A总结 "})
+
+    out = agent_chat_service.auto_title_session(profile["id"], "main")
+    assert out["title"] == "文件A总结"
+    data = json.loads(
+        agent_chat_service.session_path(profile["id"], "main").read_text(encoding="utf-8"))
+    assert data["title"] == "文件A总结"
+
+
+def test_auto_title_empty_llm_output_falls_back_to_first_message(profile, monkeypatch):
+    """模型返回空 → 回落首条 user 消息截断（旧 _session_title 行为）。"""
+    _fake_run(monkeypatch, [])
+    agent_chat_service.chat(profile["id"], "帮我总结文件A")
+    monkeypatch.setattr(llm_service, "chat", lambda prompt, **kw: {"content": "   "})
+
+    out = agent_chat_service.auto_title_session(profile["id"], "main")
+    assert out["title"] == "帮我总结文件A"
+
+
+def test_auto_title_no_messages_raises(profile, monkeypatch):
+    """空会话无消息可命名。"""
+    _fake_run(monkeypatch, [])
+    with pytest.raises(agent_chat_service.AgentChatError) as e:
+        agent_chat_service.auto_title_session(profile["id"], "s-empty")
+    assert e.value.code == "AGENT_CHAT_TITLE_NO_MESSAGES"
+
+
+def test_auto_title_llm_error_maps_to_chat_error(profile, monkeypatch):
+    """模型调用失败 → AGENT_CHAT_TITLE_FAILED（不静默吞掉）。"""
+    _fake_run(monkeypatch, [])
+    agent_chat_service.chat(profile["id"], "hi")
+
+    def boom(prompt, **kwargs):
+        raise llm_service.LLMError("LLM_UNREACHABLE", "模型不可达")
+
+    monkeypatch.setattr(llm_service, "chat", boom)
+    with pytest.raises(agent_chat_service.AgentChatError) as e:
+        agent_chat_service.auto_title_session(profile["id"], "main")
+    assert e.value.code == "AGENT_CHAT_TITLE_FAILED"
+
+
+def test_chat_auto_memory_extract_on_by_default(profile, monkeypatch):
+    """档案缺省 auto_memory=True：轮末自动把本轮对话交给 memory_service.auto_extract。"""
+    import bridge.memory_service as mem
+    calls: list = []
+    _fake_run(monkeypatch, [])
+    monkeypatch.setattr(mem, "auto_extract",
+                       lambda aid, u, a, cfg: (calls.append(aid),
+                                                {"saved": True, "chars": 5, "reason": ""})[1])
+
+    agent_chat_service.chat(profile["id"], "请记住：项目用 Vue")
+    assert calls == [profile["id"]]
+
+
+def test_chat_auto_memory_disabled_by_profile(profile, monkeypatch):
+    """档案显式 auto_memory=False 时不触发沉淀。"""
+    import bridge.memory_service as mem
+    calls: list = []
+    _fake_run(monkeypatch, [])
+    monkeypatch.setattr(mem, "auto_extract",
+                       lambda aid, u, a, cfg: (calls.append(aid),
+                                                {"saved": True, "chars": 5, "reason": ""})[1])
+    real_resolve = agent_profile_service.resolve
+
+    def patched_resolve(aid):
+        data = real_resolve(aid)
+        data["auto_memory"] = False
+        return data
+
+    monkeypatch.setattr(agent_profile_service, "resolve", patched_resolve)
+    agent_chat_service.chat(profile["id"], "hi")
+    assert calls == []
+
+
+def test_chat_auto_memory_skipped_when_readonly(profile, monkeypatch):
+    """只读模式停用记忆写入：包括自动沉淀。"""
+    import bridge.memory_service as mem
+    calls: list = []
+    _fake_run(monkeypatch, [])
+    monkeypatch.setattr(mem, "auto_extract",
+                       lambda aid, u, a, cfg: (calls.append(aid),
+                                                {"saved": True, "chars": 5, "reason": ""})[1])
+
+    agent_chat_service.chat(profile["id"], "hi", options={"readonly": True})
+    assert calls == []
+
+
+def test_chat_auto_memory_failure_does_not_break_chat(profile, monkeypatch):
+    """沉淀抛异常时静默跳过，主对话正常返回。"""
+    import bridge.memory_service as mem
+    _fake_run(monkeypatch, [])
+
+    def boom(aid, u, a, cfg):
+        raise RuntimeError("沉淀失败")
+
+    monkeypatch.setattr(mem, "auto_extract", boom)
+    result = agent_chat_service.chat(profile["id"], "hi")
+    assert result["reply"] == "收到"
+
+
+def test_usage_stats_aggregates_persisted_work(profile, monkeypatch, iso_root):
+    """usage_stats 聚合各会话助手消息的 work.usage（prompt/completion/total/轮次）。"""
+    aid = profile["id"]
+    folder = agent_profile_service.sessions_dir(aid)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "main.json").write_text(json.dumps({
+        "version": 1, "session_id": "main", "title": "",
+        "messages": [
+            {"role": "user", "content": "a"},
+            {"role": "assistant", "content": "b",
+             "work": {"usage": {"prompt_tokens": 100, "completion_tokens": 50,
+                                "total_tokens": 150}}},
+            {"role": "user", "content": "c"},
+            {"role": "assistant", "content": "d",
+             "work": {"usage": {"prompt_tokens": 30, "completion_tokens": 10,
+                                "total_tokens": 40}}},
+        ],
+        "updated_at": "t",
+    }, ensure_ascii=False), encoding="utf-8")
+    # 会话 2：一条无 work 的助手消息（不计轮次）
+    (folder / "s2.json").write_text(json.dumps({
+        "version": 1, "session_id": "s2",
+        "messages": [
+            {"role": "user", "content": "x"},
+            {"role": "assistant", "content": "y"},
+        ],
+        "updated_at": "t",
+    }, ensure_ascii=False), encoding="utf-8")
+
+    stats = agent_chat_service.usage_stats(aid)
+    assert stats == {
+        "prompt_tokens": 130, "completion_tokens": 60, "total_tokens": 190,
+        "rounds": 2, "session_count": 1,
+    }
+
+
+def test_usage_stats_empty_agent(profile, monkeypatch):
+    """无会话文件的 Agent：全零。"""
+    stats = agent_chat_service.usage_stats(profile["id"])
+    assert stats["rounds"] == 0 and stats["session_count"] == 0
+    assert stats["total_tokens"] == 0
+
+
+def test_list_sessions_fallback_title_for_unnamed(profile, monkeypatch):
+    """未命名会话：list_sessions 回落首条消息截断（超 40 字符被截）。"""
+    _fake_run(monkeypatch, [])
+    agent_chat_service.chat(profile["id"], "这是一条特别特别长的首条消息，一直一直长到超出四十个字符的截断上限，看看会不会被裁掉后半截")
+    listing = agent_chat_service.list_sessions(profile["id"])
+    main = next(s for s in listing if s["session_id"] == "main")
+    assert main["title"].startswith("这是一条特别特别长的首条消息")
+    assert len(main["title"]) == 40  # _TITLE_LIMIT
+
+
+

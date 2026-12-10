@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.50"
+APP_VERSION = "3.1.51"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.51":
+"""
+Agent 长期记忆 + 对话历史压缩 + 会话命名与用量统计：
+1、新增全局 Agent 两级文本记忆（memory_service，config/agent_memory.json 原子写，空种子随包分发）：全局共享 + 单 Agent 专属，compose_block 注入系统提示词（每级超 8000 字截断）；写路径有三——设置「Agent 记忆」页签编辑（memory.get/save RPC + memory.changed 事件）、Agent 调 builtin:save_memory 工具整体覆盖（手动模式走审批、只读模式停用）、轮末自动沉淀（auto_extract，档案 auto_memory 开关缺省开，模型判定无价值静默跳过）；删除 Agent 时连带清理其专属记忆
+2、新增对话历史压缩（history_service）：会话历史总字符超 12000 且条数够多时，保留最近 8 条原文，更早消息连同旧摘要交主模型单轮压成新摘要（≤4000 字）注入「# 早期对话摘要」段；压缩失败回退普通截断，绝不影响主对话；前端可收到 history_compressed 事件
+3、会话命名：历史弹窗支持手动改名（≤48 字，agent.session.rename）与 AI 自动命名（agent.session.autoname，跟随该 Agent 对话模型，失败回退首条消息截断），列表展示命名优先
+4、Agent 用量统计：agent.usage.stats 聚合全部会话的 token 用量（prompt/completion/total、轮次、会话数），Agent 详情页新增用量弹窗（AgentUsagePopover）
+5、附 2 个新测试文件（test_history_service / test_memory_service）+ agent_chat 单测 +278 行
+""",
     "v3.1.50":
 """
 Agent 详情页 Skill / 知识库挂载列表可视化：

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { Loader2, Pencil, Sparkles } from "lucide-react";
 import { sendCommand } from "../../services/ws";
+import { promptOpen } from "../../components/PromptDialog";
+import { useToast } from "../../components/toast";
 import "./AgentHistoryPopover.css";
 
 interface AgentSessionSummary {
@@ -59,6 +61,9 @@ export function AgentHistoryPopover({
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  // 正在 AI 命名的会话（按钮转圈，防重复触发）
+  const [namingId, setNamingId] = useState("");
+  const toast = useToast();
 
   useEffect(() => {
     let canceled = false;
@@ -97,6 +102,44 @@ export function AgentHistoryPopover({
     };
   }, [onClose]);
 
+  // AI 命名：模型把会话压成简短名称（后端落盘 title），成功后刷新本地列表项
+  async function autoName(item: AgentSessionSummary) {
+    if (namingId) return;
+    setNamingId(item.session_id);
+    try {
+      const r = await sendCommand("agent.session.autoname", {
+        id: agentId, session_id: item.session_id,
+      });
+      const title = String(r.title ?? "");
+      if (title) {
+        setSessions((cur) => cur.map((s) =>
+          s.session_id === item.session_id ? { ...s, title } : s));
+      }
+      toast.ok(`已命名为「${title}」`);
+    } catch (e) {
+      toast.err(`AI 命名失败：${errText(e)}`);
+    } finally {
+      setNamingId("");
+    }
+  }
+
+  // 手动改名：弹输入框（取消/空值不动作）
+  async function rename(item: AgentSessionSummary) {
+    const t = await promptOpen("重命名对话", item.title || item.session_id);
+    if (t === null || !t.trim()) return;
+    try {
+      const r = await sendCommand("agent.session.rename", {
+        id: agentId, session_id: item.session_id, title: t.trim(),
+      });
+      const title = String(r.title ?? t.trim());
+      setSessions((cur) => cur.map((s) =>
+        s.session_id === item.session_id ? { ...s, title } : s));
+      toast.ok(`已重命名为「${title}」`);
+    } catch (e) {
+      toast.err(`重命名失败：${errText(e)}`);
+    }
+  }
+
   return (
     <div className="agents-history" role="dialog" aria-label="历史对话">
       <div className="agents-history__head">历史对话</div>
@@ -128,6 +171,30 @@ export function AgentHistoryPopover({
                     {item.kind === "debug" ? "调试" : "主会话"}
                   </span>
                   <span className="agents-history__title">{item.title || item.session_id}</span>
+                  <span className="agents-history__actions">
+                    <span
+                      className="agents-history__action"
+                      title="AI 命名"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void autoName(item);
+                      }}
+                    >
+                      {namingId === item.session_id
+                        ? <Loader2 size={11} className="spin" />
+                        : <Sparkles size={11} />}
+                    </span>
+                    <span
+                      className="agents-history__action"
+                      title="手动改名"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void rename(item);
+                      }}
+                    >
+                      <Pencil size={11} />
+                    </span>
+                  </span>
                 </div>
                 <div className="agents-history__meta">
                   <span>{item.message_count} 条消息</span>

@@ -180,6 +180,26 @@ body.agents-resizing {
   gap: 8px;
 }
 
+/* 记忆自动沉淀开关行 */
+.agents-automem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.agents-automem input[type="checkbox"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .agents-workspace {
   display: flex;
   gap: 6px;

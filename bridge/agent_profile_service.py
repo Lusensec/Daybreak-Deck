@@ -211,6 +211,8 @@ def _normalize(patch) -> dict:
         "reasoning_effort": _str(patch.get("reasoning_effort")),
         "model_override": _str(patch.get("model_override")),
         "mode": _mode(patch.get("mode")),
+        # 记忆自动沉淀开关：每轮对话结束后自动把值得记住的信息并入专属记忆
+        "auto_memory": bool(patch.get("auto_memory", True)),
         "max_steps": (max(1, max_steps) if max_steps is not None else _DEFAULT_MAX_STEPS),
         "timeout": (max(1.0, timeout) if timeout is not None else _DEFAULT_TIMEOUT),
         "tools": _str_list(patch.get("tools", defaults.get("tools"))),

@@ -1,0 +1,88 @@
+/* Agent 详情页：对话区头部的 Token 用量浮层（「用量」按钮触发） */
+.agent-usage-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 300;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 240px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.28);
+  animation: agent-usage-pop-in 0.12s ease-out;
+}
+
+@keyframes agent-usage-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.agent-usage-pop__head {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.agent-usage-pop__state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.agent-usage-pop__state--error {
+  color: color-mix(in srgb, var(--warn) 70%, var(--text));
+}
+
+.agent-usage-pop__total {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.agent-usage-pop__num {
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.agent-usage-pop__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agent-usage-pop__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.agent-usage-pop__row span {
+  color: var(--muted);
+}
+
+.agent-usage-pop__hint {
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}

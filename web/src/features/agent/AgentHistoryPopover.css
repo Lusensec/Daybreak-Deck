@@ -121,3 +121,32 @@
   color: var(--muted);
   font-size: 10.5px;
 }
+
+/* 命名操作：AI 命名 / 手动改名，悬停会话行时显示在行尾 */
+.agents-history__actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  padding-left: 4px;
+}
+
+.agents-history__item:hover .agents-history__actions {
+  display: flex;
+}
+
+.agents-history__action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.agents-history__action:hover {
+  background: var(--entry-bg);
+  color: var(--text);
+}

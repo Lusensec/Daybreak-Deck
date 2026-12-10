@@ -13,7 +13,9 @@ options.readonly=True 仍保留给旧客户端：直接过滤所有写操作。
 
 错误码：
   AGENT_CHAT_MESSAGE_EMPTY / AGENT_CHAT_MESSAGE_TOO_LONG / AGENT_CHAT_OPTION_INVALID /
-  AGENT_CHAT_ATTACHMENT_INVALID / AGENT_CHAT_SESSION_INVALID
+  AGENT_CHAT_ATTACHMENT_INVALID / AGENT_CHAT_SESSION_INVALID /
+  AGENT_CHAT_TITLE_EMPTY / AGENT_CHAT_TITLE_TOO_LONG / AGENT_CHAT_TITLE_NO_MESSAGES /
+  AGENT_CHAT_TITLE_FAILED
 """
 from __future__ import annotations
 
@@ -27,8 +29,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import (agent_profile_service, agent_service, llm_service,
-               upload_service, workflow_service)
+from . import (agent_profile_service, agent_service, history_service, llm_service,
+               memory_service, upload_service, workflow_service)
 
 _MAX_MESSAGE = 8000
 _MAX_HISTORY = 40
@@ -45,11 +47,13 @@ _MAIN_SESSION = "main"
 _DEBUG_PREFIX = "debug-"
 _TITLE_LIMIT = 40
 _DEFAULT_TITLE = "新对话"
+# 会话命名（AI / 手动）的标题长度上限
+_TITLE_MAX = 48
 _ATTACHMENT_MARK = "\n\n[附件："
 
 # 只读模式过滤的写操作工具（其余读取类工具保留）
 _READONLY_BLOCKED_TOOLS = frozenset({
-    "builtin:run_command", "builtin:write_file",
+    "builtin:run_command", "builtin:write_file", "builtin:save_memory",
     "browser:browser_click", "browser:browser_input", "browser:browser_js",
 })
 
@@ -139,20 +143,24 @@ def session_path(agent_id: str, session_id: str = "") -> Path:
 
 def _load_session(agent_id: str, session_id: str) -> dict:
     path = session_path(agent_id, session_id)
+    empty = lambda: {"session_id": session_id, "messages": [],
+                     "summary": "", "title": "", "updated_at": ""}  # noqa: E731
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"session_id": session_id, "messages": [], "updated_at": ""}
+        return empty()
     except (OSError, json.JSONDecodeError):
         # 损坏的会话从空开始，不阻断对话
-        return {"session_id": session_id, "messages": [], "updated_at": ""}
+        return empty()
     if not isinstance(data, dict):
-        return {"session_id": session_id, "messages": [], "updated_at": ""}
+        return empty()
     messages = data.get("messages")
     return {
         "session_id": session_id,
         "messages": [m for m in messages if isinstance(m, dict)]
         if isinstance(messages, list) else [],
+        "summary": str(data.get("summary") or ""),
+        "title": str(data.get("title") or ""),
         "updated_at": str(data.get("updated_at") or ""),
     }
 
@@ -164,6 +172,8 @@ def _save_session(agent_id: str, session: dict) -> None:
         "version": 1,
         "session_id": session.get("session_id") or _MAIN_SESSION,
         "messages": session.get("messages") or [],
+        "summary": session.get("summary") or "",
+        "title": session.get("title") or "",
         "updated_at": session.get("updated_at") or _now(),
     }
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".session_")
@@ -190,6 +200,8 @@ def get_session(agent_id: str, session_id: str = "") -> dict:
     return {
         "session_id": sid,
         "messages": session["messages"],
+        "summary": session.get("summary") or "",
+        "title": session.get("title") or "",
         "updated_at": session["updated_at"],
     }
 
@@ -224,10 +236,12 @@ def list_sessions(agent_id: str) -> list:
             continue
         messages = data.get("messages")
         messages = messages if isinstance(messages, list) else []
+        # 命名优先：手动/AI 命名落盘的 title，未命名时回落首条消息截断
+        title = str(data.get("title") or "").strip()
         out.append({
             "session_id": sid,
             "kind": "debug" if sid.startswith(_DEBUG_PREFIX) else "main",
-            "title": _session_title(messages),
+            "title": title or _session_title(messages),
             "message_count": len(messages),
             "updated_at": str(data.get("updated_at") or ""),
         })
@@ -243,6 +257,107 @@ def reset_session(agent_id: str, session_id: str = "") -> dict:
     if path.is_file():
         path.unlink()
     return {"ok": True, "session_id": sid}
+
+
+def usage_stats(agent_id: str) -> dict:
+    """聚合该 Agent 所有会话的 token 用量（扫描助手消息的 work.usage 落盘数据）。"""
+    aid = agent_profile_service._check_id(agent_id)
+    agent_profile_service.get_agent(aid)
+    folder = agent_profile_service.sessions_dir(aid)
+    totals = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+              "rounds": 0, "session_count": 0}
+    if not folder.is_dir():
+        return totals
+    for path in folder.glob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        messages = data.get("messages")
+        messages = messages if isinstance(messages, list) else []
+        session_rounds = 0
+        for m in messages:
+            if not isinstance(m, dict) or m.get("role") != "assistant":
+                continue
+            work = m.get("work")
+            usage = work.get("usage") if isinstance(work, dict) else None
+            if not isinstance(usage, dict):
+                continue
+            session_rounds += 1
+            totals["rounds"] += 1
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                value = usage.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    totals[key] += int(value)
+        if session_rounds:
+            totals["session_count"] += 1
+    return totals
+
+
+def rename_session(agent_id: str, session_id: str, title: str) -> dict:
+    """手动给会话命名（落盘 title 字段；列表展示优先用命名，未命名回落首条消息）。"""
+    aid = agent_profile_service._check_id(agent_id)
+    sid = _check_session_id(session_id)
+    agent_profile_service.get_agent(aid)
+    text = str(title or "").strip()
+    if not text:
+        raise AgentChatError("AGENT_CHAT_TITLE_EMPTY", "会话名称不能为空")
+    if len(text) > _TITLE_MAX:
+        raise AgentChatError(
+            "AGENT_CHAT_TITLE_TOO_LONG", f"会话名称过长（上限 {_TITLE_MAX} 字符）")
+    session = _load_session(aid, sid)
+    session["title"] = text
+    _save_session(aid, session)
+    return {"ok": True, "session_id": sid, "title": text}
+
+
+def auto_title_session(agent_id: str, session_id: str = "") -> dict:
+    """用模型把会话内容压成简短名称（10 字内中文），落盘 title 字段。
+
+    模型不可用 / 调用失败时报 AGENT_CHAT_TITLE_FAILED；模型返回空时
+    回落首条消息截断，保证总有可用名称。"""
+    aid = agent_profile_service._check_id(agent_id)
+    sid = _check_session_id(session_id)
+    session = _load_session(aid, sid)
+    user_text = assistant_text = ""
+    for m in session["messages"]:
+        if not isinstance(m, dict):
+            continue
+        if m.get("role") == "user" and not user_text:
+            user_text = str(m.get("content") or "").split(_ATTACHMENT_MARK, 1)[0].strip()
+        elif m.get("role") == "assistant" and not assistant_text:
+            assistant_text = str(m.get("content") or "").strip()
+    if not user_text:
+        raise AgentChatError("AGENT_CHAT_TITLE_NO_MESSAGES", "会话没有可命名的消息")
+    # 档案级 model_override 已并入 resolve 结果，直接跟随该 Agent 的对话模型
+    model_cfg = agent_profile_service.resolve(aid)
+    title = ""
+    try:
+        result = llm_service.chat(
+            "请为以下对话生成一个简洁的中文标题（不超过 10 个字，不带引号与结尾标点），"
+            "只输出标题本身：\n"
+            f"用户：{user_text[:300]}\n助手：{assistant_text[:300]}",
+            model=str(model_cfg.get("model") or ""),
+            base_url=str(model_cfg.get("base_url") or ""),
+            api_key=str(model_cfg.get("api_key") or ""),
+            temperature=0.3,
+            max_tokens=32,
+            protocol=str(model_cfg.get("protocol") or "chat_completions"),
+            timeout=15.0,
+        )
+        title = str(result.get("content") or "").strip().strip("\"'“”‘’ ")
+    except llm_service.LLMError as e:
+        raise AgentChatError("AGENT_CHAT_TITLE_FAILED",
+                              f"AI 命名失败：{e.message or e}") from None
+    if not title:
+        title = _session_title(session["messages"])
+    if len(title) > _TITLE_MAX:
+        title = title[:_TITLE_MAX]
+    session["title"] = title
+    _save_session(aid, session)
+    return {"ok": True, "session_id": sid, "title": title}
 
 
 # ---------------------------------------------------------------- 选项与附件
@@ -512,11 +627,12 @@ def chat(agent_id: str, message: str, session_id: str = "",
     sid = _check_session_id(sid)
 
     session = _load_session(aid, sid)
-    history = [
-        {"role": str(m.get("role")), "content": str(m.get("content") or "")}
-        for m in session["messages"]
+    # 历史消息（保留 ts/work 落盘字段）与已压缩摘要：超阈值时先压缩再交给模型
+    hist_source = [
+        m for m in session["messages"]
         if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()
-    ][-_MAX_HISTORY:]
+    ]
+    summary = str(session.get("summary") or "")
 
     context_text = _context_text(context)
     system_prompt = str(profile.get("system_prompt") or "").strip()
@@ -531,6 +647,10 @@ def chat(agent_id: str, message: str, session_id: str = "",
     files_block = _context_files_block(context_files, workspace)
     if files_block:
         system_prompt = f"{system_prompt}\n\n{files_block}".strip() if system_prompt else files_block
+    # 长期记忆注入：全局共享 + 该 Agent 专属（memory_service 负责截断；全空则返回空串）
+    memory_block = memory_service.compose_block(aid)
+    if memory_block:
+        system_prompt = f"{system_prompt}\n\n{memory_block}".strip() if system_prompt else memory_block
     # 请求级技能并入 profile 技能（仅本轮生效，不落盘）
     merged_skills = _merge_skills(profile.get("skills"), skills)
     # 请求级模型切换：优先用请求指定模型，其次档案 model_override，最后跟随 profile（= resolve 后的激活模型）
@@ -562,6 +682,11 @@ def chat(agent_id: str, message: str, session_id: str = "",
         "skills": merged_skills,
         "workspace": workspace,
     }
+    # save_memory 工具：全局 Agent 恒可用（不走工具白名单），只读模式停用；
+    # 手动审批模式下它在 _APPROVAL_REQUIRED_TOOLS 里，写入前逐次确认
+    if not opts["readonly"]:
+        data["tools"].append("builtin:save_memory")
+        data["memory_agent_id"] = aid
     timeout = float(profile.get("timeout") or _DEFAULT_TIMEOUT)
     rid = str(request_id or "")
     delta_buffer: dict[int, list[str]] = {}
@@ -790,6 +915,33 @@ def chat(agent_id: str, message: str, session_id: str = "",
                     }}
             _emit("step", event=name, **safe)
 
+    # 历史压缩：历史总字符数超阈值时用模型把较早消息压成摘要（仅保留最近数轮
+    # 原文）；压缩失败回退旧策略（全量截断，不丢消息、不更新摘要）
+    if history_service.needs_compress(hist_source):
+        comp = None
+        try:
+            comp = history_service.compress(
+                hist_source, summary,
+                {"model": data["model"], "base_url": data["base_url"],
+                 "api_key": data["api_key"], "protocol": data["protocol"]})
+        except Exception:  # noqa: BLE001 —— 压缩失败不影响主对话
+            comp = None
+        if comp:
+            summary = comp["summary"]
+            hist_source = comp["keep"]
+            session["messages"] = comp["keep"]
+            _emit("history_compressed", kept=len(comp["keep"]),
+                  summary_chars=len(summary))
+    history = [
+        {"role": str(m.get("role")), "content": str(m.get("content") or "")}
+        for m in hist_source
+    ][-_MAX_HISTORY:]
+    if summary:
+        summary_block = f"# 早期对话摘要\n{summary}"
+        data["system_prompt"] = (
+            f"{data['system_prompt']}\n\n{summary_block}"
+            if data["system_prompt"] else summary_block)
+
     _emit("start", session_id=sid)
     try:
         result = agent_service.run_agent(
@@ -842,8 +994,23 @@ def chat(agent_id: str, message: str, session_id: str = "",
     ]
     session["session_id"] = sid
     session["messages"] = messages[-_MAX_HISTORY:]
+    session["summary"] = summary
     session["updated_at"] = _now()
     _save_session(aid, session)
+
+    # 记忆自动沉淀（档案开关 auto_memory，缺省开）：轮末用模型把本轮对话中
+    # 值得长期记住的信息并入该 Agent 专属记忆；只读模式停用，失败静默跳过
+    if bool(profile.get("auto_memory", True)) and not opts["readonly"]:
+        try:
+            extracted = memory_service.auto_extract(
+                aid, text, reply,
+                {"model": data["model"], "base_url": data["base_url"],
+                 "api_key": data["api_key"], "protocol": data["protocol"]})
+            if extracted.get("saved"):
+                _emit("memory_updated", scope="agent",
+                      chars=int(extracted.get("chars") or 0))
+        except Exception:  # noqa: BLE001 —— 沉淀失败绝不影响主对话
+            pass
 
     final = {
         "reply": reply,

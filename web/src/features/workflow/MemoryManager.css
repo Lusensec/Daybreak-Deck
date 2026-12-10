@@ -1,0 +1,143 @@
+.mem-mgr {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+  padding: 4px 2px;
+  overflow: auto;
+}
+
+.mem-mgr__title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.mem-mgr__hint {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.mem-mgr__state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.mem-mgr__sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.mem-mgr__sec-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.mem-mgr__sec-head > span {
+  flex: 0 0 auto;
+}
+
+.mem-mgr__select {
+  flex: 0 0 auto;
+  max-width: 220px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 12.5px;
+  font-family: var(--font-ui);
+  outline: none;
+  cursor: pointer;
+}
+.mem-mgr__select:focus {
+  border-color: var(--accent);
+}
+
+.mem-mgr__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mem-mgr__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.12s, color 0.12s, background 0.12s, filter 0.12s;
+}
+.mem-mgr__btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.mem-mgr__btn.is-primary {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, var(--accent-hi), var(--accent));
+  color: #fff;
+}
+.mem-mgr__btn.is-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  color: #fff;
+}
+.mem-mgr__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mem-mgr__text {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.7;
+  font-family: var(--font-ui);
+  resize: vertical;
+  outline: none;
+}
+.mem-mgr__text:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.mem-mgr__text:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.mem-mgr__count {
+  align-self: flex-end;
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--font-mono, monospace);
+}

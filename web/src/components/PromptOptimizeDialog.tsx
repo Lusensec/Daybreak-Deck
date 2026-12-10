@@ -10,7 +10,9 @@ export type PromptOptimizeKind =
   | "agent_description"
   | "subagent_description"
   | "subagent_system"
-  | "subagent_prefix";
+  | "subagent_prefix"
+  | "memory_global"
+  | "memory_agent";
 
 type Props = {
   kind: PromptOptimizeKind;

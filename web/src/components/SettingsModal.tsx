@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { KnowledgeManagerModal, SkillLibraryModal, McpManagerModal, SubagentManagerModal, PluginLibraryModal } from "../features/workflow/managers";
+import { MemoryManagerModal } from "../features/workflow/MemoryManager";
 import { AboutDialog } from "./AboutDialog";
 import { ToolIcon } from "./ToolIcon";
 import { useToast } from "./toast";
@@ -18,9 +19,9 @@ import { useDraggable } from "../hooks/useDraggable";
 import { useResize } from "../hooks/useResize";
 import "./SettingsModal.css";
 
-export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "update";
+export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "memory" | "update";
 
-const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins"]);
+const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins", "memory"]);
 
 type LlmConfig = {
   provider: string;
@@ -949,6 +950,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "knowledge", label: "知识库", icon: FolderOpen },
     { key: "subagents", label: "子 Agent", icon: Bot },
     { key: "plugins", label: "插件库", icon: Package },
+    { key: "memory", label: "Agent 记忆", icon: Brain },
     { key: "update", label: "更新检查", icon: Download },
   ];
 
@@ -1821,6 +1823,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           {tab === "subagents" ? <SubagentManagerModal embedded onClose={() => {}} /> : null}
           {/* 插件库：本地导入 + 已安装管理（设置内嵌模式无「使用」按钮，导入/删除/配置默认参数） */}
           {tab === "plugins" ? <PluginLibraryModal embedded /> : null}
+
+          {/* ================= Agent 记忆（全局共享 + 单 Agent 专属，可在此编辑/AI 整理） ================= */}
+          {tab === "memory" ? <MemoryManagerModal embedded /> : null}
 
           {/* ================= 更新设置（GitHub 检查更新 + 工作台介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}

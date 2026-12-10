@@ -18,6 +18,8 @@ _KINDS = {
     "subagent_description": "子 Agent 说明",
     "subagent_system": "子 Agent 系统提示词",
     "subagent_prefix": "子 Agent 任务前缀提示词",
+    "memory_global": "全局共享记忆",
+    "memory_agent": "单个 Agent 专属记忆",
 }
 
 _VAR_RE = re.compile(
@@ -98,6 +100,14 @@ def _system_prompt(kind: str) -> str:
 只输出系统提示词正文，不要输出优化说明、规则条款或示例占位符。""",
         "subagent_prefix": """优化目标：每次委派任务时固定前置的任务前缀提示词。
 写清固定上下文、约束和期望输出格式，不要重复动态任务本身，保持简短。""",
+        "memory_global": """优化目标：所有 Agent 共享的长期记忆（会注入每个 Agent 的系统提示词）。
+整理为简洁的要点清单：合并重复、删除过时与一次性内容、保留长期有效的
+用户偏好 / 通用约定 / 全局事实。用平实的陈述句，每条一行，不超过 1500 字。
+只输出整理后的记忆正文，不要输出说明或围栏。""",
+        "memory_agent": """优化目标：某个 Agent 专属的长期记忆（只注入该 Agent 的系统提示词）。
+整理为简洁的要点清单：合并重复、删除过时与一次性对话内容、保留该 Agent
+长期有效的职责细节 / 约定 / 待跟进事项。用平实的陈述句，每条一行，不超过 1500 字。
+只输出整理后的记忆正文，不要输出说明或围栏。""",
     }.get(kind, "")
     return f"{shared}\n\n{specific}".strip()
 

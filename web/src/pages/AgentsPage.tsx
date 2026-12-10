@@ -5,10 +5,10 @@ import {
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
-  ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown, ChevronLeft,
-  ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, History, Loader2,
-  PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings, ShieldCheck, Sparkles, Trash2,
-  Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
+  Activity, ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown,
+  ChevronLeft, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen,
+  History, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings,
+  ShieldCheck, Sparkles, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
 import { sendCommand, subscribeEvent, uploadAgentFile, genId, type AgentUploadFile } from "../services/ws";
 import { useToast } from "../components/toast";
@@ -16,6 +16,7 @@ import { confirmOpen } from "../components/ConfirmDialog";
 import { promptOpen } from "../components/PromptDialog";
 import { PromptOptimizeDialog } from "../components/PromptOptimizeDialog";
 import { AgentHistoryPopover } from "../features/agent/AgentHistoryPopover";
+import { AgentUsagePopover } from "../features/agent/AgentUsagePopover";
 import { AgentSidebar } from "../features/agent/AgentSidebar";
 import { AgentTabBar } from "../features/agent/AgentTabBar";
 import { useAgentTabs } from "../features/agent/tabs";
@@ -67,6 +68,8 @@ interface AgentDoc {
   model_override: string;
   mode: ChatMode;
   max_steps: number;
+  /** 记忆自动沉淀开关（缺省 true）：轮末自动把值得记住的信息并入专属记忆 */
+  auto_memory: boolean;
   timeout: number;
   tools: string[];
   tool_params: Record<string, Record<string, unknown>>;
@@ -120,6 +123,8 @@ interface ChatMessage {
   timeline?: TimelineItem[];
   /** 各折叠项展开状态（key 为 thinking/tool 行 key） */
   expanded?: Record<string, boolean>;
+  /** 历史压缩摘要：渲染为可折叠块，不是普通对话气泡 */
+  isHistorySummary?: boolean;
   /** 落盘的工作记录摘要 */
   workMeta?: WorkMeta;
   /** 发送/完成时间戳（ISO 8601，UTC） */
@@ -186,6 +191,7 @@ function toolLabel(tool: string): string {
   const labels: Record<string, string> = {
     run_command: "执行命令",
     write_file: "写入文件",
+    save_memory: "保存记忆",
     browser_click: "点击网页元素",
     browser_input: "向网页输入内容",
     browser_js: "执行网页 JavaScript",
@@ -198,6 +204,10 @@ function approvalSummary(tool: string, args: Record<string, unknown>): string {
   const value = (v: unknown) => String(v ?? "").trim();
   if (key === "run_command") return value(args.command) || value(args.cmd) || "准备执行 Shell 命令";
   if (key === "write_file") return value(args.path) || value(args.file) || "准备写入工作区文件";
+  if (key === "save_memory") {
+    const scope = value(args.scope) === "global" ? "全局共享记忆" : "本 Agent 专属记忆";
+    return `准备覆盖保存${scope}`;
+  }
   if (key === "browser_click") return value(args.selector) || "准备点击页面元素";
   if (key === "browser_input") return value(args.selector) || value(args.text) || "准备向页面输入内容";
   if (key === "browser_js") return value(args.script) || value(args.code) || "准备执行 JavaScript";
@@ -246,6 +256,21 @@ function ThinkingBlock({ item, open, onToggle }: {
         <ChevronRight size={12} className={"agents-collapse" + (open ? " is-open" : "")} />
       </button>
       {open && item.text ? <div className="agents-thinking__body">{item.text}</div> : null}
+    </div>
+  );
+}
+
+/** 历史压缩摘要：历史过长时后端把早期对话压成摘要，此处作为可折叠块展示在历史顶部 */
+function HistorySummaryBlock({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={"agents-thinking" + (open ? " is-open" : "")}>
+      <button type="button" className="agents-thinking__head" onClick={() => setOpen((v) => !v)}>
+        <Brain size={13} />
+        <span>早期对话已压缩为摘要</span>
+        <ChevronRight size={12} className={"agents-collapse" + (open ? " is-open" : "")} />
+      </button>
+      {open ? <div className="agents-thinking__body">{text}</div> : null}
     </div>
   );
 }
@@ -384,10 +409,11 @@ function ProcessBlock({ msg, onToggle }: {
  * 消息 meta 行：时间（紧凑）+（仅助手）token 用量 +（仅助手）耗时 + 复制按钮。
  * 复制后图标短暂切为 Check + 「已复制」文字，1.5s 还原。
  */
-function MessageMeta({ role, sentAt, tokens, durationMs, copyText }: {
+function MessageMeta({ role, sentAt, tokens, tokenTitle, durationMs, copyText }: {
   role: "user" | "assistant";
   sentAt?: string;
   tokens?: number;
+  tokenTitle?: string;
   durationMs?: number;
   copyText: string;
 }) {
@@ -423,7 +449,7 @@ function MessageMeta({ role, sentAt, tokens, durationMs, copyText }: {
   return (
     <div className={role === "user" ? "agents-chat__meta agents-chat__meta--user" : "agents-chat__meta"}>
       {timeText ? <span>{timeText}</span> : null}
-      {tokenText ? <span>{tokenText}</span> : null}
+      {tokenText ? <span title={tokenTitle || undefined}>{tokenText}</span> : null}
       {durText ? <span>{durText}</span> : null}
       <button
         type="button"
@@ -494,7 +520,17 @@ function AssistantMessageContent({ msg, onToggle }: {
   }
   // 完成后：「运行过程」容器在上（可折叠），其下为最终回答正文
   const meta = msg.workMeta;
-  const tokens = Number(meta?.usage?.total_tokens ?? meta?.usage?.tokens ?? 0);
+  const usage = (meta?.usage ?? {}) as Record<string, unknown>;
+  const tokens = Number(usage.total_tokens ?? usage.tokens ?? 0);
+  // 悬停 token 数可见本轮回路的明细（提示词/生成）
+  const tokenTitle = (() => {
+    const parts: string[] = [];
+    const p = Number(usage.prompt_tokens ?? 0);
+    const c = Number(usage.completion_tokens ?? 0);
+    if (p > 0) parts.push(`提示词 ${p}`);
+    if (c > 0) parts.push(`生成 ${c}`);
+    return parts.length ? `本轮 ${parts.join(" · ")}，共 ${tokens}` : undefined;
+  })();
   return (
     <div className={"agents-chat__bubble"}>
       <ProcessBlock msg={msg} onToggle={onToggle} />
@@ -503,6 +539,7 @@ function AssistantMessageContent({ msg, onToggle }: {
         role="assistant"
         sentAt={msg.sentAt}
         tokens={tokens}
+        tokenTitle={tokenTitle}
         durationMs={meta?.duration_ms}
         copyText={msg.content}
       />
@@ -615,6 +652,8 @@ function normalizeDoc(raw: unknown): AgentDoc {
     model_override: String(data.model_override ?? ""),
     mode: String(data.mode ?? "manual") === "auto" ? "auto" : "manual",
     max_steps: Number(data.max_steps ?? 20),
+    // 缺省开：旧档案无该字段时按 true 处理（与后端 _normalize 缺省一致）
+    auto_memory: data.auto_memory === undefined ? true : data.auto_memory === true,
     timeout: Number(data.timeout ?? 300),
     tools: list(data.tools),
     tool_params: (data.tool_params && typeof data.tool_params === "object"
@@ -875,6 +914,7 @@ export function AgentDetailPage() {
     () => (debugWorkflow && debugNode ? `debug-${debugWorkflow}-${debugNode}` : "main"),
   );
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
   // 系统提示词 AI 优化弹窗（复用 PromptOptimizeDialog，kind=agent_system）
   const [promptOptimizeOpen, setPromptOptimizeOpen] = useState(false);
   // 描述 AI 优化弹窗（kind=agent_description，改写职责说明）
@@ -885,6 +925,7 @@ export function AgentDetailPage() {
   // 聊天输入框提示词 AI 优化弹窗（kind=agent_task，优化"这条要发送的消息"）
   const [taskOptimizeOpen, setTaskOptimizeOpen] = useState(false);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
+  const closeUsage = useCallback(() => setUsageOpen(false), []);
 
   useEffect(() => {
     setSessionId(debugWorkflow && debugNode ? `debug-${debugWorkflow}-${debugNode}` : "main");
@@ -1416,6 +1457,14 @@ export function AgentDetailPage() {
             return base;
           })
         : [];
+      // 压缩摘要：历史过长时后端会把早期对话压成摘要，置顶渲染为可折叠块
+      const sSummary = String((s as Record<string, unknown>).summary ?? "").trim();
+      if (sSummary) {
+        historyMsgs.unshift({
+          id: "history-summary", role: "assistant",
+          content: sSummary, isHistorySummary: true,
+        });
+      }
       // 该 Agent 有进行中的对话时：历史 + 应用级快照里的实时消息一起渲染，
       // 既保留之前轮次，又接回离开期间流过的那一轮（结束后重载会得到含本轮的完整历史）
       const live = useLiveRun.getState().byAgent(id);
@@ -2462,6 +2511,17 @@ export function AgentDetailPage() {
                 </label>
               </div>
               <label className="wf-field">
+                <span className="wf-field__label">记忆自动沉淀</span>
+                <label className="agents-automem" title="每轮对话结束后，用模型自动把值得记住的信息（偏好、背景、决定、待办）并入该 Agent 专属记忆；无需 Agent 主动调用工具">
+                  <input
+                    type="checkbox"
+                    checked={doc.auto_memory}
+                    onChange={(e) => patch({ auto_memory: e.target.checked })}
+                  />
+                  <span>对话结束后自动沉淀重要信息到专属记忆</span>
+                </label>
+              </label>
+              <label className="wf-field">
                 <span className="wf-field__label">工作区</span>
                 <div className="agents-workspace">
                   <input
@@ -3002,6 +3062,18 @@ export function AgentDetailPage() {
                   />
                 ) : null}
               </div>
+              <div className="agents-chat__history">
+                <button
+                  className="wf-btn wf-btn--sm"
+                  data-agent-usage-toggle
+                  onClick={() => setUsageOpen((cur) => !cur)}
+                >
+                  <Activity size={12} /> 用量
+                </button>
+                {usageOpen ? (
+                  <AgentUsagePopover agentId={id} onClose={closeUsage} />
+                ) : null}
+              </div>
               <button
                 className="wf-btn wf-btn--sm"
                 onClick={() => void resetChat()}
@@ -3063,14 +3135,16 @@ export function AgentDetailPage() {
             ) : (
               messages.map((msg) => (
                 <div className={`agents-chat__msg agents-chat__msg--${msg.role}`} key={msg.id}>
-                  {msg.role === "assistant" ? (
-                    <span className="agents-chat__avatar"><Sparkles size={12} /></span>
-                  ) : null}
-                  {msg.role === "assistant" ? (
-                    <AssistantMessageContent
-                      msg={msg}
-                      onToggle={toggleTimelineItem}
-                    />
+                  {msg.role === "assistant" && msg.isHistorySummary ? (
+                    <HistorySummaryBlock text={msg.content} />
+                  ) : msg.role === "assistant" ? (
+                    <>
+                      <span className="agents-chat__avatar"><Sparkles size={12} /></span>
+                      <AssistantMessageContent
+                        msg={msg}
+                        onToggle={toggleTimelineItem}
+                      />
+                    </>
                   ) : (
                     <div className="agents-chat__content">
                       <div className="agents-chat__bubble">
@@ -3505,7 +3579,7 @@ export function AgentDetailPage() {
               width={sidebarWidth}
               agentId={id}
               workspace={doc.workspace}
-              suspended={historyOpen || sidebarResizing}
+              suspended={historyOpen || usageOpen || sidebarResizing}
               onClose={() => setSidebarOpen(false)}
             />
           </>
