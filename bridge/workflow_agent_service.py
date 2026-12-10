@@ -984,7 +984,8 @@ def _merge_usage(total: dict, usage: dict) -> dict:
 
 
 def agent_chat(workflow_id: str, message: str, session_id: str = "",
-               options: dict | None = None, attachments: list | None = None) -> dict:
+               options: dict | None = None, attachments: list | None = None,
+               event_sink=None) -> dict:
     wid = str(workflow_id or "").strip()
     if not wid:
         raise WorkflowChatError("CHAT_WORKFLOW_REQUIRED", "缺少工作流 ID")
@@ -1071,12 +1072,32 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
     reply = ""
     last_model = model
 
+    def _emit(kind: str, **fields) -> None:
+        """把执行进度转发给前端（event_sink 在桥接侧做线程安全的 SSE 广播）。"""
+        if event_sink is None:
+            return
+        try:
+            event_sink(kind, fields)
+        except Exception:  # noqa: BLE001 —— 事件广播绝不影响 Agent 主流程
+            pass
+
+    def _preview(value, limit: int = 700) -> str:
+        """工具参数/结果摘要：JSON 化并截断，避免整份画布塞进 SSE 帧。"""
+        try:
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        except Exception:  # noqa: BLE001
+            text = str(value)
+        text = text or ""
+        return text if len(text) <= limit else text[:limit] + "…"
+
     while steps < _MAX_STEPS:
         remaining = deadline - time.monotonic()
         if remaining <= 1:
             raise WorkflowChatError("CHAT_TIMEOUT", "画布 Agent 处理超时，请重试或缩小需求范围")
         steps += 1
-        response = llm_service.chat_completion(
+        _emit("step", event="round_start", round=steps)
+        round_no = steps
+        response = llm_service.chat_completion_stream(
             messages,
             model=model,
             base_url=base_url,
@@ -1089,6 +1110,8 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
             tools=tools,
             tool_choice="auto",
             timeout=min(_CALL_TIMEOUT, remaining),
+            on_delta=lambda chunk: _emit("delta", round=round_no, text=chunk),
+            on_reasoning=lambda chunk: _emit("reasoning", round=round_no, text=chunk),
         )
         usage = _merge_usage(usage, response.get("usage") or {})
         last_model = str(response.get("model") or last_model)
@@ -1116,6 +1139,8 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
                 args = {}
             if not isinstance(args, dict):
                 args = {}
+            _emit("step", event="tool_start", round=round_no, name=name,
+                  args=_preview(args, 600))
             try:
                 result = _execute_tool(name, args, session)
             except WorkflowChatError as e:
@@ -1124,6 +1149,10 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
                 result = {"ok": False, "error": e.message or e.code, "code": e.code}
             except Exception as e:  # noqa: BLE001 —— 工具失败反馈给模型，不中断整个会话
                 result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            tool_ok = bool(result.get("ok")) if isinstance(result, dict) else False
+            _emit("step", event="tool_end", round=round_no, name=name,
+                  error="" if tool_ok else str((result or {}).get("error") or ""),
+                  result=_preview(result, 600))
             messages.append({
                 "role": "tool",
                 "tool_call_id": str(call.get("id") or ""),

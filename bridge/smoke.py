@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bridge import token as _token_mod  # noqa: E402
 
-API_BASE = "http://127.0.0.1:8765"
+API_BASE = "http://127.0.0.1:48765"
 
 
 def _post_rpc(cmd: str, payload: dict, token: str = "") -> tuple[int, dict]:

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.45"
+APP_VERSION = "3.1.46"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.46":
+"""
+工作流画布 Agent 对话实时流式；桥接默认端口改为 48765：
+1、画布 Agent 对话过程实时可见：agent_chat 改走流式补全（chat_completion_stream），执行进度（round_start/正文增量/思考增量/工具调用开始与结束）经 event_sink 转发为 workflow.agent.* 事件（带 request_id/workflow_id），前端 AgentChatPanel / Agent 详情页实时渲染执行时间线；工具参数与结果做 JSON 摘要截断（避免整份画布进 SSE 帧）
+2、桥接默认端口 8765 → 48765（探测 48765..48770）：五端口段避开常见 8xxx 服务段，降低与本机/局域网程序冲突概率；dev 桥接地址、文档与冒烟测试同步更新
+3、画布 UI 偏好抽取独立模块（features/workflow/uiPrefs.ts）：工具栏位置、缩略图、网格吸附、节点详情框与 Agent 面板宽度的 localStorage 存取与钳制统一收口
+""",
     "v3.1.45":
 """
 应用级对话快照支持工作流驱动的 Agent 运行：

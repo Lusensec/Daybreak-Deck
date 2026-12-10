@@ -178,6 +178,14 @@ def _mock_llm(monkeypatch, captured: list) -> None:
 
     monkeypatch.setattr(agent.llm_service, "chat_completion", fake_chat)
 
+    def fake_stream(messages, *, on_delta=None, on_reasoning=None, **kwargs):
+        result = fake_chat(messages, **kwargs)
+        if on_delta and result.get("content"):
+            on_delta(result["content"])
+        return result
+
+    monkeypatch.setattr(agent.llm_service, "chat_completion_stream", fake_stream)
+
 
 def _tool_names(tools: list) -> list:
     return [str(((t.get("function") or {}).get("name")) or "") for t in tools]
@@ -372,6 +380,27 @@ def _mock_scripted_llm(monkeypatch, captured: list, script: list) -> None:
         }
 
     monkeypatch.setattr(agent.llm_service, "chat_completion", fake_chat)
+
+    def fake_stream(messages, *, on_delta=None, on_reasoning=None, **kwargs):
+        result = fake_chat(messages, **kwargs)
+        if on_delta and result.get("content"):
+            on_delta(result["content"])
+        return result
+
+    monkeypatch.setattr(agent.llm_service, "chat_completion_stream", fake_stream)
+
+
+def test_chat_streams_events_via_sink(iso_root, monkeypatch):
+    wf = ws.create_workflow("流式输出")
+    captured: list = []
+    _mock_llm(monkeypatch, captured)
+    events: list = []
+    result = agent.agent_chat(
+        wf["id"], "你好", event_sink=lambda e, p: events.append((e, p)),
+    )
+    assert result["reply"] == "好的"
+    assert any(e == "step" and p.get("event") == "round_start" for e, p in events)
+    assert any(e == "delta" and p.get("text") == "好的" for e, p in events)
 
 
 def test_chat_read_mode_is_read_only(iso_root, monkeypatch):

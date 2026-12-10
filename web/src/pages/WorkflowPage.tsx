@@ -38,7 +38,8 @@ import {
   SkillLibraryModal, SubagentManagerModal,
 } from "../features/workflow/managers";
 import { useSubagentStore } from "../features/workflow/subagents";
-import { clampPropsWidth, readWorkflowUiPrefs, updateWorkflowUiPrefs } from "../features/workflow/uiPrefs";
+import { useSettingsModal } from "../store/settingsModal";
+import { clampPanelOffset, clampPropsWidth, readWorkflowLayout, readWorkflowUiPrefs, updateWorkflowLayout, updateWorkflowUiPrefs } from "../features/workflow/uiPrefs";
 import "./WorkflowPage.css";
 
 type FlowEdge = Edge;
@@ -3398,8 +3399,12 @@ function PropertyPanel({ node, nativeBrowser, vars, inSubflow = false, onChange,
   const meta = NODE_META[type];
   const Icon = meta?.icon ?? Wrench;
   const browserDisabled = meta?.category === "browser" && nativeBrowser === false;
+  const workflowId = useWorkflowStore((s) => s.current?.id ?? "");
   const [width, setWidth] = useState(() => readWorkflowUiPrefs().propsWidth);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [offset, setOffset] = useState(() => readWorkflowLayout(workflowId).propsOffset);
+  const offsetRef = useRef(offset);
+  const rootRef = useRef<HTMLElement | null>(null);
+  offsetRef.current = offset;
 
   /** 拖拽左侧边界调宽：向右拖变窄，向左拖变宽 */
   function startResize(e: React.PointerEvent<HTMLDivElement>) {
@@ -3438,24 +3443,59 @@ function PropertyPanel({ node, nativeBrowser, vars, inSubflow = false, onChange,
     const maxDx = c.right - 4 - a.right;
     const minDy = c.top + 4 - a.top;
     const maxDy = c.bottom - 4 - a.bottom;
+    let finalOffset = base;
     const onMove = (ev: PointerEvent) => {
-      setOffset({
+      finalOffset = {
         x: Math.min(maxDx, Math.max(minDx, base.x + (ev.clientX - startX))),
         y: Math.min(maxDy, Math.max(minDy, base.y + (ev.clientY - startY))),
-      });
+      };
+      offsetRef.current = finalOffset;
+      setOffset(finalOffset);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       document.body.classList.remove("wf-moving");
+      if (finalOffset.x !== base.x || finalOffset.y !== base.y) {
+        updateWorkflowLayout(workflowId, { propsOffset: finalOffset });
+      }
     };
     document.body.classList.add("wf-moving");
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
 
+  /** 恢复的面板位置可能来自更大的窗口；挂载 / 画布尺寸变化时夹回画布内并落盘 */
+  useEffect(() => {
+    let raf = 0;
+    const apply = () => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => {
+        const el = rootRef.current;
+        const canvas = el?.parentElement;
+        if (!el || !canvas) return;
+        const cur = offsetRef.current;
+        const next = clampPanelOffset(cur, el, canvas);
+        if (next.x === cur.x && next.y === cur.y) return;
+        offsetRef.current = next;
+        setOffset(next);
+        updateWorkflowLayout(workflowId, { propsOffset: next });
+      });
+    };
+    apply();
+    window.addEventListener("resize", apply);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
+    if (ro && rootRef.current?.parentElement) ro.observe(rootRef.current.parentElement);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", apply);
+      ro?.disconnect();
+    };
+  }, [workflowId]);
+
   return (
     <aside
+      ref={rootRef}
       className="wf-props wf-props--drawer"
       style={{ width, transform: `translate(${offset.x}px, ${offset.y}px)` }}
     >
@@ -3809,15 +3849,8 @@ function AgentForm({ data, onChange }: {
   const [kbOpen, setKbOpen] = useState(false);
   useEffect(() => { void loadKb(); }, [loadKb]);
 
-  // 插件库：从「管理」直接打开，选中工具后加入当前节点的工具白名单
-  const [pluginLibOpen, setPluginLibOpen] = useState(false);
-  function addPluginToolFromLibrary(plugin: PluginMeta, tool: PluginTool) {
-    const token = `plugin:${plugin.id}:${tool.name}`;
-    const next = new Set(tools);
-    next.add(token);
-    onChange({ tools: [...next] });
-    setPluginLibOpen(false);
-  }
+  // 插件库统一收进「工作台设置 → 插件库」标签页管理；「管理」按钮直达该标签页
+  const openSettingsModal = useSettingsModal((s) => s.openModal);
 
   const skills = useSkillStore((s) => s.skills);
   const skillsLoading = useSkillStore((s) => s.loading);
@@ -3908,10 +3941,6 @@ function AgentForm({ data, onChange }: {
       ) : null}
       {kbOpen ? createPortal(
         <KnowledgeManagerModal onClose={() => setKbOpen(false)} />,
-        document.body,
-      ) : null}
-      {pluginLibOpen ? createPortal(
-        <PluginLibraryModal onUse={addPluginToolFromLibrary} onClose={() => setPluginLibOpen(false)} />,
         document.body,
       ) : null}
       {skillLibOpen ? createPortal(
@@ -4134,7 +4163,8 @@ function AgentForm({ data, onChange }: {
                   loading={loading}
                   onToggle={toggleTool}
                 />
-                <button type="button" className="wf-btn wf-btn--sm" onClick={() => setPluginLibOpen(true)}>
+                <button type="button" className="wf-btn wf-btn--sm" onClick={() => openSettingsModal({ tab: "plugins" })}
+                  title="到「工作台设置 → 插件库」管理插件">
                   <Settings size={13} /> 管理
                 </button>
               </div>

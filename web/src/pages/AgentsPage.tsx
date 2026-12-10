@@ -24,8 +24,15 @@ import { AgentSkillPicker } from "../features/workflow/agent/pickers/AgentSkillP
 import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKnowledgePicker";
 import { useSkillStore } from "../features/workflow/skills";
 import { useKnowledgeStore } from "../features/workflow/knowledge";
+import { useMcpStore, type McpServer } from "../features/workflow/mcp";
+import { useSubagentStore } from "../features/workflow/subagents";
+import { usePluginStore, savedDefaultsOf } from "../features/workflow/plugins";
+import { useSettingsModal } from "../store/settingsModal";
 import { createPortal } from "react-dom";
-import { KnowledgeManagerModal, SkillLibraryModal } from "../features/workflow/managers";
+import {
+  AgentMcpPicker, AgentPluginToolPicker, AgentSubagentPicker,
+  KnowledgeManagerModal, SkillLibraryModal,
+} from "../features/workflow/managers";
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
 import {
@@ -1057,11 +1064,34 @@ export function AgentDetailPage() {
   const kbBases = useKnowledgeStore((s) => s.bases);
   const kbLoading = useKnowledgeStore((s) => s.loading);
   const loadKb = useKnowledgeStore((s) => s.load);
+  // 工具白名单扩展：插件工具 / MCP 服务 / 子 Agent（数据源与工作台设置各库共享同一 store）
+  const plugins = usePluginStore((s) => s.plugins);
+  const pluginsLoading = usePluginStore((s) => s.loading);
+  const pluginsLoaded = usePluginStore((s) => s.loaded);
+  const loadPlugins = usePluginStore((s) => s.load);
+  const mcpServers = useMcpStore((s) => s.servers);
+  const mcpServersLoading = useMcpStore((s) => s.loading);
+  const mcpTools = useMcpStore((s) => s.tools);
+  const mcpToolErrors = useMcpStore((s) => s.toolErrors);
+  const mcpToolsLoading = useMcpStore((s) => s.toolsLoading);
+  const loadMcp = useMcpStore((s) => s.load);
+  const loadMcpTools = useMcpStore((s) => s.loadTools);
+  const subagents = useSubagentStore((s) => s.subagents);
+  const subagentsLoading = useSubagentStore((s) => s.loading);
+  const subagentsLoaded = useSubagentStore((s) => s.loaded);
+  const loadSubagents = useSubagentStore((s) => s.load);
+  // 「管理」按钮统一进工作台设置对应标签页
+  const openSettingsModal = useSettingsModal((s) => s.openModal);
+  // 插件工具参数覆盖的展开状态（token -> open）
+  const [paramOpen, setParamOpen] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     void loadSkills();
     void loadKb();
-  }, [loadSkills, loadKb]);
+    void loadPlugins();
+    void loadMcp();
+    void loadSubagents();
+  }, [loadSkills, loadKb, loadPlugins, loadMcp, loadSubagents]);
 
   // ---- / 选技能、@ 选工作区文件/文件夹：菜单过滤 + 惰性拉取 + 选中/移除 ----
   const filteredSkills = useMemo(() => {
@@ -1698,6 +1728,39 @@ export function AgentDetailPage() {
     patch({ knowledge_bases: [...next] });
   }
 
+  /** 插件工具参数覆盖（档案 tool_params）：空值 = 不覆盖，回退插件库默认参数 */
+  function setToolParam(token: string, field: string, value: string | boolean) {
+    if (!doc) return;
+    const cur = { ...(doc.tool_params ?? {}) };
+    const row = { ...(cur[token] ?? {}) };
+    if (value === "") delete row[field]; else row[field] = value;
+    if (Object.keys(row).length === 0) delete cur[token]; else cur[token] = row;
+    patch({ tool_params: cur });
+  }
+
+  function resetToolParams(token: string) {
+    if (!doc) return;
+    const cur = { ...(doc.tool_params ?? {}) };
+    delete cur[token];
+    patch({ tool_params: cur });
+  }
+
+  /** MCP 服务级勾选：勾选 = 启用该服务全部工具；取消 = 移除该服务全部工具 token */
+  async function toggleMcpServer(server: McpServer, checked: boolean) {
+    if (!doc) return;
+    let list = mcpTools[server.id];
+    if (checked && (!list || list.length === 0)) {
+      try { list = await loadMcpTools(server.id, true); } catch { list = []; }
+    }
+    const next = new Set(doc.tools);
+    for (const t of [...next]) {
+      const p = t.split(":");
+      if (p[0] === "mcp" && p[1] === server.id) next.delete(t);
+    }
+    if (checked) for (const t of list ?? []) next.add(`mcp:${server.id}:${t.name}`);
+    patch({ tools: [...next] });
+  }
+
   async function pickWorkspace() {
     try {
       const r = await sendCommand("dialog.pick_folder", { title: "选择 Agent 工作区" }, 600000);
@@ -2206,6 +2269,22 @@ export function AgentDetailPage() {
   const selectedTools = new Set(doc.tools);
   const selectedSkills = new Set(doc.skills);
   const selectedKnowledge = new Set(doc.knowledge_bases);
+  // 工具白名单里的三类扩展 token（后端 agent_service 解析，白名单原样生效）
+  const pluginTokens = doc.tools.filter((t) => t.startsWith("plugin:"));
+  const pluginRows = pluginTokens.map((token) => {
+    const [, pluginId, toolName] = token.split(":");
+    const plugin = plugins.find((p) => p.id === pluginId);
+    const tool = plugin?.tools.find((t) => t.name === toolName);
+    return { token, pluginId, toolName, plugin, tool };
+  });
+  const mcpTokens = doc.tools.filter((t) => t.startsWith("mcp:"));
+  const selectedMcpServerIds = new Set(
+    mcpTokens.map((t) => t.split(":")[1]).filter(Boolean),
+  );
+  const subagentTokens = doc.tools.filter((t) => t.startsWith("subagent:"));
+  const selectedSubagentIds = new Set(
+    subagentTokens.map((t) => t.slice("subagent:".length)).filter(Boolean),
+  );
   // 工作流驱动卡片：从应用级快照派生（关闭后按 request_id 隐藏，新运行重新展示）
   const wfCard = wfRun
     && wfRun.request_id !== wfDismissed
@@ -2433,6 +2512,291 @@ export function AgentDetailPage() {
                   );
                 })}
               </div>
+              {/* 插件工具：选择已安装插件的工具，可覆盖参数（档案 tool_params，优先于插件库默认参数） */}
+              <div className="wf-agent-tools__group">
+                <div className="wf-agent-tools__head">
+                  <div className="wf-agent-tools__title">插件工具</div>
+                  <div className="wf-agent-tools__headactions">
+                    <AgentPluginToolPicker
+                      plugins={plugins}
+                      selected={selectedTools}
+                      loading={pluginsLoading}
+                      onToggle={toggleTool}
+                    />
+                    <button
+                      type="button"
+                      className="wf-btn wf-btn--sm"
+                      title="管理插件库（导入 / 删除 / 配置默认参数）"
+                      onClick={() => openSettingsModal({ tab: "plugins" })}
+                    >
+                      <Settings size={13} /> 管理
+                    </button>
+                  </div>
+                </div>
+                {pluginRows.length === 0 ? (
+                  <div className="wf-agent-tools__empty">
+                    {pluginsLoading ? "正在读取插件…"
+                      : plugins.length === 0 ? "暂无插件，点击「管理」导入插件"
+                        : "尚未添加插件工具"}
+                  </div>
+                ) : pluginRows.map(({ token, pluginId, toolName, plugin, tool }) => {
+                  const missing = pluginsLoaded && (!plugin || !tool);
+                  const fields = tool?.inputs ?? [];
+                  const hasParams = !missing && fields.length > 0;
+                  const defaults = savedDefaultsOf(plugin, tool);
+                  const overrides = (doc.tool_params ?? {})[token] ?? {};
+                  const open = hasParams && Boolean(paramOpen[token]);
+                  return (
+                    <div className="wf-agent-pluginrow" key={token}>
+                      <div
+                        className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                        title={token}
+                      >
+                        {hasParams ? (
+                          <button
+                            type="button"
+                            className="wf-agent-tool__expand"
+                            title={open ? "收起参数" : "填写参数"}
+                            onClick={() => setParamOpen((cur) => ({ ...cur, [token]: !cur[token] }))}
+                          >
+                            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          </button>
+                        ) : <span />}
+                        <span className="wf-agent-tool__name">
+                          {plugin ? plugin.name : pluginId} · {tool ? (tool.label || tool.name) : toolName}
+                        </span>
+                        <span className="wf-agent-tool__desc">
+                          {missing ? "插件或工具已失效" : (tool?.description || toolName)}
+                        </span>
+                        <button
+                          type="button"
+                          className="wf-agent-tool__del"
+                          title="移除"
+                          onClick={() => toggleTool(token, false)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                      {open ? (
+                        <div className="wf-agent-tool__params">
+                          <div className="wf-varlist wf-varlist--plugin">
+                            <div className="wf-varlist__headers">
+                              <span>字段</span>
+                              <span>类型</span>
+                              <span>取值</span>
+                            </div>
+                            {fields.map((field) => {
+                              const hasOverride = Object.prototype.hasOwnProperty.call(overrides, field.name);
+                              const raw = hasOverride ? overrides[field.name]
+                                : Object.prototype.hasOwnProperty.call(defaults, field.name)
+                                  ? defaults[field.name] : field.default;
+                              let control;
+                              if (field.type === "boolean") {
+                                const current = raw === true || raw === "true" ? "true"
+                                  : raw === false || raw === "false" ? "false" : "";
+                                control = (
+                                  <select className="wf-input wf-input--sm" value={current}
+                                    onChange={(e) => setToolParam(token, field.name,
+                                      e.target.value === "" ? "" : e.target.value === "true")}>
+                                    <option value="">未设置</option>
+                                    <option value="true">true</option>
+                                    <option value="false">false</option>
+                                  </select>
+                                );
+                              } else if (field.type === "enum" && Array.isArray(field.options)) {
+                                control = (
+                                  <select className="wf-input wf-input--sm" value={String(raw ?? "")}
+                                    onChange={(e) => setToolParam(token, field.name, e.target.value)}>
+                                    <option value="">未设置</option>
+                                    {(field.options as unknown[]).map((o) => (
+                                      <option key={String(o)} value={String(o)}>{String(o)}</option>
+                                    ))}
+                                  </select>
+                                );
+                              } else {
+                                control = (
+                                  <input
+                                    className="wf-input wf-input--sm"
+                                    value={raw == null ? "" : String(raw)}
+                                    placeholder={field.description || `请输入 ${field.label || field.name}`}
+                                    onChange={(e) => setToolParam(token, field.name, e.target.value)}
+                                  />
+                                );
+                              }
+                              return (
+                                <div className="wf-varrow" key={field.name}>
+                                  <div className="wf-plugin-fieldname"
+                                    title={[field.name, field.description].filter(Boolean).join(" · ")}>
+                                    <span>{field.label || field.name}</span>
+                                    {field.required ? <span className="wf-req">必填</span> : null}
+                                  </div>
+                                  <span className="wf-plugin-type" title={field.type || "string"}>
+                                    {field.type || "string"}
+                                  </span>
+                                  {control}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div className="wf-agent-tool__paramactions">
+                            <span>仅当前 Agent 生效（优先于插件库默认参数）</span>
+                            <button
+                              type="button"
+                              className="wf-btn wf-btn--sm"
+                              onClick={() => resetToolParams(token)}
+                            >
+                              恢复默认
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* MCP 服务：勾选服务 = 启用其全部工具，再按需取消单个工具 */}
+          <section className="wf-ai-section">
+            <div className="wf-agent-tools__head">
+              <div className="wf-ai-section__head">MCP 服务 · 已选 {mcpTokens.length} 个工具</div>
+              <div className="wf-agent-tools__headactions">
+                <AgentMcpPicker
+                  servers={mcpServers}
+                  selected={selectedMcpServerIds}
+                  loading={mcpServersLoading}
+                  toolsLoading={mcpToolsLoading}
+                  onToggle={(server, checked) => void toggleMcpServer(server, checked)}
+                />
+                <button
+                  type="button"
+                  className="wf-btn wf-btn--sm"
+                  title="管理 MCP 服务（新增 / 编辑 / 删除）"
+                  onClick={() => openSettingsModal({ tab: "mcps" })}
+                >
+                  <Settings size={13} /> 管理
+                </button>
+              </div>
+            </div>
+            <div className="wf-field__hint">
+              在「管理」中维护 MCP 服务后，从下拉中选择要启用的服务；勾选服务会启用其全部工具，可再按需取消单个工具。
+            </div>
+            <div className="wf-agent-tools">
+              {mcpServers.length === 0 ? (
+                <div className="wf-agent-tools__empty">暂无 MCP 服务，点击「管理」添加</div>
+              ) : mcpTokens.length === 0 ? (
+                <div className="wf-agent-tools__empty">尚未添加 MCP 服务</div>
+              ) : [...selectedMcpServerIds].map((sid) => {
+                  const server = mcpServers.find((s) => s.id === sid);
+                  const list = mcpTools[sid];
+                  const err = mcpToolErrors[sid];
+                  const toolsOfServer = mcpTokens.filter((t) => t.split(":")[1] === sid);
+                  return (
+                    <div className="wf-agent-tools__plugin" key={sid}>
+                      <div className="wf-agent-tools__plugin-name" title={server?.description || server?.name || sid}>
+                        {server ? server.name : `服务已失效（${sid}）`}
+                        {server ? <span className="wf-agent-tools__transport">{server.transport}</span> : null}
+                        <button
+                          type="button"
+                          className="wf-agent-tools__load"
+                          disabled={!server}
+                          onClick={() => void loadMcpTools(sid, Boolean(list))}
+                        >
+                          {!server ? "服务已删除" : mcpToolsLoading[sid] ? "连接中…" : list ? "刷新工具" : "加载工具"}
+                        </button>
+                      </div>
+                      {err ? <div className="wf-agent-tools__empty">{err}</div> : null}
+                      {list && list.length === 0 && !err ? (
+                        <div className="wf-agent-tools__empty">该服务没有可用工具</div>
+                      ) : null}
+                      {(list ?? []).map((t) => {
+                        const value = `mcp:${sid}:${t.name}`;
+                        return (
+                          <label className="wf-agent-tool" key={value} title={t.description || t.name}>
+                            <input
+                              type="checkbox"
+                              checked={selectedTools.has(value)}
+                              onChange={(e) => toggleTool(value, e.target.checked)}
+                            />
+                            <span className="wf-agent-tool__name">{t.name}</span>
+                            <span className="wf-agent-tool__desc">{t.description || ""}</span>
+                          </label>
+                        );
+                      })}
+                      {/* 工具列表未加载时的已选 token 也可见（按名称展示） */}
+                      {(!list || list.length === 0) && toolsOfServer.length > 0 ? toolsOfServer.map((value) => (
+                        <label className="wf-agent-tool" key={value} title={value}>
+                          <input
+                            type="checkbox"
+                            checked
+                            onChange={() => {}}
+                          />
+                          <span className="wf-agent-tool__name">{value.split(":")[2]}</span>
+                          <span className="wf-agent-tool__desc">工具列表未加载，可点击上方「加载工具」</span>
+                        </label>
+                      )) : null}
+                    </div>
+                  );
+                })}
+            </div>
+          </section>
+
+          {/* 子 Agent：主 Agent 通过工具委派任务，结果只回传摘要 */}
+          <section className="wf-ai-section">
+            <div className="wf-agent-tools__head">
+              <div className="wf-ai-section__head">子 Agent · 已选 {selectedSubagentIds.size}</div>
+              <div className="wf-agent-tools__headactions">
+                <AgentSubagentPicker
+                  subagents={subagents}
+                  selected={selectedSubagentIds}
+                  loading={subagentsLoading}
+                  onToggle={(id, checked) => toggleTool(`subagent:${id}`, checked)}
+                />
+                <button
+                  type="button"
+                  className="wf-btn wf-btn--sm"
+                  title="管理子 Agent（新增 / 编辑 / 删除）"
+                  onClick={() => openSettingsModal({ tab: "subagents" })}
+                >
+                  <Settings size={13} /> 管理
+                </button>
+              </div>
+            </div>
+            <div className="wf-field__hint">
+              在「管理」中维护子 Agent 后选择启用；Agent 通过工具把任务委派给子 Agent，结果只回传摘要。子 Agent 默认继承主 Agent 的工具（不包含其他子 Agent）。
+            </div>
+            <div className="wf-agent-tools">
+              {selectedSubagentIds.size === 0 ? (
+                <div className="wf-agent-tools__empty">尚未添加子 Agent</div>
+              ) : [...selectedSubagentIds].map((id) => {
+                  const config = subagents.find((s) => s.id === id);
+                  const missing = subagentsLoaded && !config;
+                  return (
+                    <div
+                      key={id}
+                      className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                      title={id}
+                    >
+                      <span className="wf-agent-tool__name">
+                        {config ? config.name : `子 Agent 已失效（${id}）`}
+                      </span>
+                      <span className="wf-agent-tool__desc">
+                        {missing
+                          ? "请到「管理」中重新创建或移除"
+                          : (config?.description || config?.model || id)}
+                      </span>
+                      <button
+                        type="button"
+                        className="wf-agent-tool__del"
+                        title="移除"
+                        onClick={() => toggleTool(`subagent:${id}`, false)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
             </div>
           </section>
 

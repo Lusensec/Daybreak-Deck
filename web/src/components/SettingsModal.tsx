@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
-import { KnowledgeManagerModal, SkillLibraryModal, McpManagerModal, SubagentManagerModal } from "../features/workflow/managers";
+import { KnowledgeManagerModal, SkillLibraryModal, McpManagerModal, SubagentManagerModal, PluginLibraryModal } from "../features/workflow/managers";
 import { AboutDialog } from "./AboutDialog";
 import { ToolIcon } from "./ToolIcon";
 import { useToast } from "./toast";
@@ -18,9 +18,9 @@ import { useDraggable } from "../hooks/useDraggable";
 import { useResize } from "../hooks/useResize";
 import "./SettingsModal.css";
 
-export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "update";
+export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "update";
 
-const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents"]);
+const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins"]);
 
 type LlmConfig = {
   provider: string;
@@ -921,7 +921,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   }
 
   async function copyMcpConfig() {
-    const endpoint = mcp?.endpoint || "http://127.0.0.1:8765/api/mcp";
+    const endpoint = mcp?.endpoint || "http://127.0.0.1:48765/api/mcp";
     const token = mcp?.token || "";
     const text = JSON.stringify({
       mcpServers: {
@@ -951,6 +951,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "mcps", label: "MCP 服务器", icon: PlugZap },
     { key: "knowledge", label: "知识库", icon: FolderOpen },
     { key: "subagents", label: "子 Agent", icon: Bot },
+    { key: "plugins", label: "插件库", icon: Package },
     { key: "update", label: "更新检查", icon: Download },
   ];
 
@@ -1158,7 +1159,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     </div>
                     <div className="settings-row__ctrl settings-url">
                       <code className="net-addr">
-                        http://{networkInfo?.ips?.[0] || "127.0.0.1"}:{networkInfo?.port ?? 8765}/
+                        http://{networkInfo?.ips?.[0] || "127.0.0.1"}:{networkInfo?.port ?? 48765}/
                       </code>
                       <button
                         className="form-btn"
@@ -1183,7 +1184,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   把工作台内置浏览器暴露给支持 HTTP MCP 的 AI 客户端。服务仅监听 127.0.0.1，请求需携带下方 token。
                 </p>
                 <div className="mcp-box">
-                  <div><span>端点</span><code>{mcp?.endpoint || "http://127.0.0.1:8765/api/mcp"}</code></div>
+                  <div><span>端点</span><code>{mcp?.endpoint || "http://127.0.0.1:48765/api/mcp"}</code></div>
                   <div><span>Token</span><code>{mcp?.token || "（连接桥接后显示）"}</code></div>
                   <div><span>工具</span><span>{mcp?.tool_count ?? mcp?.tools?.length ?? 0} 个浏览器工具</span></div>
                 </div>
@@ -1821,6 +1822,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           {tab === "mcps" ? <McpManagerModal embedded onClose={() => {}} /> : null}
           {tab === "knowledge" ? <KnowledgeManagerModal embedded /> : null}
           {tab === "subagents" ? <SubagentManagerModal embedded onClose={() => {}} /> : null}
+          {/* 插件库：本地导入 + 已安装管理（设置内嵌模式无「使用」按钮，导入/删除/配置默认参数） */}
+          {tab === "plugins" ? <PluginLibraryModal embedded /> : null}
 
           {/* ================= 更新设置（GitHub 检查更新 + 工作台介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}

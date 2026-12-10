@@ -191,7 +191,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _cors(self) -> None:
-        # dev（vite 5173 → 8765）跨源需要；仅监听 127.0.0.1，无外部可达面
+        # dev（vite 5173 → 48765）跨源需要；仅监听 127.0.0.1，无外部可达面
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Bridge-Token")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")

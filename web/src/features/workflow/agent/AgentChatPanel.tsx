@@ -4,18 +4,26 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  Loader2, ArrowUp, Bot, Brain, Check, ChevronDown, Eye, Paperclip, ShieldCheck,
-  Sparkles, Trash2, Wand2, Workflow as WorkflowIcon, X, Zap,
+  Loader2, ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, Eye, Paperclip,
+  ShieldCheck, Sparkles, Trash2, Wand2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
-import { sendCommand, uploadAgentFile, type AgentUploadFile } from "../../../services/ws";
+import {
+  genId, sendCommand, subscribeEvent, uploadAgentFile, type AgentUploadFile,
+} from "../../../services/ws";
+import { Markdown } from "../../chat/Markdown";
 import { normalizeWorkflow, useWorkflowStore, type Workflow } from "../store";
-import { clampAgentWidth, readWorkflowUiPrefs, updateWorkflowUiPrefs } from "../uiPrefs";
+import {
+  clampAgentWidth, clampPanelOffset, readWorkflowLayout,
+  readWorkflowUiPrefs, updateWorkflowLayout, updateWorkflowUiPrefs,
+} from "../uiPrefs";
 import { useSkillStore } from "../skills";
 import { useKnowledgeStore } from "../knowledge";
 import { AgentProposalCard } from "./AgentProposalCard";
 import { AgentSkillPicker } from "./pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "./pickers/AgentKnowledgePicker";
-import type { AgentMode, AgentProposal, ChatMessage } from "./types";
+import type {
+  AgentMode, AgentProposal, AgentThinkingItem, AgentTimelineItem, AgentToolItem, ChatMessage,
+} from "./types";
 import "./AgentChatPanel.css";
 
 interface Suggestion {
@@ -91,6 +99,95 @@ const AGENT_MODES: AgentModeOption[] = [
 
 function modeOption(mode: AgentMode): AgentModeOption {
   return AGENT_MODES.find((m) => m.value === mode) ?? AGENT_MODES[1];
+}
+
+/** 画布 Agent 工具名 → 展示文案 */
+const AGENT_TOOL_LABELS: Record<string, string> = {
+  get_workflow: "读取画布",
+  get_node_schema: "读取节点说明",
+  add_node: "添加节点",
+  update_node: "修改节点",
+  delete_node: "删除节点",
+  connect_nodes: "连接节点",
+  disconnect_nodes: "断开连线",
+  set_variables: "设置变量",
+  auto_layout: "自动布局",
+  validate_draft: "校验草稿",
+  finish_proposal: "生成修改建议",
+};
+
+function toolLabelOf(name: string): string {
+  return AGENT_TOOL_LABELS[name] || name;
+}
+
+/** 思考块：流式中显示"思考中"，结束后折叠为"思考完成"，点击展开正文 */
+function AgentThinkingRow({ item, open, onToggle }: {
+  item: AgentThinkingItem;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className={"wf-agent__think" + (open ? " is-open" : "")}>
+      <button type="button" className="wf-agent__think-head" onClick={onToggle} aria-expanded={open}>
+        <Brain size={12} />
+        <span className="wf-agent__think-title">{item.finished ? "思考完成" : "思考中…"}</span>
+        {!item.finished ? <Loader2 size={11} className="spin" /> : null}
+        <ChevronRight size={12} className={"wf-agent__chev" + (open ? " is-open" : "")} />
+      </button>
+      {open && item.text ? <div className="wf-agent__think-body">{item.text}</div> : null}
+    </div>
+  );
+}
+
+/** 工具行：点击展开参数与结果摘要 */
+function AgentToolRow({ item, open, onToggle }: {
+  item: AgentToolItem;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className={
+      "wf-agent__tool"
+      + (open ? " is-open" : "")
+      + (item.status === "error" ? " is-error" : "")
+    }>
+      <button type="button" className="wf-agent__tool-head" onClick={onToggle} aria-expanded={open}>
+        {item.status === "running"
+          ? <Loader2 size={11} className="spin" />
+          : item.status === "error"
+            ? <XCircle size={11} />
+            : <Check size={11} />}
+        <Wrench size={11} className="wf-agent__tool-wrench" />
+        <span className="wf-agent__tool-name">{toolLabelOf(item.name)}</span>
+        <span className="wf-agent__tool-sub">
+          {item.status === "running" ? "执行中…" : item.status === "error" ? "失败" : "完成"}
+        </span>
+        <ChevronRight size={12} className={"wf-agent__chev" + (open ? " is-open" : "")} />
+      </button>
+      {open ? (
+        <div className="wf-agent__tool-body">
+          {item.args ? (
+            <div className="wf-agent__tool-field">
+              <span className="wf-agent__tool-label">参数</span>
+              <pre className="wf-agent__tool-pre">{item.args}</pre>
+            </div>
+          ) : null}
+          {item.error ? (
+            <div className="wf-agent__tool-field">
+              <span className="wf-agent__tool-label">错误</span>
+              <pre className="wf-agent__tool-pre">{item.error}</pre>
+            </div>
+          ) : null}
+          {item.result ? (
+            <div className="wf-agent__tool-field">
+              <span className="wf-agent__tool-label">结果</span>
+              <pre className="wf-agent__tool-pre">{item.result}</pre>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function normalizeMode(value: unknown): AgentMode {
@@ -234,6 +331,14 @@ export function AgentChatPanel({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  // 流式输出：正文按帧合并后渲染；思考/工具进度进过程时间线（结束后随消息保留）
+  const [liveText, setLiveText] = useState("");
+  const [liveStatus, setLiveStatus] = useState("");
+  const [liveTimeline, setLiveTimeline] = useState<AgentTimelineItem[]>([]);
+  const [liveExpanded, setLiveExpanded] = useState<Record<string, boolean>>({});
+  const liveBufRef = useRef("");
+  const liveTimelineRef = useRef<AgentTimelineItem[]>([]);
+  const liveRafRef = useRef<number | null>(null);
   const [error, setError] = useState("");
   const [busyProposal, setBusyProposal] = useState("");
   const [applied, setApplied] = useState<Record<string, { snapshotId: string }>>({});
@@ -252,7 +357,10 @@ export function AgentChatPanel({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const sessionRef = useRef<string>(newSessionId());
   const [width, setWidth] = useState(() => readWorkflowUiPrefs().agentWidth);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [offset, setOffset] = useState(() => readWorkflowLayout(workflowId).agentOffset);
+  const offsetRef = useRef(offset);
+  const rootRef = useRef<HTMLElement | null>(null);
+  offsetRef.current = offset;
   const [attachments, setAttachments] = useState<AgentUploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [attachError, setAttachError] = useState("");
@@ -287,7 +395,7 @@ export function AgentChatPanel({
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, sending, error]);
+  }, [messages, sending, error, liveText]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -429,21 +537,55 @@ export function AgentChatPanel({
     const maxDx = c.right - 4 - a.right;
     const minDy = c.top + 4 - a.top;
     const maxDy = c.bottom - 4 - a.bottom;
+    let finalOffset = base;
     const onMove = (ev: PointerEvent) => {
-      setOffset({
+      finalOffset = {
         x: Math.min(maxDx, Math.max(minDx, base.x + (ev.clientX - startX))),
         y: Math.min(maxDy, Math.max(minDy, base.y + (ev.clientY - startY))),
-      });
+      };
+      offsetRef.current = finalOffset;
+      setOffset(finalOffset);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       document.body.classList.remove("wf-moving");
+      if (finalOffset.x !== base.x || finalOffset.y !== base.y) {
+        updateWorkflowLayout(workflowId, { agentOffset: finalOffset });
+      }
     };
     document.body.classList.add("wf-moving");
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
+
+  /** 恢复的面板位置可能来自更大的窗口；挂载 / 画布尺寸变化时夹回画布内并落盘 */
+  useEffect(() => {
+    let raf = 0;
+    const apply = () => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => {
+        const el = rootRef.current;
+        const canvas = el?.parentElement;
+        if (!el || !canvas) return;
+        const cur = offsetRef.current;
+        const next = clampPanelOffset(cur, el, canvas);
+        if (next.x === cur.x && next.y === cur.y) return;
+        offsetRef.current = next;
+        setOffset(next);
+        updateWorkflowLayout(workflowId, { agentOffset: next });
+      });
+    };
+    apply();
+    window.addEventListener("resize", apply);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
+    if (ro && rootRef.current?.parentElement) ro.observe(rootRef.current.parentElement);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener("resize", apply);
+      ro?.disconnect();
+    };
+  }, [workflowId]);
 
   /** 拖拽左侧边界调宽：向右拖变窄，向左拖变宽 */
   function startResize(e: ReactPointerEvent<HTMLDivElement>) {
@@ -465,6 +607,40 @@ export function AgentChatPanel({
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
+
+  // —— 流式输出缓冲：SSE 每帧先累积到 ref，rAF 合帧后再 setState ——
+  const flushLiveText = () => {
+    liveRafRef.current = null;
+    setLiveText(liveBufRef.current);
+  };
+  const scheduleLiveFlush = () => {
+    if (liveRafRef.current == null) {
+      liveRafRef.current = window.requestAnimationFrame(flushLiveText);
+    }
+  };
+  /** 过程项原地更新后拷贝数组与元素，触发重渲染 */
+  const mutateTimeline = (mutate: (items: AgentTimelineItem[]) => void) => {
+    mutate(liveTimelineRef.current);
+    setLiveTimeline(liveTimelineRef.current.map((item) => ({ ...item })));
+  };
+  const clearLive = () => {
+    if (liveRafRef.current != null) {
+      window.cancelAnimationFrame(liveRafRef.current);
+      liveRafRef.current = null;
+    }
+    liveBufRef.current = "";
+    liveTimelineRef.current = [];
+    setLiveText("");
+    setLiveStatus("");
+    setLiveTimeline([]);
+    setLiveExpanded({});
+  };
+  /** 历史消息里过程项的展开/收起 */
+  const toggleMessageTimeline = (index: number, key: string) => {
+    setMessages((cur) => cur.map((msg, i) => (i === index
+      ? { ...msg, expanded: { ...msg.expanded, [key]: !msg.expanded?.[key] } }
+      : msg)));
+  };
 
   async function send(text?: string) {
     const content = String(text ?? input).trim();
@@ -493,6 +669,79 @@ export function AgentChatPanel({
       skills: [...prefs.skills],
       knowledge_bases: [...prefs.knowledge_bases],
     };
+    // 流式通道：后端按 request_id 广播 workflow.agent.delta/reasoning/step
+    const requestId = genId();
+    clearLive();
+    const isThisRun = (p: Record<string, unknown>) =>
+      String(p.request_id ?? "") === requestId;
+    const unsubs = [
+      subscribeEvent("workflow.agent.delta", (p) => {
+        if (!isThisRun(p)) return;
+        const chunk = String(p.text ?? "");
+        if (!chunk) return;
+        // 正文开始输出 → 本轮思考结束（折叠为"思考完成"）
+        if (liveTimelineRef.current.some((i) => i.kind === "thinking" && !i.finished)) {
+          mutateTimeline((items) => items.forEach((i) => {
+            if (i.kind === "thinking") i.finished = true;
+          }));
+        }
+        liveBufRef.current += chunk;
+        scheduleLiveFlush();
+      }),
+      subscribeEvent("workflow.agent.reasoning", (p) => {
+        if (!isThisRun(p)) return;
+        const text = String(p.text ?? "");
+        if (!text) return;
+        const round = Number(p.round ?? 1);
+        const key = `th-${round}`;
+        mutateTimeline((items) => {
+          const found = items.find((i) => i.key === key);
+          if (found && found.kind === "thinking") {
+            found.text += text;
+          } else {
+            items.push({ key, kind: "thinking", round, text, finished: false });
+          }
+        });
+        setLiveStatus("正在思考…");
+      }),
+      subscribeEvent("workflow.agent.step", (p) => {
+        if (!isThisRun(p)) return;
+        const event = String(p.event ?? "");
+        const round = Number(p.round ?? 1);
+        if (event === "round_start") {
+          setLiveStatus(`第 ${round} 轮思考…`);
+        } else if (event === "tool_start") {
+          const name = String(p.name ?? "工具");
+          mutateTimeline((items) => {
+            items.forEach((i) => { if (i.kind === "thinking") i.finished = true; });
+            items.push({
+              key: `tool-${round}-${items.length}`,
+              kind: "tool",
+              round,
+              name,
+              status: "running",
+              args: typeof p.args === "string" ? p.args : undefined,
+            });
+          });
+          setLiveStatus(`正在调用 ${toolLabelOf(name)}…`);
+        } else if (event === "tool_end") {
+          const name = String(p.name ?? "工具");
+          const errText = String(p.error ?? "");
+          mutateTimeline((items) => {
+            for (let i = items.length - 1; i >= 0; i -= 1) {
+              const item = items[i];
+              if (item.kind === "tool" && item.name === name && item.status === "running") {
+                item.status = errText ? "error" : "done";
+                item.error = errText || undefined;
+                if (typeof p.result === "string") item.result = p.result;
+                break;
+              }
+            }
+          });
+          setLiveStatus(errText ? `工具 ${toolLabelOf(name)} 执行失败` : `工具 ${toolLabelOf(name)} 已完成`);
+        }
+      }),
+    ];
     try {
       const r = await sendCommand(
         "workflow.agent.chat",
@@ -500,6 +749,7 @@ export function AgentChatPanel({
           // 后端新旧字段名并存：id 兼容当前实现，workflow_id 为新约定
           id: workflowId,
           workflow_id: workflowId,
+          request_id: requestId,
           session_id: sessionRef.current,
           message: content,
           options,
@@ -541,15 +791,23 @@ export function AgentChatPanel({
         : proposal && prefs.mode !== "read"
           ? "我整理了一份修改建议，请确认后应用。"
           : "（模型没有返回内容，请重试）";
+      // 过程随消息保留：思考块统一置为完成，工具行保持最终状态
+      const timeline = liveTimelineRef.current.map((item) => (
+        item.kind === "thinking" ? { ...item, finished: true } : { ...item }
+      ));
       setMessages((cur) => [...cur, {
         role: "assistant",
         content: reply || fallback,
         proposal,
+        timeline: timeline.length ? timeline : undefined,
+        expanded: {},
       }]);
       if (sentAttachments.length) setAttachments([]);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      unsubs.forEach((fn) => fn());
+      clearLive();
       setSending(false);
     }
   }
@@ -625,6 +883,7 @@ export function AgentChatPanel({
 
   return (
     <aside
+      ref={rootRef}
       className="wf-agent"
       style={{
         width,
@@ -737,7 +996,30 @@ export function AgentChatPanel({
                   <span className="wf-agent__avatar"><Sparkles size={12} /></span>
                 ) : null}
                 <div className="wf-agent__msg-body">
-                  <div className="wf-agent__bubble">{msg.content}</div>
+                  {msg.role === "assistant" && msg.timeline?.length ? (
+                    <div className="wf-agent__timeline">
+                      {msg.timeline.map((item) => (item.kind === "thinking" ? (
+                        <AgentThinkingRow
+                          key={item.key}
+                          item={item}
+                          open={Boolean(msg.expanded?.[item.key])}
+                          onToggle={() => toggleMessageTimeline(index, item.key)}
+                        />
+                      ) : (
+                        <AgentToolRow
+                          key={item.key}
+                          item={item}
+                          open={Boolean(msg.expanded?.[item.key])}
+                          onToggle={() => toggleMessageTimeline(index, item.key)}
+                        />
+                      )))}
+                    </div>
+                  ) : null}
+                  <div className="wf-agent__bubble">
+                    {msg.role === "assistant"
+                      ? <Markdown>{msg.content}</Markdown>
+                      : msg.content}
+                  </div>
                   {msg.role === "user" && msg.attachmentNames?.length ? (
                     <div className="wf-agent__msg-attachments">
                       {msg.attachmentNames.map((name, i) => (
@@ -767,13 +1049,45 @@ export function AgentChatPanel({
             {sending ? (
               <div className="wf-agent__msg wf-agent__msg--assistant">
                 <span className="wf-agent__avatar"><Sparkles size={12} /></span>
-                <div className="wf-agent__bubble wf-agent__bubble--thinking">
-                  <Loader2 size={13} className="spin" />{" "}
-                  {prefs.mode === "read"
-                    ? "正在分析画布…"
-                    : prefs.mode === "auto"
-                      ? "正在分析并执行修改…"
-                      : "正在分析画布并生成建议…"}
+                <div className="wf-agent__msg-body">
+                  {liveTimeline.length ? (
+                    <div className="wf-agent__timeline">
+                      {liveTimeline.map((item) => (item.kind === "thinking" ? (
+                        <AgentThinkingRow
+                          key={item.key}
+                          item={item}
+                          open={Boolean(liveExpanded[item.key])}
+                          onToggle={() => setLiveExpanded((cur) => ({
+                            ...cur, [item.key]: !cur[item.key],
+                          }))}
+                        />
+                      ) : (
+                        <AgentToolRow
+                          key={item.key}
+                          item={item}
+                          open={Boolean(liveExpanded[item.key])}
+                          onToggle={() => setLiveExpanded((cur) => ({
+                            ...cur, [item.key]: !cur[item.key],
+                          }))}
+                        />
+                      )))}
+                    </div>
+                  ) : null}
+                  {liveText ? (
+                    <div className="wf-agent__bubble wf-agent__bubble--streaming">
+                      <Markdown>{liveText}</Markdown>
+                      <span className="wf-agent__stream-cursor" aria-hidden="true" />
+                    </div>
+                  ) : (
+                    <div className="wf-agent__bubble wf-agent__bubble--thinking">
+                      <Loader2 size={13} className="spin" />{" "}
+                      {liveStatus || (prefs.mode === "read"
+                        ? "正在分析画布…"
+                        : prefs.mode === "auto"
+                          ? "正在分析并执行修改…"
+                          : "正在分析画布并生成建议…")}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : null}

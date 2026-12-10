@@ -64,7 +64,7 @@ export function subscribeEvent(type: string, handler: EventHandler): () => void 
 
 /** 桥接基址：生产（webview 同源托管）用相对路径；dev（vite 5173）指向本地桥接端口 */
 const BRIDGE_ORIGIN = import.meta.env.DEV
-  ? ((import.meta.env.VITE_BRIDGE_URL as string | undefined) ?? "http://127.0.0.1:8765")
+  ? ((import.meta.env.VITE_BRIDGE_URL as string | undefined) ?? "http://127.0.0.1:48765")
   : "";
 
 let _token = "";

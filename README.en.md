@@ -6,7 +6,7 @@ Daybreak Deck brings local tools, web entries, scripts, workflows, and AI agents
 
 [中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-v3.1.45-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
+[![Version](https://img.shields.io/badge/version-v3.1.46-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](web/)
@@ -83,7 +83,7 @@ pip install -r requirements.txt
 python run_bridge.py
 ```
 
-Starts the service on `127.0.0.1:8765` and opens the native window. On first launch, a default `config/` is created next to the executable or script.
+Starts the service on `127.0.0.1:48765` and opens the native window. On first launch, a default `config/` is created next to the executable or script.
 
 ### Option 2: Development mode (hot reload)
 
@@ -105,7 +105,7 @@ pnpm dev
 python run_bridge.py --service
 ```
 
-Opens `http://127.0.0.1:8765/` by default. You can copy the URL to other devices on your LAN (no authentication by default).
+Opens `http://127.0.0.1:48765/` by default. You can copy the URL to other devices on your LAN (no authentication by default).
 
 ## Project Layout
 

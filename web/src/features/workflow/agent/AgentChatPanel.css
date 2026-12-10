@@ -342,6 +342,124 @@ body.wf-moving .wf-agent__head {
   color: var(--muted);
 }
 
+/* 流式输出：正文交给 Markdown 渲染，重置 pre-wrap 避免块级元素间多余空行 */
+.wf-agent__bubble--streaming {
+  display: block;
+}
+.wf-agent__bubble .chat-md {
+  white-space: normal;
+}
+.wf-agent__stream-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 13px;
+  margin-left: 2px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--accent);
+  animation: wf-agent-blink 1s steps(1) infinite;
+}
+@keyframes wf-agent-blink {
+  50% { opacity: 0; }
+}
+
+/* ===== 运行过程时间线：思考块 / 工具行（可展开收起） ===== */
+.wf-agent__timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wf-agent__think,
+.wf-agent__tool {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.wf-agent__think-head,
+.wf-agent__tool-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.wf-agent__think-head:hover,
+.wf-agent__tool-head:hover {
+  background: var(--heading-active);
+  color: var(--text);
+}
+
+.wf-agent__think-title { color: var(--muted); }
+.wf-agent__think.is-open .wf-agent__think-title { color: var(--text); }
+
+.wf-agent__tool-name { color: var(--text); }
+.wf-agent__tool-sub {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.wf-agent__think-head .wf-agent__chev { margin-left: auto; }
+.wf-agent__chev {
+  flex: 0 0 auto;
+  transition: transform 0.12s;
+}
+.wf-agent__chev.is-open { transform: rotate(90deg); }
+
+.wf-agent__think-body {
+  max-height: 220px;
+  overflow: auto;
+  padding: 6px 9px 8px;
+  border-top: 1px solid var(--border);
+  color: var(--text-2, var(--muted));
+  font-size: 11.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.wf-agent__tool.is-error { border-color: color-mix(in srgb, var(--error) 45%, var(--border)); }
+.wf-agent__tool.is-error .wf-agent__tool-sub { color: var(--error); }
+
+.wf-agent__tool-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 9px 8px;
+  border-top: 1px solid var(--border);
+}
+.wf-agent__tool-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.wf-agent__tool-label { color: var(--muted); font-size: 10.5px; }
+.wf-agent__tool-pre {
+  margin: 0;
+  max-height: 160px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text, #222) 6%, transparent);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .wf-agent__error {
   padding: 8px 10px;
   border: 1px solid var(--error);

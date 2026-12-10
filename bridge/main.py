@@ -2,7 +2,7 @@
 
 目标态：
   Python 单进程内
-  ├─ ThreadingHTTPServer (thread) 127.0.0.1:8765   ← 标准库，无 FastAPI/uvicorn/WebSocket
+  ├─ ThreadingHTTPServer (thread) 127.0.0.1:48765   ← 标准库，无 FastAPI/uvicorn/WebSocket
   │   ├─ /api/rpc    命令请求-响应（token 鉴权）
   │   ├─ /api/events SSE 事件推送（menu.changed / settings.changed / shortcut.changed）
   │   └─ /*          web/dist 静态资源 + SPA 兜底
@@ -76,8 +76,8 @@ from . import skill_service
 from . import skill_market
 from .tray import start_tray
 
-# ---- 端口探测（8765..8770）----
-_BASE_PORT = 8765
+# ---- 端口探测（48765..48770）：五端口段避开常见的 8xxx 服务段，降低与本机/局域网程序的冲突概率 ----
+_BASE_PORT = 48765
 _MAX_RETRY = 5
 _ACTIVE_PORT = _BASE_PORT  # 实际监听端口（start_bridge 写入；mcp.info 拼接端点）
 # v3.1.28：当前 HTTP 服务实例 + 监听地址（network_share 切换时 _restart_http_server 重建）
@@ -373,14 +373,26 @@ def _register_builtin_commands() -> None:
 
     async def _workflow_agent_chat(p, _ws) -> dict:
         # 模型调用可能持续数十秒：不占全局写锁（见 server.UNTETHERED_COMMANDS）
+        request_id = str(p.get("request_id") or uuid.uuid4().hex)
+        workflow_id = str(p.get("id", ""))
+
+        def _sink(event: str, payload: dict) -> None:
+            # 在工作线程中调用；_bus.emit 已做线程安全投递
+            _bus.emit(f"workflow.agent.{event}", {
+                "request_id": request_id,
+                "workflow_id": workflow_id,
+                **payload,
+            })
+
         try:
             result = await asyncio.to_thread(
                 workflow_agent_service.agent_chat,
-                str(p.get("id", "")),
+                workflow_id,
                 str(p.get("message", "")),
                 str(p.get("session_id", "")),
                 p.get("options"),
                 p.get("attachments"),
+                _sink,
             )
         except workflow_chat_service.WorkflowChatError as e:
             raise BridgeError(e.code, e.message) from None

@@ -406,58 +406,7 @@ body.agents-resizing {
   flex: 0 0 auto;
 }
 
-/* ===== 对话 Markdown 渲染（.chat-md，用户与助手消息共用） ===== */
-.chat-md {
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-.chat-md > :first-child { margin-top: 0; }
-.chat-md > :last-child { margin-bottom: 0; }
-
-.chat-md p {
-  margin: 0 0 8px;
-}
-
-.chat-md h1, .chat-md h2, .chat-md h3, .chat-md h4 {
-  margin: 12px 0 6px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.chat-md h1 { font-size: 1.25em; }
-.chat-md h2 { font-size: 1.15em; }
-.chat-md h3 { font-size: 1.05em; }
-
-.chat-md ul, .chat-md ol {
-  margin: 0 0 8px;
-  padding-left: 20px;
-}
-
-.chat-md li { margin: 2px 0; }
-
-.chat-md code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--text, #222) 8%, transparent);
-  font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.9em;
-}
-
-.chat-md pre {
-  margin: 0 0 8px;
-  padding: 8px 10px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--text, #222) 7%, transparent);
-  overflow-x: auto;
-}
-
-.chat-md pre code {
-  padding: 0;
-  background: none;
-  font-size: 12px;
-  line-height: 1.6;
-}
+/* 通用 Markdown 样式已抽到 features/chat/Markdown.css（由 Markdown 组件自带） */
 
 /* 工作流驱动 Agent 的实时运行卡片（不依赖本地 send） */
 .agents-chat__wf-live {

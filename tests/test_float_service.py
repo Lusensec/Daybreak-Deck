@@ -66,7 +66,7 @@ def fake_webview(monkeypatch):
 def _enable(monkeypatch, emit=None):
     monkeypatch.setattr(bmain, "_WINDOWED_UI", True)
     monkeypatch.setattr(fs, "_WINDOWED_GETTER", lambda: True)
-    monkeypatch.setattr(fs, "_PORT_GETTER", lambda: 8765)
+    monkeypatch.setattr(fs, "_PORT_GETTER", lambda: 48765)
     monkeypatch.setattr(bmain, "_active_window", lambda: object())
     monkeypatch.setattr(bmain, "window_rect",
                         lambda: {"x": 100, "y": 50, "width": 1200, "height": 800})
@@ -108,7 +108,7 @@ def test_create_fixed_menu_uses_root_route(monkeypatch, fake_webview):
     _enable(monkeypatch)
     fs.create("首页", "首页", "menu", "首页", "首页", 30, 30, 600, 400)
     cap = fake_webview[0]
-    assert cap["url"].startswith("http://127.0.0.1:8765/?")
+    assert cap["url"].startswith("http://127.0.0.1:48765/?")
     assert cap["kwargs"]["width"] == 600 and cap["kwargs"]["height"] == 400
 
 

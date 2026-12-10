@@ -28,4 +28,4 @@ cd dist
 zip "../Daybreak-Deck-v${VER}-linux-x64.zip" DaybreakDeck
 cd ..
 ls -la dist
-echo "完成：dist/DaybreakDeck（运行 ./DaybreakDeck，浏览器打开 http://127.0.0.1:8765/）"
+echo "完成：dist/DaybreakDeck（运行 ./DaybreakDeck，浏览器打开 http://127.0.0.1:48765/）"

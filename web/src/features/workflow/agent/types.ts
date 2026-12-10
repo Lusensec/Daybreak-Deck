@@ -35,10 +35,37 @@ export interface AgentProposal {
   auto_apply_error?: string;
 }
 
+/** 运行过程项：思考块（可展开正文） */
+export interface AgentThinkingItem {
+  key: string;
+  kind: "thinking";
+  round: number;
+  text: string;
+  finished: boolean;
+}
+
+/** 运行过程项：工具行（可展开参数/结果） */
+export interface AgentToolItem {
+  key: string;
+  kind: "tool";
+  round: number;
+  name: string;
+  status: "running" | "done" | "error";
+  args?: string;
+  result?: string;
+  error?: string;
+}
+
+export type AgentTimelineItem = AgentThinkingItem | AgentToolItem;
+
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   /** 用户消息携带的附件文件名（仅用于展示） */
   attachmentNames?: string[];
   proposal?: AgentProposal;
+  /** 运行过程（思考 / 工具），结束后仍保留在消息中供回看 */
+  timeline?: AgentTimelineItem[];
+  /** 各过程项的展开状态（key 为过程项 key） */
+  expanded?: Record<string, boolean>;
 }

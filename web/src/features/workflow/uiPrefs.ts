@@ -82,3 +82,91 @@ export function updateWorkflowUiPrefs(patch: Partial<WorkflowUiPrefs>): Workflow
   writeWorkflowUiPrefs(next);
   return next;
 }
+
+/* ------------------------------------------------------------------ *
+ * 按工作流的浮层面板位置：详情框 / Agent 框的拖拽坐标。
+ * 与上面的全局偏好分开存（每个工作流一套布局），刷新/重开恢复。
+ * ------------------------------------------------------------------ */
+
+export type WorkflowPanelLayout = {
+  propsOffset: { x: number; y: number };
+  agentOffset: { x: number; y: number };
+};
+
+const LAYOUT_KEY = "daybreak.workflow.layouts.v1";
+type LayoutStore = Record<string, Partial<WorkflowPanelLayout>>;
+
+function readLayoutStore(): LayoutStore {
+  try {
+    const raw = localStorage.getItem(LAYOUT_KEY);
+    if (!raw) return {};
+    const data = JSON.parse(raw);
+    return data && typeof data === "object" ? (data as LayoutStore) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLayoutStore(store: LayoutStore): void {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(store));
+  } catch {
+    /* 隐私模式 / 存储不可用时忽略，仅影响下次恢复 */
+  }
+}
+
+function cleanOffset(v: unknown): { x: number; y: number } | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const { x, y } = v as { x?: unknown; y?: unknown };
+  if (x == null && y == null) return undefined;
+  const nx = Number(x);
+  const ny = Number(y);
+  return {
+    x: Number.isFinite(nx) ? nx : 0,
+    y: Number.isFinite(ny) ? ny : 0,
+  };
+}
+
+const ZERO = { x: 0, y: 0 };
+
+/** 读取某工作流的面板位置；未存过或字段缺失回退 {0,0}。 */
+export function readWorkflowLayout(wid: string): WorkflowPanelLayout {
+  const entry = readLayoutStore()[String(wid)] ?? {};
+  return {
+    propsOffset: cleanOffset(entry.propsOffset) ?? ZERO,
+    agentOffset: cleanOffset(entry.agentOffset) ?? ZERO,
+  };
+}
+
+/** 局部更新某工作流的面板位置（只写传入的字段，避免互相覆盖）。 */
+export function updateWorkflowLayout(wid: string, patch: Partial<WorkflowPanelLayout>): void {
+  const store = readLayoutStore();
+  const key = String(wid);
+  const entry: Partial<WorkflowPanelLayout> = store[key] ?? {};
+  if (patch.propsOffset) entry.propsOffset = cleanOffset(patch.propsOffset) ?? ZERO;
+  if (patch.agentOffset) entry.agentOffset = cleanOffset(patch.agentOffset) ?? ZERO;
+  store[key] = entry;
+  writeLayoutStore(store);
+}
+
+/** 面板已按 offset 应用后，若越出画布则平移回（纯计算，不改 DOM）。
+
+ *  假定 panelEl 的 transform 已包含当前 offset，测量其实际 rect 与画布对比。
+ */
+export function clampPanelOffset(
+  offset: { x: number; y: number },
+  panelEl: HTMLElement | null,
+  canvasEl: HTMLElement | null,
+): { x: number; y: number } {
+  if (!panelEl || !canvasEl) return offset;
+  const p = panelEl.getBoundingClientRect();
+  const c = canvasEl.getBoundingClientRect();
+  let dx = 0;
+  let dy = 0;
+  if (p.left < c.left) dx = c.left - p.left;
+  else if (p.right > c.right) dx = c.right - p.right;
+  if (p.top < c.top) dy = c.top - p.top;
+  else if (p.bottom > c.bottom) dy = c.bottom - p.bottom;
+  if (dx === 0 && dy === 0) return offset;
+  return { x: offset.x + dx, y: offset.y + dy };
+}

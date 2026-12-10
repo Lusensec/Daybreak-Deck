@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { marked } from "marked";
 import sanitizeHtml from "sanitize-html";
+import "./Markdown.css";
 
 /**
  * 共享 Markdown 渲染器（chat 气泡等场景复用）。

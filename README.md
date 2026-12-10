@@ -6,7 +6,7 @@
 
 [English](README.en.md)
 
-[![版本](https://img.shields.io/badge/version-v3.1.45-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
+[![版本](https://img.shields.io/badge/version-v3.1.46-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](web/)
@@ -83,7 +83,7 @@ pip install -r requirements.txt
 python run_bridge.py
 ```
 
-默认在 `127.0.0.1:8765` 启动服务并弹出原生窗口。首次运行自动在 exe / 脚本同目录创建 `config/`，写入一份默认菜单配置。
+默认在 `127.0.0.1:48765` 启动服务并弹出原生窗口。首次运行自动在 exe / 脚本同目录创建 `config/`，写入一份默认菜单配置。
 
 ### 方式二：开发模式（热更新）
 
@@ -105,7 +105,7 @@ pnpm dev
 python run_bridge.py --service
 ```
 
-启动后默认打开 `http://127.0.0.1:8765/`，可手动复制到局域网其他设备访问（默认无鉴权）。
+启动后默认打开 `http://127.0.0.1:48765/`，可手动复制到局域网其他设备访问（默认无鉴权）。
 
 ## 目录结构
 
