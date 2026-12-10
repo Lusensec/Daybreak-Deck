@@ -443,6 +443,13 @@ def _register_builtin_commands() -> None:
             p.get("inputs") if isinstance(p.get("inputs"), dict) else None)
         return {"run_id": run_id}
 
+    async def _workflow_run_now(p, _ws) -> dict:
+        """手动「立即运行」：与定时触发同一 emit 通道，前端运行日志弹窗可订阅到完整过程。"""
+        run_id = await asyncio.to_thread(
+            _workflow_call, run_workflow, str(p.get("id", "")), _bus.emit,
+            p.get("inputs") if isinstance(p.get("inputs"), dict) else None)
+        return {"run_id": run_id}
+
     async def _workflow_cancel(p, _ws) -> dict:
         return await asyncio.to_thread(
             _workflow_call, cancel_run, str(p.get("run_id", "")))
@@ -473,6 +480,7 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.agent.apply", _workflow_agent_apply)
     _bus.register("workflow.agent.undo", _workflow_agent_undo)
     _bus.register("workflow.run", _workflow_run)
+    _bus.register("workflow.run_now", _workflow_run_now)
     _bus.register("workflow.cancel", _workflow_cancel)
     _bus.register("workflow.status", _workflow_status)
 

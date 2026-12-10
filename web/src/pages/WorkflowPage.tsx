@@ -18,7 +18,7 @@ import { PromptOptimizeDialog, type PromptOptimizeKind } from "../components/Pro
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
 import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
-import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport } from "../features/workflow/store";
+import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport, RunStatus } from "../features/workflow/store";
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
 import { AgentChatPanel } from "../features/workflow/agent/AgentChatPanel";
@@ -7002,6 +7002,32 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/** 定时运行日志条目（内存态，随窗口生命周期；会话重启后清空） */
+interface ScheduleRunEntry {
+  run_id: string;
+  trigger: "定时触发" | "立即运行";
+  started_at?: string;
+  finished_at?: string;
+  status: RunStatus;
+  error?: string;
+  /** 已观测到的节点终态计数 */
+  counts: Partial<Record<RunStatus, number>>;
+  logs: string[];
+}
+
+const RUN_STATUS_TAG: Record<string, { label: string; cls: string }> = {
+  running: { label: "运行中", cls: "is-running" },
+  success: { label: "成功", cls: "is-success" },
+  failed: { label: "失败", cls: "is-failed" },
+  cancelled: { label: "已取消", cls: "is-cancelled" },
+  pending: { label: "等待", cls: "" },
+  skipped: { label: "跳过", cls: "" },
+};
+
+function runStatusTag(status: string) {
+  return RUN_STATUS_TAG[status] ?? { label: status || "未知", cls: "" };
+}
+
 function ScheduleDialog({ workflowId, startVars, onSaveWorkflow, onClose }: {
   workflowId: string;
   startVars: StartVarDef[];
@@ -7020,6 +7046,95 @@ function ScheduleDialog({ workflowId, startVars, onSaveWorkflow, onClose }: {
   const [lastError, setLastError] = useState("");
   const [saving, setSaving] = useState(false);
   const [runBusy, setRunBusy] = useState(false);
+  // ---- 定时运行日志（内存态）：打开弹窗时拉一次最近 200 条，运行事件实时追加 ----
+  const [runs, setRuns] = useState<ScheduleRunEntry[]>([]);
+
+  const updateRun = useCallback((runId: string, patch: Partial<ScheduleRunEntry>) => {
+    setRuns((cur) => {
+      const i = cur.findIndex((r) => r.run_id === runId);
+      if (i < 0) return cur;
+      const next = cur.slice();
+      next[i] = { ...next[i], ...patch };
+      return next;
+    });
+  }, []);
+
+  const appendRun = useCallback((entry: ScheduleRunEntry) => {
+    setRuns((cur) => {
+      if (cur.some((r) => r.run_id === entry.run_id)) return cur;
+      return [...cur, entry].slice(-200);
+    });
+  }, []);
+
+  // 拉取该工作流最近一次运行（定时触发会实时广播事件；错过的事件用快照兜底补一条）
+  const seedRuns = useCallback(async () => {
+    try {
+      const r = await sendCommand("workflow.status", { id: workflowId });
+      const run = (r.run ?? null) as {
+        run_id?: string; status?: string; started_at?: string; finished_at?: string;
+        nodes?: Record<string, { status?: string; type?: string; logs?: string[] }>;
+      } | null;
+      if (!run?.run_id) return;
+      const counts: Partial<Record<RunStatus, number>> = {};
+      const logs: string[] = [];
+      for (const [nid, nd] of Object.entries(run.nodes ?? {})) {
+        const st = String(nd.status ?? "");
+        const mark = st === "success" ? "✔" : st === "failed" ? "✘" : "·";
+        logs.push(`${mark} [${nd.type ?? ""} ${nid.slice(0, 8)}] ${st}`);
+        if (st) counts[st as RunStatus] = (counts[st as RunStatus] ?? 0) + 1;
+      }
+      appendRun({
+        run_id: run.run_id,
+        trigger: "定时触发",
+        started_at: run.started_at,
+        finished_at: run.finished_at,
+        status: (String(run.status ?? "running") as RunStatus),
+        counts,
+        logs: logs.slice(-200),
+      });
+    } catch { /* 无运行记录（从未跑过）忽略 */ }
+  }, [workflowId, appendRun]);
+
+  // 弹窗打开时初始化
+  useEffect(() => { void seedRuns(); }, [seedRuns]);
+  // 弹窗打开期间订阅运行事件：定时触发（全局 bus 广播）与「立即运行」都会进日志
+  useEffect(() => {
+    const offNode = subscribeEvent("workflow.node.updated", (p) => {
+      const q = p as Record<string, unknown>;
+      const rid = String(q.run_id ?? "");
+      const wid = String(q.workflow_id ?? "");
+      if (!rid || wid !== workflowId) return;
+      const node = (q.node ?? {}) as Record<string, unknown>;
+      const status = String(node.status ?? "") as RunStatus;
+      const nid = String(node.id ?? "");
+      const nt = String(node.type ?? "");
+      if (!status) return;
+      const mark = status === "success" ? "✔" : status === "failed" ? "✘" : "·";
+      const line = `${mark} [${nt} ${nid.slice(0, 8)}] ${status}`;
+      setRuns((cur) => {
+        const i = cur.findIndex((r) => r.run_id === rid);
+        if (i < 0) return cur;
+        const next = cur.slice();
+        const e = { ...next[i], counts: { ...next[i].counts } };
+        e.counts[status] = (e.counts[status] ?? 0) + 1;
+        e.logs = [...e.logs, line].slice(-200);
+        next[i] = e;
+        return next;
+      });
+    });
+    const offFinished = subscribeEvent("workflow.run.finished", (p) => {
+      const q = p as Record<string, unknown>;
+      const rid = String(q.run_id ?? "");
+      if (!rid || String(q.workflow_id ?? "") !== workflowId) return;
+      const errObj = (q.error ?? {}) as Record<string, unknown>;
+      updateRun(rid, {
+        status: (String(q.status ?? "failed")) as RunStatus,
+        finished_at: String(q.finished_at ?? ""),
+        error: errObj.message ? `${String(errObj.code ?? "")} ${String(errObj.message)}`.trim() : "",
+      });
+    });
+    return () => { offNode(); offFinished(); };
+  }, [workflowId, updateRun]);
 
   // 读取已保存配置；没有配置时用开始节点变量的默认值预填
   useEffect(() => {
@@ -7139,9 +7254,13 @@ function ScheduleDialog({ workflowId, startVars, onSaveWorkflow, onClose }: {
     }
     setRunBusy(true);
     try {
-      const r = await sendCommand("workflow.schedule.run_now", { id: workflowId, inputs });
-      toast.ok(`已启动运行（${str(r.run_id).slice(0, 8)}）`);
-      onClose();
+      const r = await sendCommand("workflow.run_now", { id: workflowId, inputs });
+      const rid = str(r.run_id);
+      appendRun({
+        run_id: rid, trigger: "立即运行", started_at: new Date().toISOString(),
+        status: "running", counts: {}, logs: [],
+      });
+      toast.ok(`已启动运行（${rid.slice(0, 8)}）`);
     } catch (e) {
       toast.err(`启动运行失败：${errText(e)}`);
     } finally {
@@ -7241,9 +7360,62 @@ function ScheduleDialog({ workflowId, startVars, onSaveWorkflow, onClose }: {
               <span>上次触发：{lastFiredAt ? formatTime(lastFiredAt) : "从未"}</span>
               {lastError ? <span className="wf-schedule__error">上次结果：{lastError}</span> : null}
             </div>
+
+            {/* 定时运行日志：本会话内的触发/立即运行记录（应用重启后清空；后端运行记录上限 200 条，更早的无法回看） */}
+            <div className="wf-schedule__runs">
+              <div className="wf-schedule__runs-head">
+                <span>运行日志</span>
+                <span className="wf-schedule__runs-count">{runs.length} 条</span>
+                <button
+                  type="button"
+                  className="wf-schedule__runs-clear"
+                  onClick={() => setRuns([])}
+                  disabled={runs.length === 0}
+                >
+                  清空
+                </button>
+              </div>
+              {runs.length === 0 ? (
+                <div className="wf-schedule__muted">
+                  暂无记录。开启定时后到点执行，或点「立即运行」，日志会显示在这里（本会话有效，应用重启后清空）。
+                </div>
+              ) : (
+                <ul className="wf-schedule__runs-list">
+                  {[...runs].reverse().map((r) => {
+                    const tag = runStatusTag(r.status);
+                    return (
+                      <li key={r.run_id} className={`wf-schedule__run ${tag.cls}`}>
+                        <div className="wf-schedule__run-head">
+                          <span className="wf-schedule__run-trigger">{r.trigger}</span>
+                          <span className={`wf-schedule__run-status ${tag.cls}`}>{tag.label}</span>
+                          <span className="wf-schedule__run-time">
+                            {formatTime(r.started_at ?? "")}
+                            {r.finished_at ? ` → ${formatTime(r.finished_at)}` : ""}
+                          </span>
+                        </div>
+                        {Object.values(r.counts).some((v) => v && v > 0) ? (
+                          <div className="wf-schedule__run-counts">
+                            {(["success", "failed", "skipped", "running", "cancelled"] as RunStatus[])
+                              .filter((k) => (r.counts[k] ?? 0) > 0)
+                              .map((k) => <span key={k} className={`is-${k}`}>{RUN_STATUS_TAG[k]?.label ?? k} {r.counts[k]}</span>)}
+                          </div>
+                        ) : null}
+                        {r.error ? <div className="wf-schedule__run-error">{r.error}</div> : null}
+                        {r.logs.length > 0 ? (
+                          <details className="wf-schedule__run-logs">
+                            <summary>过程明细（{r.logs.length}）</summary>
+                            <pre>{r.logs.slice().reverse().join("\n")}</pre>
+                          </details>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
             <p className="wf-schedule__hint">
               使用本机本地时间；同一分钟只触发一次。应用退出后不会执行；到点时若上次运行尚未结束，本次跳过。
-              立即运行使用已保存的工作流版本。
+              立即运行使用已保存的工作流版本。运行日志仅在本会话内保留。
             </p>
 
             <div className="prompt-dialog__row">

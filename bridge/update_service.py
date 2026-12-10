@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.42"
+APP_VERSION = "3.1.43"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.43":
+"""
+工作流定时运行弹窗新增运行日志，「立即运行」过程可见：
+1、定时运行弹窗新增"运行日志"区（内存态，上限 200 条）：记录"定时触发"与"立即运行"两类运行，实时订阅 workflow.node.updated / workflow.run.finished 事件，展示节点终态（✔/✘）统计、运行状态与错误信息；打开弹窗时拉取后端最近一次运行快照兜底
+2、后端新增 workflow.run_now 内置命令：「立即运行」与定时触发走同一事件广播通道，前端日志弹窗可订阅到完整运行过程（原 workflow.schedule.run_now 保留兼容）
+""",
     "v3.1.42":
 """
 资源管理面板抽取共享，设置弹窗新增四个资源标签页：
