@@ -1748,10 +1748,12 @@ export function AgentDetailPage() {
     return () => { canceled = true; };
   }, []);
 
-  // 模型下拉列表：llm.list 全量条目（空列表时下拉只显示「全局默认」）
+  // 模型下拉列表：llm.list 全量条目（空列表时下拉只显示「全局默认」）；
+  // 模型设置变更（如勾选「支持图片输入」、切换激活模型）广播 llm.changed，
+  // 收到后重新拉取，保证本页的视觉（vision）门禁始终基于最新配置
   useEffect(() => {
     let canceled = false;
-    void (async () => {
+    const load = async () => {
       try {
         const r = await sendCommand("llm.list");
         if (canceled) return;
@@ -1773,8 +1775,12 @@ export function AgentDetailPage() {
       } catch {
         if (!canceled) setChatModels([]);
       }
-    })();
-    return () => { canceled = true; };
+    };
+    void load();
+    const unsub = subscribeEvent("llm.changed", () => {
+      if (!canceled) void load();
+    });
+    return () => { canceled = true; unsub(); };
   }, []);
 
   function modelMenuLabel(entry: ChatModelEntry): string {

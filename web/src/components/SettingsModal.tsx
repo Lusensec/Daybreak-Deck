@@ -1695,10 +1695,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                               <span>API 协议</span>
                               <select
                                 value={draft.protocol ?? "chat_completions"}
+                                title="API 协议：OpenAI 兼容 = Chat Completions 通用接口；Responses = OpenAI 新协议"
                                 onChange={(e) => setEditDraft((d) => ({ ...d, protocol: e.target.value }))}
                               >
-                                <option value="chat_completions">OpenAI Chat Completions（通用）</option>
-                                <option value="responses">OpenAI Responses（新协议）</option>
+                                <option value="chat_completions">OpenAI 兼容（通用）</option>
+                                <option value="responses">OpenAI Responses（新）</option>
                               </select>
                             </label>
                             <label className="llm-field">
@@ -1716,16 +1717,17 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                                 <option value="max">max（最大）</option>
                               </select>
                             </label>
-                            <label className="llm-field llm-field--check">
+                            <label className="llm-field">
                               <span>支持图片输入</span>
-                              <label className="llm-vision-check" title="勾选后，使用该模型的全局 Agent 对话可以附加图片（视觉理解）">
+                              <label className="llm-vision-check" title="勾选后，使用该模型的全局 Agent 对话可以附加图片（视觉理解）；不勾选时图片附件会被拒绝">
                                 <input
                                   type="checkbox"
                                   checked={draft.vision === true}
                                   onChange={(e) => setEditDraft((d) => ({ ...d, vision: e.target.checked }))}
                                 />
-                                <small className="llm-field__hint">勾选后 Agent 对话可发图片；不勾选时图片附件会被拒绝</small>
+                                <span>Agent 对话可发送图片</span>
                               </label>
+                              <small className="llm-field__hint">勾选后 Agent 对话可发图片；不勾选时图片附件会被拒绝</small>
                             </label>
                             <label className="llm-field">
                               <span>最大输入 tokens</span>

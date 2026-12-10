@@ -1008,35 +1008,45 @@ def _register_builtin_commands() -> None:
 
     async def _llm_add(p, _ws):
         try:
-            return await asyncio.to_thread(_llm_service.add_model, p.get("model") or {})
+            r = await asyncio.to_thread(_llm_service.add_model, p.get("model") or {})
+            await _bus.broadcast("llm.changed", {})
+            return r
         except _llm_service.LLMError as e:
             raise BridgeError(e.code, e.message)
 
     async def _llm_update(p, _ws):
         try:
-            return await asyncio.to_thread(
+            r = await asyncio.to_thread(
                 _llm_service.update_model,
                 str(p.get("model_id") or ""),
                 p.get("patch") or {},
             )
+            await _bus.broadcast("llm.changed", {})
+            return r
         except _llm_service.LLMError as e:
             raise BridgeError(e.code, e.message)
 
     async def _llm_remove(p, _ws):
         try:
-            return await asyncio.to_thread(_llm_service.remove_model, str(p.get("model_id") or ""))
+            r = await asyncio.to_thread(_llm_service.remove_model, str(p.get("model_id") or ""))
+            await _bus.broadcast("llm.changed", {})
+            return r
         except _llm_service.LLMError as e:
             raise BridgeError(e.code, e.message)
 
     async def _llm_activate(p, _ws):
         try:
-            return await asyncio.to_thread(_llm_service.set_active, str(p.get("model_id") or ""))
+            r = await asyncio.to_thread(_llm_service.set_active, str(p.get("model_id") or ""))
+            await _bus.broadcast("llm.changed", {})
+            return r
         except _llm_service.LLMError as e:
             raise BridgeError(e.code, e.message)
 
     async def _llm_set_enabled(p, _ws):
         try:
-            return await asyncio.to_thread(_llm_service.set_enabled, bool(p.get("enabled")))
+            r = await asyncio.to_thread(_llm_service.set_enabled, bool(p.get("enabled")))
+            await _bus.broadcast("llm.changed", {})
+            return r
         except _llm_service.LLMError as e:
             raise BridgeError(e.code, e.message)
 

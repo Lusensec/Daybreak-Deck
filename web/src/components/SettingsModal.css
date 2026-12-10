@@ -1062,11 +1062,14 @@
 }
 .llm-field--wide { grid-column: 1 / -1; }
 
-/* 「支持图片输入」勾选：label 与说明横排，跟随 .llm-field 列布局 */
+/* 「支持图片输入」勾选：复选框 + 短文案单行不折行；说明（hint）另起一行，
+   与其他 llm-field 的「上标签 / 下输入 / 再下说明」结构保持一致，避免换行错乱 */
 .llm-vision-check {
   display: flex;
   align-items: center;
   gap: 6px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
   cursor: pointer;
   color: var(--text);
   font-size: 12px;
@@ -1075,11 +1078,14 @@
 .llm-vision-check input[type="checkbox"] {
   accent-color: var(--accent);
   cursor: pointer;
+  flex: none;
 }
 
-.llm-vision-check .llm-field__hint {
-  color: var(--muted);
-  font-size: 10.5px;
+/* 协议等下拉选中值过长时省略号截断，避免文字换行撑乱表格布局 */
+.llm-field select {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .llm-field > span { font-size: 11.5px; color: var(--muted); }
 .llm-field__hint {

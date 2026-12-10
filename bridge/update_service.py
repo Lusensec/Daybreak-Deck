@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.52"
+APP_VERSION = "3.1.53"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.53":
+"""
+修复模型「支持图片输入」勾选不即时生效 + 模型配置表单美化：
+1、模型配置 5 个 RPC（llm.add / llm.update / llm.remove / llm.activate / llm.set_enabled）成功后广播 llm.changed 事件；Agent 详情页模型下拉订阅该事件重新拉取 llm.list——此前页面视觉（vision）门禁只取首次加载的模型列表，勾选支持图片输入或切换激活模型后必须重进页面才生效
+2、模型编辑表单美化：「支持图片输入」改为 上标签 / 下勾选 结构（说明另起一行，与其他字段一致）；下拉选中值过长省略号截断不换行；API 协议选项文案精简（OpenAI 兼容 / OpenAI Responses）
+""",
     "v3.1.52":
 """
 Agent 对话「停止」与图片附件（视觉模型）：
