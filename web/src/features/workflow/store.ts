@@ -9,7 +9,7 @@ export type WorkflowNodeType =
   | "workflow"
   | "start" | "end" | "tool" | "command" | "http" | "delay"
   | "llm" | "image_ai" | "video_ai" | "audio_ai"
-  | "code" | "if" | "loop" | "batch" | "aggregate" | "async_task"
+  | "code" | "if" | "error" | "loop" | "batch" | "aggregate" | "async_task"
   | "browser_open" | "browser_wait" | "browser_click" | "browser_input"
   | "browser_extract" | "browser_js" | "browser_screenshot";
 

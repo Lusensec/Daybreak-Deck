@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.43"
+APP_VERSION = "3.1.44"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.44":
+"""
+工作流新增"异常分支"节点（error）与失败恢复语义：
+1、异常分支节点：与 IF 选择器同构——直接上游有失败节点则走 error 出口（捕获失败信息随输出传给下游兜底链路），无失败走 ok 出口，节点自身恒为成功
+2、恢复语义：含异常分支节点的工作流中节点失败不再硬停（fail-fast 仅保留给无异常分支的工作流）；若所有失败节点都被 error 出口捕获，run 视为成功并标记 recovered
+3、命令节点失败/超时时携带结构化输出（stdout/stderr/exit_code）随 run 记录落盘，前端失败态可展示；WorkflowError 增加可选 output 字段
+4、边门控放宽：异常分支节点的上游允许"已结束（success/failed）"推进流程；选择器/异常分支按命中分支门控下游（if 默认 true，error 默认 ok）；附新单测
+""",
     "v3.1.43":
 """
 工作流定时运行弹窗新增运行日志，「立即运行」过程可见：

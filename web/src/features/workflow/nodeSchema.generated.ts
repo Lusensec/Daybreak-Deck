@@ -138,6 +138,12 @@ export const NODE_SCHEMA: NodeSchemaItem[] = [
     },
   },
   {
+    type: "error",
+    label: "异常分支",
+    category: "system",
+    defaultData: {},
+  },
+  {
     type: "loop",
     label: "循环",
     category: "system",
@@ -366,6 +372,7 @@ export const NODE_ORDER = [
   "end",
   "code",
   "if",
+  "error",
   "loop",
   "batch",
   "aggregate",

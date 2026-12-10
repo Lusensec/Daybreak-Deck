@@ -83,6 +83,10 @@ NODE_SCHEMA: list[dict] = [
         "default_data": {"left": "", "operator": "==", "right": ""},
     },
     {
+        "type": "error", "label": "异常分支", "category": "system",
+        "default_data": {},
+    },
+    {
         "type": "loop", "label": "循环", "category": "system",
         "default_data": {
             "loop_type": "array", "items": "", "count": 1, "max_iterations": 100,

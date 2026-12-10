@@ -1785,6 +1785,8 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-node__branch--true { top: calc(34% - 12px); }
 .wf-node__branch--false { top: calc(72% - 12px); }
+.wf-node__branch--ok { top: calc(34% - 12px); }
+.wf-node__branch--error { top: calc(72% - 12px); color: var(--danger, #e5484d); }
 
 /* ---- 容器节点：子画布入口与弹层 ---- */
 .wf-subflow-entry {

@@ -74,9 +74,16 @@ _START_X, _START_Y = 120, 120
 
 
 class WorkflowError(Exception):
-    def __init__(self, code: str, message: str = ""):
+    """工作流错误。
+
+    output：可选——节点失败时仍可携带的结构化输出（如命令节点的
+    stdout/stderr/exit_code），随 run 记录落盘并在前端失败态展示。
+    """
+
+    def __init__(self, code: str, message: str = "", output=None):
         self.code = code
         self.message = message
+        self.output = output
         super().__init__(f"{code}: {message}")
 
 
@@ -1309,18 +1316,21 @@ def _run_command(data: dict, timeout: float, cancel_event: threading.Event) -> d
 
     if cancelled:
         raise WorkflowError("NODE_CANCELLED", "命令节点已取消")
-    if timed_out:
-        raise WorkflowError("NODE_COMMAND_FAILED", f"命令超时（{timeout:g}s）")
-    rc = proc.returncode
-    if rc != 0:
-        tail = "".join(err_chunks).strip().splitlines()
-        hint = f"：{tail[-1]}" if tail else ""
-        raise WorkflowError("NODE_COMMAND_FAILED", f"命令执行失败（退出码 {rc}）{hint}")
-    return {
+    rc = proc.returncode if proc.returncode is not None else 0
+    output = {
         "stdout": "".join(out_chunks),
         "stderr": "".join(err_chunks),
         "exit_code": rc,
     }
+    if timed_out:
+        raise WorkflowError("NODE_COMMAND_FAILED", f"命令超时（{timeout:g}s）",
+                            output=output)
+    if rc != 0:
+        tail = "".join(err_chunks).strip().splitlines()
+        hint = f"：{tail[-1]}" if tail else ""
+        raise WorkflowError("NODE_COMMAND_FAILED",
+                            f"命令执行失败（退出码 {rc}）{hint}", output=output)
+    return output
 
 
 def _decode_body(raw: bytes, headers) -> str:
@@ -2156,6 +2166,32 @@ def _run_if_node(node: dict, data: dict, run: dict) -> dict:
     return {"result": result, "branch": branch}
 
 
+def _run_error_node(node: dict, data: dict, run: dict) -> dict:
+    """异常分支：直接上游有失败节点则走 error 出口，否则走 ok 出口；节点自身恒为成功。
+
+    与 IF 选择器同构，把"命中"依据从布尔条件换成"上游是否报错"。捕获到的失败
+    信息随输出落盘，便于下游兜底链路取用。
+    """
+    node_id = str(node.get("id") or "")
+    upstream: list[str] = []
+    for e in (run.get("workflow") or {}).get("edges") or []:
+        if isinstance(e, dict) and str(e.get("target") or "") == node_id:
+            upstream.append(str(e.get("source") or ""))
+    failed_src = [
+        s for s in upstream if run["nodes"].get(s, {}).get("status") == "failed"
+    ]
+    branch = "error" if failed_src else "ok"
+    run.setdefault("branches", {})[node_id] = branch
+    err = None
+    if failed_src:
+        err = run["nodes"].get(failed_src[0], {}).get("error")
+    return {
+        "branch": branch,
+        "failed_node": failed_src[0] if failed_src else None,
+        "error": err,
+    }
+
+
 _CODE_RESULT_MARKER = "__DBRESULT__"
 
 # 代码节点主函数约定（对齐 coze）：JS `async function main()` / Python `def main()`
@@ -2575,6 +2611,8 @@ def _execute_node(node: dict, data: dict, run: dict, emit=None):
         return _run_code_node(data, _node_timeout(ntype, data), cancel_event)
     if ntype == "if":
         return _run_if_node(node, data, run)
+    if ntype == "error":
+        return _run_error_node(node, data, run)
     if ntype == "loop":
         return _run_loop_node(data, run)
     if ntype == "batch":
@@ -2708,15 +2746,29 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
             if src in preds and dst in preds:
                 preds[dst].append((src, str(e.get("sourceHandle") or "")))
 
-    def _edge_active(src: str, handle: str) -> bool:
-        """上游成功且（若上游是选择器）命中的分支与连线端口一致。"""
+    error_nodes = {
+        nid for nid in order
+        if str((nodes_by_id.get(nid) or {}).get("type") or "") == "error"
+    }
+    has_error = bool(error_nodes)
+
+    def _edge_active(src: str, handle: str, dst_is_error: bool = False) -> bool:
+        """上游命中：普通节点要求上游 success；异常分支节点放宽到上游已结束
+        （success/failed），使失败也能把流程推进到异常分支做兜底；若上游是
+        选择器还需命中连线端口对应的分支。"""
         src_rec = run["nodes"].get(src)
-        if not src_rec or src_rec.get("status") != "success":
+        if not src_rec:
+            return False
+        allowed = ("success", "failed") if dst_is_error else ("success",)
+        if src_rec.get("status") not in allowed:
             return False
         src_node = nodes_by_id.get(src) or {}
-        if str(src_node.get("type") or "") == "if":
+        stype = str(src_node.get("type") or "")
+        if stype in ("if", "error"):
+            # 选择器/异常分支按命中分支门控下游连线：if 默认 true，error 默认 ok
+            default = "true" if stype == "if" else "ok"
             branch = (run.get("branches") or {}).get(src)
-            if branch and (handle or "true") != branch:
+            if branch and (handle or default) != branch:
                 return False
         return True
 
@@ -2746,7 +2798,8 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
             _emit_node(emit, run, rec)
             continue
         incoming = preds.get(nid, [])
-        if incoming and not any(_edge_active(src, h) for src, h in incoming):
+        dst_is_error = nid in error_nodes
+        if incoming and not any(_edge_active(src, h, dst_is_error) for src, h in incoming):
             rec["status"] = "skipped"
             rec["logs"].append("上游分支未命中，跳过")
             _emit_node(emit, run, rec)
@@ -2801,6 +2854,8 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
             else:
                 rec["status"] = "failed"
                 rec["error"] = {"code": e.code, "message": e.message}
+                if getattr(e, "output", None) is not None:
+                    rec["output"] = e.output
                 rec["logs"].append(f"节点失败：{e.code} {e.message}")
                 failed = True
         except Exception as e:  # noqa: BLE001 —— 任何异常都收敛为节点失败
@@ -2810,7 +2865,12 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
             failed = True
         rec["finished_at"] = _now()
         _emit_node(emit, run, rec)
-        if failed or cancelled:
+        if cancelled:
+            stop_index = idx + 1
+            break
+        # 含异常分支节点时，失败不硬停：继续扫描，让异常分支链路可被推进；
+        # 否则保持 fail-fast（首个失败即停，后续全跳过）。
+        if failed and not has_error:
             stop_index = idx + 1
             break
 
@@ -2825,18 +2885,41 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
     if _finish_async_tasks(run, emit):
         failed = True
 
-    final_status = "failed" if failed else ("cancelled" if cancelled else "success")
+    # 恢复判定：失败节点若被"命中 error 出口"的异常分支节点直接捕获，视为已恢复。
+    failed_ids = {nid for nid, r in run["nodes"].items() if r["status"] == "failed"}
+    caught: set = set()
+    if failed_ids:
+        for eid, er in run["nodes"].items():
+            if str(er.get("type") or "") != "error":
+                continue
+            if (run.get("branches") or {}).get(eid) != "error":
+                continue
+            for e in workflow.get("edges") or []:
+                if isinstance(e, dict) and str(e.get("target") or "") == eid:
+                    s = str(e.get("source") or "")
+                    if s in failed_ids:
+                        caught.add(s)
+    recovered = bool(failed_ids) and not (failed_ids - caught)
+
+    if cancelled:
+        final_status = "cancelled"
+    elif failed and not recovered:
+        final_status = "failed"
+    else:
+        final_status = "success"
     finished_at = _now()
     with _runs_lock:
         run["status"] = final_status
+        run["recovered"] = recovered
         run["finished_at"] = finished_at
     payload = {
         "run_id": run["run_id"],
         "workflow_id": run["workflow_id"],
         "status": final_status,
+        "recovered": recovered,
         "finished_at": finished_at,
     }
-    if failed:
+    if final_status == "failed":
         err_rec = next(
             (r for r in run["nodes"].values() if r["status"] == "failed"), None)
         if err_rec and err_rec.get("error"):
@@ -2935,6 +3018,7 @@ def get_run_status(run_id):
                 "run_id": run["run_id"],
                 "workflow_id": run["workflow_id"],
                 "status": run["status"],
+                "recovered": run.get("recovered", False),
                 "started_at": run["started_at"],
                 "finished_at": run["finished_at"],
                 "nodes": {nid: _node_snapshot(rec) for nid, rec in run["nodes"].items()},

@@ -470,6 +470,9 @@ def test_run_failure_marks_following_skipped(iso_root):
     assert run["status"] == "failed"
     assert run["nodes"]["c"]["status"] == "failed"
     assert run["nodes"]["c"]["error"]["code"] == "NODE_COMMAND_FAILED"
+    # 失败节点也保留结构化输出（stdout/stderr/exit_code）
+    assert run["nodes"]["c"]["output"]["exit_code"] == 1
+    assert "stdout" in run["nodes"]["c"]["output"]
     assert run["nodes"]["e"]["status"] == "skipped"
 
 
@@ -549,6 +552,28 @@ def test_command_timeout(iso_root):
     assert run["status"] == "failed"
     assert run["nodes"]["c"]["error"]["code"] == "NODE_COMMAND_FAILED"
     assert "超时" in run["nodes"]["c"]["error"]["message"]
+    # 超时也保留已捕获的部分输出（三字段）
+    assert set(run["nodes"]["c"]["output"]) == {"stdout", "stderr", "exit_code"}
+
+
+def test_command_failure_keeps_structured_output(iso_root):
+    """命令退出码非 0：节点仍标记失败、下游跳过，但完整 stdout/stderr/exit_code 落进 output。"""
+    code = "import sys;print('before');print('boom', file=sys.stderr);sys.exit(3)"
+    wf = _persist(
+        [_node("s", "start"), _node("c", "command", command=_py(code)), _node("e", "end")],
+        _chain("s", "c", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    node = run["nodes"]["c"]
+    assert node["status"] == "failed"
+    assert node["error"]["code"] == "NODE_COMMAND_FAILED"
+    assert "退出码 3" in node["error"]["message"]
+    out = node["output"]
+    assert out is not None
+    assert "before" in out["stdout"]
+    assert "boom" in out["stderr"]
+    assert out["exit_code"] == 3
+    assert run["nodes"]["e"]["status"] == "skipped"
 
 
 def _http_response(status=200, body=b"hello", headers=None):
@@ -1048,6 +1073,82 @@ def test_if_branch_skips_other_branch(iso_root):
     assert run["nodes"]["f"]["output"]["branch"] == "true"
     assert run["nodes"]["yes"]["status"] == "success"
     assert run["nodes"]["no"]["status"] == "skipped"
+
+
+def test_error_branch_recover_on_failure(iso_root):
+    """命令失败 → 异常分支命中 error 出口、兜底链路执行，整体报成功（已恢复）。"""
+    nodes = [
+        _node("s", "start"),
+        _node("c", "command", command="exit 1"),
+        _node("g", "error"),
+        _node("ok", "delay", seconds=0.01),
+        _node("fix", "delay", seconds=0.01),
+        _node("e", "end"),
+    ]
+    edges = [
+        {"id": "e0", "source": "s", "target": "c"},
+        {"id": "e1", "source": "c", "target": "g"},
+        {"id": "e2", "source": "g", "target": "ok", "sourceHandle": "ok"},
+        {"id": "e3", "source": "g", "target": "fix", "sourceHandle": "error"},
+        {"id": "e4", "source": "ok", "target": "e"},
+        {"id": "e5", "source": "fix", "target": "e"},
+    ]
+    wf = _persist(nodes, edges)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["recovered"] is True
+    assert run["nodes"]["c"]["status"] == "failed"
+    assert run["nodes"]["g"]["output"]["branch"] == "error"
+    assert run["nodes"]["g"]["output"]["failed_node"] == "c"
+    assert run["nodes"]["ok"]["status"] == "skipped"     # 正常出口未命中
+    assert run["nodes"]["fix"]["status"] == "success"     # 异常出口跑通
+    assert run["nodes"]["e"]["status"] == "success"
+
+
+def test_error_branch_ok_when_upstream_success(iso_root):
+    """上游成功 → 异常分支走 ok 出口，异常出口跳过，非恢复。"""
+    nodes = [
+        _node("s", "start"),
+        _node("c", "command", command="exit 0"),
+        _node("g", "error"),
+        _node("ok", "delay", seconds=0.01),
+        _node("fix", "delay", seconds=0.01),
+        _node("e", "end"),
+    ]
+    edges = [
+        {"id": "e0", "source": "s", "target": "c"},
+        {"id": "e1", "source": "c", "target": "g"},
+        {"id": "e2", "source": "g", "target": "ok", "sourceHandle": "ok"},
+        {"id": "e3", "source": "g", "target": "fix", "sourceHandle": "error"},
+        {"id": "e4", "source": "ok", "target": "e"},
+        {"id": "e5", "source": "fix", "target": "e"},
+    ]
+    wf = _persist(nodes, edges)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["recovered"] is False
+    assert run["nodes"]["c"]["status"] == "success"
+    assert run["nodes"]["g"]["output"]["branch"] == "ok"
+    assert run["nodes"]["ok"]["status"] == "success"
+    assert run["nodes"]["fix"]["status"] == "skipped"
+    assert run["nodes"]["e"]["status"] == "success"
+
+
+def test_fail_fast_without_error_node(iso_root):
+    """不含异常分支节点时保持 fail-fast：命令失败 → 后续全跳过、报失败。"""
+    nodes = [
+        _node("s", "start"),
+        _node("c", "command", command="exit 1"),
+        _node("d", "delay", seconds=0.01),
+        _node("e", "end"),
+    ]
+    wf = _persist(nodes, _chain("s", "c", "d", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["recovered"] is False
+    assert run["nodes"]["c"]["status"] == "failed"
+    assert run["nodes"]["d"]["status"] == "skipped"
+    assert run["nodes"]["e"]["status"] == "skipped"
 
 
 def test_loop_batch_and_aggregate(iso_root):

@@ -60,6 +60,7 @@ const NODE_ICONS: Record<WorkflowNodeType, LucideIcon> = {
   end: Flag,
   code: Code2,
   if: GitBranch,
+  error: XCircle,
   loop: Repeat,
   batch: Layers,
   aggregate: Combine,
@@ -133,6 +134,8 @@ export function nodeSummary(type: string, data: Record<string, unknown>): string
       const right = text(data.right);
       return left || right ? `${left || "?"} ${op} ${right || "?"}` : "未配置条件";
     }
+    case "error":
+      return "上游异常走「异常」，正常走「正常」";
     case "loop": {
       const body = data.body as { nodes?: unknown[] } | undefined;
       const count = Array.isArray(body?.nodes) ? body.nodes.length : 0;
@@ -733,10 +736,11 @@ function NodeRunPanel({ nodeId, type, input }: {
             )}
           </section>
           <section className="wf-noderun__sec">
-            <RunSectionTitle title="输出" data={errorText || state.output} />
+            <RunSectionTitle title="输出" data={state.output ?? errorText} />
             {errorText ? (
               <div className="wf-noderun__box wf-noderun__box--error wf-noderun__box--output">{errorText}</div>
-            ) : hasOutput ? (
+            ) : null}
+            {hasOutput ? (
               <div className="wf-jt wf-noderun__box wf-noderun__box--output">
                 {Array.isArray(state.output)
                   ? <JsonNode value={state.output} />
@@ -746,9 +750,9 @@ function NodeRunPanel({ nodeId, type, input }: {
                     ))
                     : <JsonNode value={state.output} />}
               </div>
-            ) : (
+            ) : !errorText ? (
               <div className="wf-noderun__box wf-noderun__box--empty wf-noderun__box--output">（无输出）</div>
-            )}
+            ) : null}
           </section>
           {debugError ? (
             <section className="wf-noderun__sec">
@@ -849,6 +853,13 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
             <Handle id="false" type="source" position={Position.Right} style={{ top: "72%" }} />
             <span className="wf-node__branch wf-node__branch--true">是</span>
             <span className="wf-node__branch wf-node__branch--false">否</span>
+          </>
+        ) : type === "error" ? (
+          <>
+            <Handle id="ok" type="source" position={Position.Right} style={{ top: "34%" }} />
+            <Handle id="error" type="source" position={Position.Right} style={{ top: "72%" }} />
+            <span className="wf-node__branch wf-node__branch--ok">正常</span>
+            <span className="wf-node__branch wf-node__branch--error">异常</span>
           </>
         ) : type !== "end" ? <Handle type="source" position={Position.Right} /> : null}
       </div>

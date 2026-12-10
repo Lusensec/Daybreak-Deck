@@ -150,6 +150,7 @@ const NODE_OUTPUT_FIELDS: Record<string, string[]> = {
   workflow: [],
   code: ["stdout", "stderr", "exit_code"],
   if: ["result", "branch"],
+  error: ["branch", "failed_node", "error"],
   loop: ["count", "results", "last"],
   batch: ["count", "results", "last"],
   aggregate: [],
@@ -176,6 +177,7 @@ const NODE_OUTPUT_FIELDS: Record<string, string[]> = {
 const NODE_OUTPUT_TYPES: Record<string, Record<string, string>> = {
   code: { stdout: "string", stderr: "string", exit_code: "integer" },
   if: { result: "boolean", branch: "string" },
+  error: { branch: "string", failed_node: "string", error: "object" },
   loop: { count: "integer", results: "array<object>", last: "object" },
   batch: { count: "integer", results: "array<object>", last: "object" },
   async_task: { task_id: "string", status: "string" },
@@ -4813,6 +4815,19 @@ function NodeForm({ type, data, inSubflow, onChange, onEditSubflow }: {
           />
           <TextField label="右值" value={str(data.right)} onChange={(v) => onChange({ right: v })} placeholder="比较值；字符串建议加引号" />
           <div className="wf-props__hint">满足条件走「是」，否则走「否」。字符串值请写成 "文本"。</div>
+        </>
+      );
+
+    case "error":
+      return (
+        <>
+          <div className="wf-props__hint">
+            把「可能失败」的节点连到本节点入口：上游<b>失败</b>走「异常」出口做兜底，上游<b>成功</b>走「正常」出口继续原流程。
+          </div>
+          <div className="wf-props__hint">
+            仅判定<b>直接上游</b>；要捕获其它节点的异常，需把它们直接连到本节点。捕获到的
+            branch / failed_node / error 可供下游引用。
+          </div>
         </>
       );
 
