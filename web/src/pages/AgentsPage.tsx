@@ -1094,17 +1094,21 @@ export function AgentDetailPage() {
   }, [loadSkills, loadKb, loadPlugins, loadMcp, loadSubagents]);
 
   // ---- / 选技能、@ 选工作区文件/文件夹：菜单过滤 + 惰性拉取 + 选中/移除 ----
+  // 技能菜单只展示本 Agent 已挂载的 Skill（与上方 Skill 区勾选保持一致）；
+  // 未挂载的库内技能不出现，避免"看似可用"的请求级临时引用
   const filteredSkills = useMemo(() => {
     if (mention?.trigger !== "/") return [];
     const q = mention.query.toLowerCase();
+    const mounted = new Set(doc?.skills ?? []);
     return skills
       .filter((s) => {
+        if (!mounted.has(s.id)) return false;
         if (pickedSkills.has(s.id)) return false;
         const hay = `${s.name} ${s.id} ${s.description} ${s.category} ${s.author}`.toLowerCase();
         return q ? hay.includes(q) : true;
       })
       .slice(0, 12);
-  }, [mention, skills, pickedSkills]);
+  }, [mention, skills, pickedSkills, doc]);
 
   const filteredFiles = useMemo(() => {
     if (mention?.trigger !== "@") return [];
@@ -1882,6 +1886,8 @@ export function AgentDetailPage() {
     setModeOpen(false);
     setApprovals([]);
     const sentAttachments = attachments;
+    // 请求级 skills 通道保留：/ 菜单现只列已挂载技能，pickedSkills ⊆ doc.skills，
+    // 与后端挂载集合并去重后等价于挂载集（后端 _merge_skills 语义不变）
     const sentSkills = [...pickedSkills];
     const sentFiles = pickedFiles;
     const requestId = genId();
@@ -3164,7 +3170,10 @@ export function AgentDetailPage() {
                         </button>
                       )) : (
                         <div className="agents-chat__menu-empty">
-                          {skillsLoading ? "加载技能中…" : "没有匹配的技能"}
+                          {skillsLoading ? "加载技能中…"
+                            : (doc?.skills.length ?? 0) === 0
+                              ? "该 Agent 未挂载 Skill，请到上方 Skill 区添加"
+                              : "没有匹配的已挂载技能"}
                         </div>
                       )
                     ) : filteredFiles.length > 0 ? filteredFiles.map((f, i) => (

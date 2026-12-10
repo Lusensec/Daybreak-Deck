@@ -737,7 +737,9 @@ function NodeRunPanel({ nodeId, type, input }: {
           </section>
           <section className="wf-noderun__sec">
             <RunSectionTitle title="输出" data={state.output ?? errorText} />
-            {errorText ? (
+            {/* 已有输出（stdout/stderr 等）时不再重复红色错误框，错误信息已在输出里；
+                仅"出错且无输出"时保留红框兜底 */}
+            {errorText && !hasOutput ? (
               <div className="wf-noderun__box wf-noderun__box--error wf-noderun__box--output">{errorText}</div>
             ) : null}
             {hasOutput ? (

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.46"
+APP_VERSION = "3.1.47"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.47":
+"""
+画布节点失败态去重与 Agent 技能菜单收敛：
+1、节点运行面板：节点失败但已带输出（stdout/stderr 等）时不再重复渲染红色错误框（错误信息已包含在输出中），仅"出错且无输出"时保留红框兜底
+2、Agent 详情页"/"技能菜单只展示该 Agent 已挂载的 Skill（与上方 Skill 区勾选保持一致，避免未挂载技能被请求级临时引用）；未挂载时菜单空态提示"请到上方 Skill 区添加"；请求级 skills 通道保留，与后端挂载集合并去重后语义不变
+""",
     "v3.1.46":
 """
 工作流画布 Agent 对话实时流式；桥接默认端口改为 48765：
