@@ -400,6 +400,7 @@ export default function AppShell() {
   // Agent 页卸载期间事件不会丢，回到页面时据此还原离开期间流过的正文/思考/工具时间线。
   useEffect(() => {
     const types = [
+      "agent.chat.start",
       "agent.chat.delta", "agent.chat.reasoning", "agent.chat.step",
       "agent.chat.approval_request", "agent.chat.approval_resolved",
       "agent.chat.error", "agent.chat.done",

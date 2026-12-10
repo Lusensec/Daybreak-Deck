@@ -43,6 +43,10 @@ export interface LiveRunSnapshot {
   user_message: string;
   attachment_names?: string[];
   sent_at: string;
+  /** 运行来源：页面内发送 / 工作流节点驱动（request_id 以 wf- 开头） */
+  source: "page" | "workflow";
+  /** 运行所属会话（工作流 start 事件携带）；缺省按主会话处理 */
+  session_id?: string;
   /** 当前轮正文（最后一轮为准，与页面流式逻辑一致） */
   content: string;
   status: string;
@@ -60,12 +64,18 @@ interface LiveRunState {
   runs: Record<string, LiveRunSnapshot>;
   start: (init: Pick<
     LiveRunSnapshot,
-    "agent_id" | "request_id" | "user_message" | "attachment_names" | "sent_at"
-  >) => void;
+    "agent_id" | "request_id" | "user_message" | "sent_at"
+  > & {
+    attachment_names?: string[];
+    source?: "page" | "workflow";
+    session_id?: string;
+  }) => void;
   remove: (request_id: string) => void;
-  /** 按 Agent 找到进行中的 run（正常情况下每个 Agent 至多一条） */
+  /** 按 Agent 找到页面内发起的进行中 run（正常情况下每个 Agent 至多一条） */
   byAgent: (agent_id: string) => LiveRunSnapshot | undefined;
-  /** 处理一条 agent.chat.* 事件（无对应 run 时忽略，如工作流 wf- 运行） */
+  /** 按 Agent 找到工作流驱动的运行快照（取最新一条） */
+  wfByAgent: (agent_id: string) => LiveRunSnapshot | undefined;
+  /** 处理一条 agent.chat.* 事件（未知 request_id 时：wf- 运行按需建快照，其余忽略） */
   handle: (event: string, payload: Record<string, unknown>) => void;
 }
 
@@ -100,22 +110,28 @@ function findRunningTool(run: LiveRunSnapshot, toolName: string) {
 export const useLiveRun = create<LiveRunState>((set, get) => ({
   runs: {},
 
-  start: (init) => set((s) => ({
-    runs: {
-      ...s.runs,
-      [init.request_id]: {
-        ...init,
-        content: "",
-        status: "正在思考…",
-        timeline: [],
-        expanded: {},
-        seq: 0,
-        streaming: true,
-        ended: false,
-        approvals: [],
-      },
-    },
-  })),
+  start: (init) => set((s) => {
+    const source = init.source ?? "page";
+    // 同一 Agent 新起工作流运行时，丢弃其旧的 wf- 快照（同一节点重跑不累积）
+    const runs: Record<string, LiveRunSnapshot> = {};
+    for (const [rid, run] of Object.entries(s.runs)) {
+      if (source === "workflow" && run.agent_id === init.agent_id && run.source === "workflow") continue;
+      runs[rid] = run;
+    }
+    runs[init.request_id] = {
+      ...init,
+      source,
+      content: "",
+      status: "正在思考…",
+      timeline: [],
+      expanded: {},
+      seq: 0,
+      streaming: true,
+      ended: false,
+      approvals: [],
+    };
+    return { runs };
+  }),
 
   remove: (request_id) => set((s) => {
     if (!s.runs[request_id]) return s;
@@ -124,13 +140,41 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
     return { runs };
   }),
 
-  byAgent: (agent_id) => Object.values(get().runs).find((r) => r.agent_id === agent_id),
+  byAgent: (agent_id) => Object.values(get().runs).find(
+    (r) => r.agent_id === agent_id && r.source !== "workflow",
+  ),
+
+  wfByAgent: (agent_id) => {
+    let found: LiveRunSnapshot | undefined;
+    for (const run of Object.values(get().runs)) {
+      if (run.agent_id === agent_id && run.source === "workflow") found = run;
+    }
+    return found;
+  },
 
   handle: (event, p) => {
     const rid = String(p.request_id ?? "");
     if (!rid) return;
-    const run = get().runs[rid];
-    if (!run) return; // 非本 store 跟踪的运行（工作流 wf- 等）
+    let run = get().runs[rid];
+    if (!run) {
+      // 工作流驱动的运行没有页面发送入口：收到事件时按需建快照，
+      // 从而跨路由/卸载持续聚合（如工作流 Agent 节点运行）。
+      const agentId = String(p.agent_id ?? "");
+      if (!agentId || !rid.startsWith("wf-")) return;
+      get().start({
+        agent_id: agentId,
+        request_id: rid,
+        user_message: "",
+        sent_at: new Date().toISOString(),
+        source: "workflow",
+        session_id: typeof p.session_id === "string" ? p.session_id : undefined,
+      });
+      run = get().runs[rid];
+      if (!run) return;
+    }
+    if (!run.session_id && typeof p.session_id === "string" && p.session_id) {
+      run.session_id = p.session_id;
+    }
     const roundNo = Number(p.round ?? 1);
 
     switch (event) {
@@ -170,6 +214,9 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
             run.expanded[th.key] = false;
           }
           if (!run.content) run.status = "正在整理回复…";
+        } else if (ev === "agent_end") {
+          // 工作流驱动的 Agent 运行结束（随后仍会有 done 事件置位 ended）
+          run.status = "运行结束";
         } else if (ev === "tool_start") {
           const name = String(p.name ?? "");
           run.status = `正在调用工具 ${name}…`;

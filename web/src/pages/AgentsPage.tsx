@@ -28,7 +28,9 @@ import { createPortal } from "react-dom";
 import { KnowledgeManagerModal, SkillLibraryModal } from "../features/workflow/managers";
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
-import { useLiveRun, type ToolStatus, type ToolRow, type TimelineItem } from "../features/agent/liveRun";
+import {
+  useLiveRun, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
+} from "../features/agent/liveRun";
 import "./WorkflowPage.css";
 import "./AgentsPage.css";
 
@@ -935,11 +937,11 @@ export function AgentDetailPage() {
   // 流式时间线：思考块 / 工具行 / 正文块（每次 send 重置）
   const timelineRef = useRef<TimelineItem[]>([]);
   const timelineExpandedRef = useRef<Record<string, boolean>>({});
-  // 工作流驱动本 Agent 的运行实时卡片（不依赖本地 send，常驻订阅 agent.chat.step）
-  const [wfLive, setWfLive] = useState<{
-    request_id: string; round: number; status: string; done: boolean;
-    error: string; tools: { name: string; status: string }[];
-  } | null>(null);
+  // 工作流驱动本 Agent 的运行快照：由 AppShell 常驻聚合到 liveRun，
+  // 页面只做投影（跨路由/卸载后重新挂载仍可还原，不依赖进入时机）
+  const [wfRun, setWfRun] = useState<LiveRunSnapshot | null>(null);
+  // 用户手动关闭驱动卡片的运行 id（新运行开始时自动重新展示）
+  const [wfDismissed, setWfDismissed] = useState("");
   // 左右分栏宽度：拖拽中不落盘，松手/变更后写入 localStorage 记住上次宽度
   const [configWidth, setConfigWidth] = useState(() => {
     const saved = Number(window.localStorage.getItem("agents.configWidth"));
@@ -1383,8 +1385,22 @@ export function AgentDetailPage() {
       // 该 Agent 有进行中的对话时：历史 + 应用级快照里的实时消息一起渲染，
       // 既保留之前轮次，又接回离开期间流过的那一轮（结束后重载会得到含本轮的完整历史）
       const live = useLiveRun.getState().byAgent(id);
+      // 工作流驱动的运行：历史 + 快照里的实时正文/思考/工具时间线（结束后不再拼接，
+      // 改由落盘历史渲染，避免与已保存的同一轮重复）
+      const wf = useLiveRun.getState().wfByAgent(id);
+      const wfLive = wf && !wf.ended
+        && (wf.session_id ? wf.session_id === sessionId : sessionId === "main")
+        ? wf : null;
       if (!live || !live.streaming) {
-        setMessages(historyMsgs);
+        setMessages(wfLive ? [...historyMsgs, {
+          id: `stream-${wfLive.request_id}`,
+          role: "assistant" as const,
+          content: wfLive.content,
+          streaming: true,
+          status: wfLive.status || undefined,
+          timeline: wfLive.timeline,
+          expanded: wfLive.expanded,
+        }] : historyMsgs);
       } else {
         const uid = `user-${live.request_id}`;
         const aid = `stream-${live.request_id}`;
@@ -1411,47 +1427,58 @@ export function AgentDetailPage() {
 
   // 从别的菜单返回时接回"进行中的对话"：AppShell 已把切走期间的事件持续聚合进应用级快照
   // （features/agent/liveRun），这里直接读快照还原完整正文/思考/工具时间线，并订阅后续变化；
-  // 结束时后端已落盘，重载正式会话后移除快照。
+  // 结束时后端已落盘，重载正式会话后移除快照。页面内发送与工作流驱动两种来源统一处理。
   useEffect(() => {
     if (!id) return;
-    const shadow = useLiveRun.getState().byAgent(id);
-    if (!shadow) return; // 无进行中任务
-    const rid = shadow.request_id;
-    const uid = `user-${rid}`;
-    const aid = `stream-${rid}`;
-    let finished = false;
+    let finishedRid = "";
 
     const applyRun = () => {
-      const r = useLiveRun.getState().runs[rid];
-      if (!r) return;
+      const pageRun = useLiveRun.getState().byAgent(id);
+      const wf = useLiveRun.getState().wfByAgent(id);
+      const wfOk = wf && (wf.session_id ? wf.session_id === sessionId : sessionId === "main")
+        ? wf : undefined;
+      const r = pageRun ?? wfOk;
+      if (!r) return; // 无进行中任务
+      const isWf = r.source === "workflow";
+      const rid = r.request_id;
       if (r.ended) {
         // 已结束：后端已落盘（历史含本轮），重载正式会话，随后移除快照
-        if (finished) return;
-        finished = true;
-        setSending(false);
+        if (finishedRid === rid) return;
+        finishedRid = rid;
+        if (!isWf) setSending(false);
         void Promise.resolve(loadAgentRef.current())
           .finally(() => useLiveRun.getState().remove(rid));
         return;
       }
-      setSending(true);
-      setChatError(r.error ?? "");
-      setApprovals(r.approvals.map((a) => ({
-        pending_id: a.pending_id,
-        request_id: rid,
-        tool: a.tool,
-        args: a.args,
-        status: a.status,
-      })));
+      if (!isWf) {
+        setSending(true);
+        setChatError(r.error ?? "");
+        setApprovals(r.approvals.map((a) => ({
+          pending_id: a.pending_id,
+          request_id: rid,
+          tool: a.tool,
+          args: a.args,
+          status: a.status,
+        })));
+      }
+      const uid = `user-${rid}`;
+      const aid = `stream-${rid}`;
       setMessages((cur) => {
         const rest = cur.filter((m) => m.id !== uid && m.id !== aid);
-        return [...rest, {
-          id: uid, role: "user" as const, content: r.user_message,
-          sentAt: r.sent_at, attachmentNames: r.attachment_names,
-        }, {
+        const live: ChatMessage[] = [];
+        // 工作流驱动没有本地用户输入（用户消息在结束后随历史落盘）
+        if (r.user_message) {
+          live.push({
+            id: uid, role: "user" as const, content: r.user_message,
+            sentAt: r.sent_at, attachmentNames: r.attachment_names,
+          });
+        }
+        live.push({
           id: aid, role: "assistant" as const, content: r.content,
           streaming: r.streaming, status: r.status || undefined,
           timeline: r.timeline, expanded: r.expanded,
-        }];
+        });
+        return [...rest, ...live];
       });
     };
 
@@ -1460,61 +1487,17 @@ export function AgentDetailPage() {
     return () => { unsub(); };
   }, [id, sessionId]);
 
-  // 工作流驱动本 Agent 的运行：常驻订阅 agent.chat.step（request_id 以 wf- 开头且 agent_id 为本 Agent），
-  // 让用户切到 Agent 页即可实时看到"工作流节点在驱动此 Agent"的执行过程（不依赖本地 send）
+  // 工作流驱动本 Agent 的运行卡片：只从应用级快照投影（AppShell 常驻聚合，
+  // 页面重新挂载后仍能还原运行状态，不再依赖"挂载期间恰好收到事件"）
   useEffect(() => {
     if (!id) return;
-    const isWfRun = (p: Record<string, unknown>) => {
-      const rid = String(p.request_id ?? "");
-      return rid.startsWith("wf-") && String(p.agent_id ?? "") === id;
+    const pick = () => {
+      const next = useLiveRun.getState().wfByAgent(id) ?? null;
+      // 快照对象在 store 内被原地更新：引用相同也要换一个新对象触发重渲染
+      setWfRun((cur) => (cur === next ? (next ? { ...next } : null) : next));
     };
-    const onStep = (p: Record<string, unknown>) => {
-      if (!isWfRun(p)) return;
-      const rid = String(p.request_id ?? "");
-      const ev = String(p.event ?? "");
-      const round = Number(p.round ?? 1);
-      setWfLive((cur) => {
-        const base = cur && cur.request_id === rid
-          ? { ...cur, tools: [...cur.tools] }
-          : { request_id: rid, round: 1, status: "", done: false, error: "", tools: [] };
-        base.round = round;
-        if (ev === "round_start") {
-          base.status = `第 ${round} 轮思考…`;
-          base.done = false;
-        } else if (ev === "tool_start") {
-          const name = String(p.name ?? "");
-          base.status = `正在调用工具 ${name}…`;
-          base.tools.push({ name, status: "running" });
-        } else if (ev === "tool_end") {
-          const name = String(p.name ?? "");
-          const st = p.error ? "error" : "done";
-          for (let i = base.tools.length - 1; i >= 0; i--) {
-            if (base.tools[i].name === name && base.tools[i].status === "running") {
-              base.tools[i] = { name, status: st };
-              break;
-            }
-          }
-          base.status = st === "error" ? `工具 ${name} 失败` : `工具 ${name} 完成`;
-        } else if (ev === "model_end") {
-          base.status = "正在整理回复…";
-        } else if (ev === "agent_end") {
-          base.done = true;
-          base.status = "运行结束";
-        }
-        return base;
-      });
-    };
-    const onErr = (p: Record<string, unknown>) => {
-      if (!isWfRun(p)) return;
-      const rid = String(p.request_id ?? "");
-      const msg = String(p.message ?? p.error ?? "出错了");
-      setWfLive((cur) => (cur && cur.request_id === rid
-        ? { ...cur, done: true, error: msg, status: "出错了" }
-        : { request_id: rid, round: 1, status: "出错了", done: true, error: msg, tools: [] }));
-    };
-    const u1 = subscribeEvent("agent.chat.step", onStep);
-    const u2 = subscribeEvent("agent.chat.error", onErr);
-    return () => { u1(); u2(); };
+    pick();
+    return useLiveRun.subscribe(pick);
   }, [id]);
 
   // Agent 浏览器跟随：让工作区「浏览器」面板始终显示该 Agent 的原生会话（而非停留在 bing 首页）
@@ -1581,45 +1564,6 @@ export function AgentDetailPage() {
       if (timer != null) window.clearInterval(timer);
       u1();
     };
-  }, [id]);
-
-  // 工作流驱动本 Agent 的对话：把助手回复实时流式进聊天（delta）；运行结束（done，会话已落盘）
-  // 后刷新主会话，载入"用户输入 + 完整回复 + 工作记录"，丢弃上面临时的流式占位消息
-  useEffect(() => {
-    if (!id) return;
-    const isWf = (p: Record<string, unknown>) => {
-      const rid = String(p.request_id ?? "");
-      return rid.startsWith("wf-") && String(p.agent_id ?? "") === id;
-    };
-    const onDelta = (p: Record<string, unknown>) => {
-      if (!isWf(p)) return;
-      const rid = String(p.request_id ?? "");
-      const chunk = String(p.text ?? "");
-      if (!chunk) return;
-      setMessages((cur) => {
-        const aid = `wflive-${rid}`;
-        const existing = cur.find((m) => m.id === aid);
-        if (existing) {
-          return cur.map((m) => (m.id === aid
-            ? { ...m, content: m.content + chunk, status: "工作流驱动的回复…" }
-            : m));
-        }
-        return [...cur, {
-          id: aid,
-          role: "assistant" as const,
-          content: chunk,
-          streaming: true,
-          status: "工作流驱动的回复…",
-        }];
-      });
-    };
-    const onDone = (p: Record<string, unknown>) => {
-      if (!isWf(p)) return;
-      loadAgentRef.current();
-    };
-    const u1 = subscribeEvent("agent.chat.delta", onDelta);
-    const u2 = subscribeEvent("agent.chat.done", onDone);
-    return () => { u1(); u2(); };
   }, [id]);
 
   // 调试模式下取工作流名称，提示条避免直接暴露长 ID
@@ -1981,12 +1925,8 @@ export function AgentDetailPage() {
       }
       return null;
     };
-    // 执行过程实时可见：自身交互（request_id 匹配）或工作流驱动本 Agent（request_id 以 wf- 开头且 agent_id 为本 Agent）
-    const isLiveStep = (p: Record<string, unknown>) => {
-      const rid = String(p.request_id ?? "");
-      return rid === requestId
-        || (rid.startsWith("wf-") && String(p.agent_id ?? "") === id);
-    };
+    // 只接收本次发送的事件；工作流驱动的运行由应用级快照单独渲染，避免混入本轮时间线
+    const isLiveStep = (p: Record<string, unknown>) => String(p.request_id ?? "") === requestId;
     const unsubs = [
       subscribeEvent("agent.chat.delta", (p) => {
         if (!isLiveStep(p)) return;
@@ -2266,6 +2206,20 @@ export function AgentDetailPage() {
   const selectedTools = new Set(doc.tools);
   const selectedSkills = new Set(doc.skills);
   const selectedKnowledge = new Set(doc.knowledge_bases);
+  // 工作流驱动卡片：从应用级快照派生（关闭后按 request_id 隐藏，新运行重新展示）
+  const wfCard = wfRun
+    && wfRun.request_id !== wfDismissed
+    && (wfRun.session_id ? wfRun.session_id === sessionId : sessionId === "main")
+    ? {
+        requestId: wfRun.request_id,
+        done: wfRun.ended,
+        status: wfRun.status,
+        error: wfRun.error ?? "",
+        tools: wfRun.timeline
+          .filter((t): t is Extract<TimelineItem, { kind: "tool" }> => t.kind === "tool")
+          .map((t) => ({ name: t.tool.name, status: t.tool.status })),
+      }
+    : null;
 
   return (
     <div className="wf-page agents-detail">
@@ -2636,24 +2590,24 @@ export function AgentDetailPage() {
           </div>
 
           <div className="agents-chat__body" ref={listRef} onScroll={onListScroll}>
-            {wfLive ? (
-              <div className={"agents-chat__wf-live" + (wfLive.done ? " is-done" : "")}>
+            {wfCard ? (
+              <div className={"agents-chat__wf-live" + (wfCard.done ? " is-done" : "")}>
                 <div className="agents-chat__wf-live-head">
                   <span className="agents-chat__wf-live-title">
-                    {wfLive.done ? "工作流驱动的 Agent 运行已结束" : "工作流正在驱动此 Agent"}
+                    {wfCard.done ? "工作流驱动的 Agent 运行已结束" : "工作流正在驱动此 Agent"}
                   </span>
                   <button
                     className="agents-chat__wf-live-x"
-                    onClick={() => setWfLive(null)}
+                    onClick={() => setWfDismissed(wfCard.requestId)}
                     aria-label="关闭"
                   >×</button>
                 </div>
                 <div className="agents-chat__wf-live-status">
-                  {wfLive.error || wfLive.status || "…"}
+                  {wfCard.error || wfCard.status || "…"}
                 </div>
-                {wfLive.tools.length ? (
+                {wfCard.tools.length ? (
                   <ul className="agents-chat__wf-live-tools">
-                    {wfLive.tools.map((t, i) => (
+                    {wfCard.tools.map((t, i) => (
                       <li
                         key={i}
                         className={`agents-chat__wf-live-tool agents-chat__wf-live-tool--${t.status}`}

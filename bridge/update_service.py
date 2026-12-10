@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.44"
+APP_VERSION = "3.1.45"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -285,6 +285,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.45":
+"""
+应用级对话快照支持工作流驱动的 Agent 运行：
+1、快照增加 source（page 页面内发起 / workflow 工作流节点驱动）与 session_id 字段；AppShell 订阅新增 agent.chat.start 事件
+2、工作流驱动的运行没有页面发送入口：收到 wf- 前缀事件时按需建快照，跨路由/卸载持续聚合（如工作流 Agent 节点运行）；同一 Agent 重新发起工作流运行时丢弃旧 wf- 快照，不累积
+3、byAgent 只返回页面内发起的运行；新增 wfByAgent 查工作流驱动的最新快照；agent_end 步骤事件置位"运行结束"状态；Agent 详情页区分两类来源的接回与渲染
+""",
     "v3.1.44":
 """
 工作流新增"异常分支"节点（error）与失败恢复语义：
