@@ -424,6 +424,8 @@ def resolve(agent_id: str) -> dict:
         "base_url": _str(cfg.get("base_url")),
         "api_key": _str(cfg.get("api_key")),
         "protocol": _str(cfg.get("protocol")) or "chat_completions",
+        # 视觉能力跟随所选模型条目（未勾选 = 不支持图片输入）
+        "vision": bool(cfg.get("vision")),
         "model_display": (_str(cfg.get("display_name"))
                           or _str(cfg.get("model_display"))
                           or _str(cfg.get("model"))),

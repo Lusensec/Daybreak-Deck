@@ -310,6 +310,61 @@ body.agents-resizing {
   overflow-y: auto;
 }
 
+/* 对话滚动区视口：滚动容器 + 悬浮「跳到底部」按钮的定位上下文 */
+.agents-chat__viewport {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* 「跳到底部」按钮：不在底部时浮现于滚动区右下角（输入框上方），
+   点击平滑滚到最下层并恢复就近跟随 */
+.agents-chat__jump {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 32px;
+  height: 32px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  animation: agents-chat-jump-in 0.15s ease-out;
+}
+
+.agents-chat__jump:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.agents-chat__jump-label {
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1;
+}
+
+@keyframes agents-chat-jump-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .agents-chat__welcome {
   display: flex;
   flex-direction: column;
@@ -527,6 +582,34 @@ body.agents-resizing {
   margin-top: 4px;
   font-size: 11px;
   opacity: 0.75;
+}
+
+/* 图片附件缩略图：气泡内大图 / 附件片小图 */
+.agents-chat__attach-img {
+  display: block;
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  margin-top: 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.agents-chat__attach-file {
+  display: inline-block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.agents-chat__attach-thumb {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: 4px;
 }
 
 /* ===== 消息 meta 行（时间 / tokens / 耗时 / 复制） ===== */

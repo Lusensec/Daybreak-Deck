@@ -1,6 +1,6 @@
 import {
   useCallback, useEffect, useMemo, useRef, useState,
-  type ChangeEvent, type PointerEvent as ReactPointerEvent,
+  type ChangeEvent, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent,
   type UIEvent as ReactUIEvent,
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -8,9 +8,9 @@ import {
   Activity, ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown,
   ChevronLeft, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen,
   History, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings,
-  ShieldCheck, Sparkles, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
+  ShieldCheck, Sparkles, Square, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
-import { sendCommand, subscribeEvent, uploadAgentFile, genId, type AgentUploadFile } from "../services/ws";
+import { sendCommand, subscribeEvent, uploadAgentFile, genId, apiUrl, bridgeToken, type AgentUploadFile } from "../services/ws";
 import { useToast } from "../components/toast";
 import { confirmOpen } from "../components/ConfirmDialog";
 import { promptOpen } from "../components/PromptDialog";
@@ -115,6 +115,8 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   attachmentNames?: string[];
+  /** 附件文件路径（图片类渲染缩略图，经 /api/local-file 读取） */
+  attachPaths?: string[];
   /** 本条助手消息是否仍在流式生成 */
   streaming?: boolean;
   /** 流式阶段的工具/轮次状态 */
@@ -171,6 +173,8 @@ interface ChatModelEntry {
   model?: string;
   display_name?: string;
   enabled?: boolean;
+  /** 该模型支持图片输入（视觉理解）；未勾选时禁止附加图片 */
+  vision?: boolean;
 }
 
 /** JSON / 数组结果美化：可解析时按缩进展示，其余原样返回 */
@@ -595,6 +599,11 @@ function attachmentAllowed(file: File): boolean {
   return ALLOWED_EXTENSIONS.has(ext);
 }
 
+/** 本地媒体经桥接接口读取（页面无法直接加载 file://），用于图片附件缩略图 */
+function localAgentFileUrl(path: string): string {
+  return apiUrl(`/api/local-file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(bridgeToken())}`);
+}
+
 /** 触发菜单状态：`/` 选技能、`@` 选工作区文件/文件夹 */
 interface MentionState {
   trigger: "/" | "@";
@@ -952,6 +961,8 @@ export function AgentDetailPage() {
   const modeMenuRef = useRef<HTMLDivElement | null>(null);
   // ---- 模型 + 思考等级合并下拉（持久化到 Agent 档案 JSON，重启可恢复）----
   const [chatModels, setChatModels] = useState<ChatModelEntry[]>([]);
+  // 全局默认（激活）模型 ID：请求未指定模型时按它判断是否支持图片
+  const [chatModelActiveId, setChatModelActiveId] = useState("");
   const [chatModel, setChatModel] = useState("");
   const [chatEffort, setChatEffort] = useState("");
   const [modelOpen, setModelOpen] = useState(false);
@@ -980,6 +991,8 @@ export function AgentDetailPage() {
   useEffect(() => () => { mountedRef.current = false; }, []);
   const streamBufferRef = useRef("");
   const streamMsgIdRef = useRef("");
+  // 当前进行中页面发送的 request_id；「停止」按钮据此调 agent.chat.cancel
+  const stopRidRef = useRef("");
   const streamRafRef = useRef<number | null>(null);
   const streamStatusRef = useRef("");
   // 流式时间线：思考块 / 工具行 / 正文块（每次 send 重置）
@@ -1234,11 +1247,15 @@ export function AgentDetailPage() {
   // 时才滚到底；展开/收起思考块、工具行、工作记录不触发滚动
   const nearBottomRef = useRef(true);
   const forceScrollRef = useRef(false);
+  // 「不在底部」状态：驱动对话区悬浮的「跳到底部」按钮显隐
+  const [atBottom, setAtBottom] = useState(true);
 
   // 滚动时更新「是否处于底部附近」（距底 < 80px 视为在底部）
   function onListScroll(e: ReactUIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
-    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    nearBottomRef.current = near;
+    setAtBottom((cur) => (cur === near ? cur : near));
   }
 
   useEffect(() => {
@@ -1246,9 +1263,19 @@ export function AgentDetailPage() {
     if (!el) return;
     if (forceScrollRef.current || nearBottomRef.current) {
       el.scrollTop = el.scrollHeight;
+      setAtBottom(true);
     }
     forceScrollRef.current = false;
   }, [messages, sending, chatError]);
+
+  // 「跳到底部」：平滑滚到最下层，并恢复跟随（后续流式帧继续贴底）
+  function jumpToBottom() {
+    const el = listRef.current;
+    if (!el) return;
+    forceScrollRef.current = true;
+    setAtBottom(true);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }
 
   // 离开页面时取消未绘制的流式帧，避免卸载后 setState
   useEffect(() => () => {
@@ -1352,6 +1379,14 @@ export function AgentDetailPage() {
   const chatEffortLabel = chatEffortOption.value === "none" ? "默认" : chatEffortOption.label;
   const CurrentModeIcon = currentChatMode.icon;
 
+  // 当前生效模型的图片（视觉）能力：请求级模型 > 档案 model_override > 全局默认；
+  // 未勾选「支持图片输入」时禁止附加图片（后端 agent.chat 也会再校验一次）
+  const visionModelEntry = chatModel
+    ? selectedChatModel
+    : chatModels.find((m) => m.id === (doc?.model_override || chatModelActiveId));
+  const chatVisionOk = visionModelEntry?.vision === true;
+  const IMAGE_EXT_SET = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
+
   const loadAgent = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -1385,6 +1420,11 @@ export function AgentDetailPage() {
             };
             const ts = m.ts ? String(m.ts) : undefined;
             if (ts) base.sentAt = ts;
+            // 附件路径（图片类渲染缩略图；旧数据无该字段时走 attachmentNames 纯文本）
+            const paths = Array.isArray(m.attach_paths)
+              ? (m.attach_paths as unknown[]).map((p) => String(p)).filter(Boolean)
+              : [];
+            if (paths.length) base.attachPaths = paths;
             if (m.role === "assistant" && m.work && typeof m.work === "object") {
               const work = m.work as Record<string, unknown>;
               const tools = Array.isArray(work.tools)
@@ -1722,9 +1762,12 @@ export function AgentDetailPage() {
             model: m.model ? String(m.model) : "",
             display_name: m.display_name ? String(m.display_name) : "",
             enabled: m.enabled !== false,
+            vision: m.vision === true,
           })).filter((m) => m.id)
           : [];
         setChatModels(list);
+        // 全局默认模型 ID：未选请求级模型时按它判断图片能力
+        setChatModelActiveId(String(r.active_id ?? ""));
         // 记住的模型条目已被删除时回退到全局默认
         setChatModel((cur) => (cur && !list.some((m) => m.id === cur) ? "" : cur));
       } catch {
@@ -1889,6 +1932,31 @@ export function AgentDetailPage() {
     }
   }, []);
 
+  // 粘贴图片：剪贴板里的图片文件走与「附件」按钮相同的校验/上传链路；
+  // 普通文本粘贴不受影响（只有剪贴板含文件项时才拦截默认行为）
+  function onPasteFiles(e: ReactClipboardEvent<HTMLTextAreaElement>) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (!files.length) return;
+    e.preventDefault();
+    // 剪贴板图片常无名字或叫 image.png：补上可读文件名，方便附件列表识别
+    const stamp = new Date().toISOString().slice(11, 19).replace(/:/g, "");
+    const named = files.map((f, i) => {
+      const generic = !f.name || f.name === "image" || /^image(\d+)?\.(png|jpg|jpeg|webp|gif|bmp)$/i.test(f.name);
+      if (!generic) return f;
+      const name = `粘贴图片-${stamp}${i > 0 ? `-${i + 1}` : ""}.png`;
+      return new File([f], name, { type: f.type || "image/png" });
+    });
+    void addFiles(named);
+  }
+
   async function addFiles(files: File[]) {
     if (!files.length || uploading) return;
     setAttachError("");
@@ -1903,6 +1971,11 @@ export function AgentDetailPage() {
     for (const file of files.slice(0, room)) {
       if (!attachmentAllowed(file)) {
         problems.push(`${file.name}：不支持的文件类型`);
+        continue;
+      }
+      // 当前生效模型未勾选「支持图片输入」时拒收图片，避免发出去被模型忽略/报错
+      if (IMAGE_EXT_SET.has(file.name.split(".").pop()?.toLowerCase() ?? "") && !chatVisionOk) {
+        problems.push(`${file.name}：当前模型不支持图片理解（设置→AI 模型 勾选「支持图片输入」后可用）`);
         continue;
       }
       if (file.size > MAX_ATTACHMENT_BYTES) {
@@ -1931,7 +2004,8 @@ export function AgentDetailPage() {
 
   async function send() {
     const content = input.trim();
-    if (!content || sending || uploading || !doc) return;
+    // 允许纯附件（如只发图片）：有文本或有附件即可发送
+    if ((!content && attachments.length === 0) || sending || uploading || !doc) return;
     setModeOpen(false);
     setApprovals([]);
     const sentAttachments = attachments;
@@ -1940,6 +2014,7 @@ export function AgentDetailPage() {
     const sentSkills = [...pickedSkills];
     const sentFiles = pickedFiles;
     const requestId = genId();
+    stopRidRef.current = requestId;
     // 登记到应用级 in-flight：切走再回来时可据此接回（features/agent/liveAgentRun）
     useLiveAgentRun.getState().mark(id, requestId);
     // 同时在应用级快照里开一条运行：AppShell 常驻把 agent.chat.* 聚合进去，
@@ -1971,6 +2046,9 @@ export function AgentDetailPage() {
       sentAt: new Date().toISOString(),
       attachmentNames: sentAttachments.length
         ? sentAttachments.map((a) => a.name)
+        : undefined,
+      attachPaths: sentAttachments.length
+        ? sentAttachments.map((a) => a.path)
         : undefined,
     }, {
       id: assistantId,
@@ -2187,6 +2265,21 @@ export function AgentDetailPage() {
         });
         flushStream();
       }),
+      subscribeEvent("agent.chat.cancelled", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        streamStatusRef.current = "已停止";
+        // 停止时把未完成的工具行标记为已停止，避免一直转圈
+        timelineRef.current.forEach((item) => {
+          if (item.kind === "tool" && (item.tool.status === "running" || item.tool.status === "waiting")) {
+            item.tool.status = "error";
+            item.tool.error = "已停止";
+          }
+          if (item.kind === "thinking" && !item.finished) {
+            item.finished = true;
+          }
+        });
+        flushStream();
+      }),
     ];
 
     try {
@@ -2212,6 +2305,7 @@ export function AgentDetailPage() {
           : undefined,
       }, 600000);
       const reply = String(r.reply ?? "").trim() || "（模型没有返回内容，请重试）";
+      const wasCancelled = Boolean((r as { cancelled?: unknown }).cancelled);
       const work = (r.work && typeof r.work === "object" ? r.work : {}) as WorkMeta;
       const workMeta: WorkMeta = {
         tools: work.tools && work.tools.length ? work.tools : undefined,
@@ -2234,7 +2328,7 @@ export function AgentDetailPage() {
         patchStream({
           content: reply,
           streaming: false,
-          status: undefined,
+          status: wasCancelled ? "已停止" : undefined,
           workMeta: undefined,
           sentAt: doneSentAt,
           expanded: timelineExpandedRef.current,
@@ -2243,7 +2337,7 @@ export function AgentDetailPage() {
         patchStream({
           content: reply,
           streaming: false,
-          status: undefined,
+          status: wasCancelled ? "已停止" : undefined,
           workMeta,
           sentAt: doneSentAt,
           expanded: timelineExpandedRef.current,
@@ -2279,11 +2373,23 @@ export function AgentDetailPage() {
         streamRafRef.current = null;
       }
       setSending(false);
+      stopRidRef.current = "";
       // 任务结束（成功/异常）即清除应用级 in-flight 标记；离开期间结束的会由 AppShell 兜底清除
       useLiveAgentRun.getState().clear(id, requestId);
       // 仍在页面时结束：本地已收尾，移除应用级快照；若已离开（卸载）则保留，
       // 供下次回到页面时读取完整快照并重载正式会话
       if (mountedRef.current) useLiveRun.getState().remove(requestId);
+    }
+  }
+
+  // 「停止」进行中的对话：让后端置位取消；模型收尾后以（已停止）落盘
+  async function stopRun() {
+    const rid = stopRidRef.current || useLiveRun.getState().byAgent(id)?.request_id;
+    if (!rid) return;
+    try {
+      await sendCommand("agent.chat.cancel", { id, request_id: rid }, 8000);
+    } catch {
+      // 请求可能刚好已结束（如点击瞬间后端刚收尾）：静默忽略
     }
   }
 
@@ -3092,6 +3198,7 @@ export function AgentDetailPage() {
             </div>
           </div>
 
+          <div className="agents-chat__viewport">
           <div className="agents-chat__body" ref={listRef} onScroll={onListScroll}>
             {wfCard ? (
               <div className={"agents-chat__wf-live" + (wfCard.done ? " is-done" : "")}>
@@ -3149,9 +3256,26 @@ export function AgentDetailPage() {
                     <div className="agents-chat__content">
                       <div className="agents-chat__bubble">
                         <Markdown className="chat-md">{msg.content}</Markdown>
-                        {msg.attachmentNames?.length ? (
+                        {msg.attachPaths?.length || msg.attachmentNames?.length ? (
                           <span className="agents-chat__attach">
-                            {msg.attachmentNames.join("、")}
+                            {msg.attachPaths && msg.attachPaths.length ? (
+                              msg.attachPaths.map((p, i) =>
+                                IMAGE_EXT_SET.has(p.split(".").pop()?.toLowerCase() ?? "") ? (
+                                  <img
+                                    key={`att-${i}`}
+                                    className="agents-chat__attach-img"
+                                    src={localAgentFileUrl(p)}
+                                    alt=""
+                                  />
+                                ) : (
+                                  <span key={`att-${i}`} className="agents-chat__attach-file">
+                                    {p.split(/[\\/]/).pop()}
+                                  </span>
+                                ),
+                              )
+                            ) : (
+                              msg.attachmentNames?.join("、")
+                            )}
                           </span>
                         ) : null}
                       </div>
@@ -3175,6 +3299,18 @@ export function AgentDetailPage() {
             ) : null}
             {chatError ? <div className="agents-chat__error">{chatError}</div> : null}
           </div>
+          {!atBottom ? (
+            <button
+              type="button"
+              className="agents-chat__jump"
+              title="跳到底部"
+              onClick={jumpToBottom}
+            >
+              <ChevronDown size={15} />
+              {sending ? <span className="agents-chat__jump-label">最新</span> : null}
+            </button>
+          ) : null}
+          </div>
 
           <div className="agents-chat__composer">
             {attachments.length > 0 ? (
@@ -3182,6 +3318,13 @@ export function AgentDetailPage() {
                 {attachments.map((a) => (
                   <span className="agents-chat__attachment" key={a.id || `${a.name}-${a.path}`}>
                     <Paperclip size={11} />
+                    {IMAGE_EXT_SET.has(a.path.split(".").pop()?.toLowerCase() ?? "") ? (
+                      <img
+                        className="agents-chat__attach-thumb"
+                        src={localAgentFileUrl(a.path)}
+                        alt=""
+                      />
+                    ) : null}
                     <span className="agents-chat__attachment-name" title={a.name}>{a.name}</span>
                     {formatSize(a.size) ? (
                       <span className="agents-chat__attachment-size">{formatSize(a.size)}</span>
@@ -3347,6 +3490,7 @@ export function AgentDetailPage() {
                   setMention(detectMention(v, e.target.selectionStart));
                   setMentionIndex(0);
                 }}
+                onPaste={onPasteFiles}
                 onKeyDown={(e) => {
                   if (mention) {
                     if (e.key === "ArrowDown") {
@@ -3452,11 +3596,11 @@ export function AgentDetailPage() {
                 </button>
                 <button
                   className="agents-chat__send"
-                  onClick={() => void send()}
-                  disabled={sending || uploading || !input.trim() || isFloatWindow}
-                  title="发送"
+                  onClick={() => (sending ? void stopRun() : void send())}
+                  disabled={!sending && (uploading || !input.trim() || isFloatWindow)}
+                  title={sending ? "停止" : "发送"}
                 >
-                  {sending ? <Loader2 size={15} className="spin" /> : <ArrowUp size={16} />}
+                  {sending ? <Square size={14} fill="currentColor" /> : <ArrowUp size={16} />}
                 </button>
               </div>
               {modeOpen ? (

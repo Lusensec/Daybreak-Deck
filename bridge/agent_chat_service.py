@@ -83,6 +83,37 @@ _pending_approvals: dict[str, dict] = {}
 _APPROVAL_WAIT_SECONDS = 600.0
 
 
+# 进行中对话登记表：request_id -> {"cancel_event", "agent_id", "session_id"}；
+# 前端「停止」按钮经 agent.chat.cancel 置位事件，run_agent 在轮间/工具中轮询退出
+_inflight_lock = threading.Lock()
+_inflight: dict[str, dict] = {}
+
+
+def cancel(request_id: str, agent_id: str = "") -> dict:
+    """停止一次进行中的对话：置位取消事件；run_agent 会尽快收尾。
+
+    请求不存在/已结束返回 AGENT_CHAT_CANCEL_NOT_FOUND（前端按「已结束」提示）。"""
+    rid = str(request_id or "").strip()
+    if not rid:
+        raise AgentChatError("AGENT_CHAT_CANCEL_NOT_FOUND", "请求不存在或已结束")
+    with _inflight_lock:
+        item = _inflight.get(rid)
+        if item is None:
+            raise AgentChatError("AGENT_CHAT_CANCEL_NOT_FOUND", "请求不存在或已结束")
+        if agent_id and item.get("agent_id") != agent_id:
+            raise AgentChatError("AGENT_CHAT_CANCEL_MISMATCH", "请求与当前对话不匹配")
+        item["cancel_event"].set()
+    # 正在阻塞等待用户审批时同步拒绝该请求，避免 Agent 卡在审批等到超时
+    with _approvals_lock:
+        for pending_id, approval in list(_pending_approvals.items()):
+            if (approval.get("request_id") == rid
+                    and not approval.get("resolved")):
+                approval["resolved"] = True
+                approval["approved"] = False
+                approval["event"].set()
+    return {"ok": True, "request_id": rid}
+
+
 def resolve_approval(pending_id: str, approved: bool, request_id: str = "") -> dict:
     """用户在前端点击同意/拒绝；唤醒正在等待的 Agent 工具调用。"""
     pid = str(pending_id or "").strip()
@@ -610,14 +641,15 @@ def chat(agent_id: str, message: str, session_id: str = "",
     request_id：本次请求标识；event_sink(event, payload) 用于向外抛流式增量/阶段事件。"""
     aid = agent_profile_service._check_id(agent_id)
     text = str(message or "").strip()
-    if not text:
-        raise AgentChatError("AGENT_CHAT_MESSAGE_EMPTY", "请输入消息")
     if len(text) > _MAX_MESSAGE:
         raise AgentChatError(
             "AGENT_CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_MAX_MESSAGE} 字符）")
 
     opts = _normalize_options(options)
     safe_attachments = _prepare_attachments(attachments)
+    # 允许纯附件发送（如只发图片）：消息与附件至少有一个非空
+    if not text and not safe_attachments:
+        raise AgentChatError("AGENT_CHAT_MESSAGE_EMPTY", "请输入消息或附加文件")
     # 先解析定义：不存在时立即报错，避免创建孤立会话
     profile = agent_profile_service.resolve(aid)
 
@@ -656,6 +688,14 @@ def chat(agent_id: str, message: str, session_id: str = "",
     # 请求级模型切换：优先用请求指定模型，其次档案 model_override，最后跟随 profile（= resolve 后的激活模型）
     _model_id = opts["model"] or str(profile.get("model_override") or "")
     model_cfg = llm_service.get_model_config(_model_id) if _model_id else profile
+    # 图片附件能力校验：当前模型未勾选「支持图片输入」时提前拒绝，
+    # 避免走到 API 才报 400 / 图片被静默忽略
+    has_image_att = any(str(a.get("type") or "") == "image" for a in safe_attachments)
+    if has_image_att and not bool(model_cfg.get("vision")):
+        raise AgentChatError(
+            "AGENT_CHAT_MODEL_NO_VISION",
+            "当前模型未启用「支持图片输入」，无法发送图片。"
+            "请到 设置→AI 模型设置 勾选对应模型的「支持图片输入」，或切换支持视觉的模型")
     data = {
         "prompt": text,
         "system_prompt": system_prompt,
@@ -688,7 +728,11 @@ def chat(agent_id: str, message: str, session_id: str = "",
         data["tools"].append("builtin:save_memory")
         data["memory_agent_id"] = aid
     timeout = float(profile.get("timeout") or _DEFAULT_TIMEOUT)
-    rid = str(request_id or "")
+    rid = str(request_id or uuid.uuid4().hex)
+    # 取消通道：登记进行中请求，前端「停止」按钮经 cancel() 置位事件
+    cancel_event = threading.Event()
+    with _inflight_lock:
+        _inflight[rid] = {"cancel_event": cancel_event, "agent_id": aid, "session_id": sid}
     delta_buffer: dict[int, list[str]] = {}
     reasoning_buffer: dict[int, list[str]] = {}
     last_flush = [time.monotonic()]
@@ -700,6 +744,7 @@ def chat(agent_id: str, message: str, session_id: str = "",
     detail: list[dict] = []
     thinking_full: dict[int, list[str]] = {}     # 各轮思考增量原文（不清空）
     round_text_parts: list[str] = []             # 当前轮正文增量累积
+    streamed_text_parts: list[str] = []          # 全程正文增量（不清空；取消时据此落盘「已停止」）
     detail_tools: dict[str, list[int]] = {}      # 工具名 -> detail 中 running 条目下标
     # 本轮创建的审批 id：异常/超时退出时统一清理，避免残留 pending
     owned_approvals: set[str] = set()
@@ -807,6 +852,7 @@ def chat(agent_id: str, message: str, session_id: str = "",
             chunk = str(record.get("text") or "")
             delta_buffer.setdefault(round_no, []).append(chunk)
             round_text_parts.append(chunk)
+            streamed_text_parts.append(chunk)
             _flush_deltas()
             return
         if name == "reasoning_delta":
@@ -943,6 +989,7 @@ def chat(agent_id: str, message: str, session_id: str = "",
             if data["system_prompt"] else summary_block)
 
     _emit("start", session_id=sid)
+    cancelled = False
     try:
         result = agent_service.run_agent(
             data,
@@ -958,24 +1005,42 @@ def chat(agent_id: str, message: str, session_id: str = "",
             stream=event_sink is not None,
             event_fn=_on_agent_event if event_sink is not None else None,
             before_tool=_approve_tool,
+            cancel_event=cancel_event,
         )
         _flush_deltas(force=True)
     except agent_service.AgentError as e:
         _flush_deltas(force=True)
-        _emit("error", code=e.code or "AGENT_CHAT_FAILED",
-              message=e.message or str(e))
-        raise AgentChatError(e.code or "AGENT_CHAT_FAILED", e.message or str(e)) from None
+        if e.code == "NODE_CANCELLED":
+            # 用户点「停止」：不当错误冒泡，按已流出的正文收尾（落盘并正常返回）
+            cancelled = True
+            result = {"content": "", "model": "", "usage": {},
+                     "truncated": False, "warnings": ["对话已停止"]}
+        else:
+            _msg = e.message or str(e)
+            # 图片附件 + 模型侧报错时补一句定位提示（模型可能不支持图片输入）
+            if has_image_att and "image" in _msg.lower():
+                _msg = f"{_msg}（提示：当前模型可能不支持图片输入，可在 设置→AI 模型设置 勾选「支持图片输入」）"
+            _emit("error", code=e.code or "AGENT_CHAT_FAILED", message=_msg)
+            raise AgentChatError(e.code or "AGENT_CHAT_FAILED", _msg) from None
     finally:
+        with _inflight_lock:
+            _inflight.pop(rid, None)
         _cleanup_approvals()
 
     reply = str(result.get("content") or "").strip()
     if not reply:
         reply = "（模型没有返回内容，请重试）"
+    if cancelled:
+        # 取消收尾：已流出的正文 + 「（已停止）」标记落盘；未流出任何正文时只留标记
+        partial = "".join(streamed_text_parts).strip()
+        reply = f"{partial}\n\n（已停止）" if partial else "（已停止）"
+        _emit("cancelled", reason="user")
 
     user_text = text
     if safe_attachments:
         names = ", ".join(item["name"] for item in safe_attachments)
-        user_text = f"{text}\n\n[附件：{names}]"
+        # 纯附件（如只发图片）时不留空行，正文与附件标记自然衔接
+        user_text = f"{user_text}\n\n[附件：{names}]" if user_text else f"[附件：{names}]"
     # 工作记录（工具清单 / 总耗时 / 用量）随助手消息落盘，历史回看时渲染折叠摘要
     work_meta: dict = {
         "tools": tool_names,
@@ -988,8 +1053,12 @@ def chat(agent_id: str, message: str, session_id: str = "",
         while len(json.dumps(work_meta, ensure_ascii=False)) > _WORK_META_MAX_CHARS and len(detail) > 1:
             detail.pop()  # 保留 tools/duration/usage，仅从 detail 尾部截断
     round_ts = _now()
+    user_msg: dict = {"role": "user", "content": user_text, "ts": round_ts}
+    if safe_attachments:
+        # 附件文件路径落盘：历史回看时渲染图片缩略图（经 /api/local-file 读取）
+        user_msg["attach_paths"] = [str(item.get("value") or "") for item in safe_attachments]
     messages = list(session["messages"]) + [
-        {"role": "user", "content": user_text, "ts": round_ts},
+        user_msg,
         {"role": "assistant", "content": reply, "work": work_meta, "ts": _now()},
     ]
     session["session_id"] = sid
@@ -999,8 +1068,8 @@ def chat(agent_id: str, message: str, session_id: str = "",
     _save_session(aid, session)
 
     # 记忆自动沉淀（档案开关 auto_memory，缺省开）：轮末用模型把本轮对话中
-    # 值得长期记住的信息并入该 Agent 专属记忆；只读模式停用，失败静默跳过
-    if bool(profile.get("auto_memory", True)) and not opts["readonly"]:
+    # 值得长期记住的信息并入该 Agent 专属记忆；只读模式与「已停止」轮次停用，失败静默跳过
+    if not cancelled and bool(profile.get("auto_memory", True)) and not opts["readonly"]:
         try:
             extracted = memory_service.auto_extract(
                 aid, text, reply,
@@ -1023,8 +1092,9 @@ def chat(agent_id: str, message: str, session_id: str = "",
         "warnings": result.get("warnings") or [],
         "work": work_meta,
         "user_message": text,
+        "cancelled": cancelled,
     }
-    _emit("done", **{k: final[k] for k in (
+    _emit("done", cancelled=cancelled, **{k: final[k] for k in (
         "session_id", "model", "usage", "truncated", "warnings", "work",
         "user_message")})
     return final

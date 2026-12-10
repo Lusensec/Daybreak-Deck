@@ -394,6 +394,7 @@ def _register_builtin_commands() -> None:
                 p.get("options"),
                 p.get("attachments"),
                 _sink,
+                request_id=request_id,
             )
         except workflow_chat_service.WorkflowChatError as e:
             raise BridgeError(e.code, e.message) from None
@@ -488,6 +489,17 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.delete", _workflow_delete)
     _bus.register("workflow.validate", _workflow_validate)
     _bus.register("workflow.node_schema", _workflow_node_schema)
+    async def _workflow_agent_cancel(p, _ws) -> dict:
+        # 停止进行中的画布 Agent 对话：置位取消事件（轮间 / 模型流式读取中退出）
+        try:
+            return await asyncio.to_thread(
+                workflow_agent_service.cancel,
+                str(p.get("request_id", "")), str(p.get("id", "")),
+            )
+        except workflow_chat_service.WorkflowChatError as e:
+            raise BridgeError(e.code, e.message) from None
+
+    _bus.register("workflow.agent.cancel", _workflow_agent_cancel)
     _bus.register("workflow.agent.chat", _workflow_agent_chat)
     _bus.register("workflow.agent.config", _workflow_agent_config)
     _bus.register("workflow.agent.apply", _workflow_agent_apply)
@@ -641,7 +653,19 @@ def _register_builtin_commands() -> None:
         except agent_chat_service.AgentChatError as e:
             raise BridgeError(e.code, e.message) from None
 
+    async def _agent_chat_cancel(p, _ws) -> dict:
+        # 停止进行中的全局 Agent 对话：置位取消事件（run_agent 轮间/工具中轮询退出）
+        try:
+            return await asyncio.to_thread(
+                agent_chat_service.cancel,
+                str(p.get("request_id", "")),
+                str(p.get("id", "")),
+            )
+        except agent_chat_service.AgentChatError as e:
+            raise BridgeError(e.code, e.message) from None
+
     _bus.register("agent.chat.approve", _agent_chat_approve)
+    _bus.register("agent.chat.cancel", _agent_chat_cancel)
 
     # ---- 工作流全局变量（config/global_variables.json）----
     def _globals_call(fn, *a, **kw):

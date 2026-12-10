@@ -52,6 +52,8 @@ type LlmModelEntry = {
   max_input_tokens?: number;
   reasoning_effort?: string;
   protocol?: string;
+  /** 该模型支持图片输入（视觉理解）；勾选后 Agent 对话才能附加图片 */
+  vision?: boolean;
   system_prompt: string;
 };
 
@@ -759,6 +761,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       max_input_tokens: Math.trunc(maxInput),
       reasoning_effort: String(editDraft.reasoning_effort ?? ""),
       protocol: String(editDraft.protocol ?? "chat_completions"),
+      // 是否支持图片输入（视觉理解）：勾选后 Agent 对话才能附加图片
+      vision: editDraft.vision === true,
     };
   }
 
@@ -1711,6 +1715,17 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                                 <option value="xhigh">xhigh（极高）</option>
                                 <option value="max">max（最大）</option>
                               </select>
+                            </label>
+                            <label className="llm-field llm-field--check">
+                              <span>支持图片输入</span>
+                              <label className="llm-vision-check" title="勾选后，使用该模型的全局 Agent 对话可以附加图片（视觉理解）">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.vision === true}
+                                  onChange={(e) => setEditDraft((d) => ({ ...d, vision: e.target.checked }))}
+                                />
+                                <small className="llm-field__hint">勾选后 Agent 对话可发图片；不勾选时图片附件会被拒绝</small>
+                              </label>
                             </label>
                             <label className="llm-field">
                               <span>最大输入 tokens</span>

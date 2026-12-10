@@ -294,6 +294,19 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
         run.ended = true;
         break;
       }
+      case "agent.chat.cancelled": {
+        run.status = "已停止";
+        run.timeline.forEach((item) => {
+          if (item.kind === "tool" && (item.tool.status === "running" || item.tool.status === "waiting")) {
+            item.tool.status = "error";
+            item.tool.error = "已停止";
+          }
+          if (item.kind === "thinking" && !item.finished) item.finished = true;
+        });
+        run.streaming = false;
+        run.ended = true;
+        break;
+      }
       case "agent.chat.done": {
         run.streaming = false;
         run.ended = true;

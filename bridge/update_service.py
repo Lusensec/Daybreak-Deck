@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.51"
+APP_VERSION = "3.1.52"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.52":
+"""
+Agent 对话「停止」与图片附件（视觉模型）：
+1、全局 Agent 与画布 Agent 对话均可中途停止：agent.chat.cancel / workflow.agent.cancel 置位取消事件，run_agent 轮间与工具执行中轮询退出、模型流式逐行检查（LLM_CANCELLED）；已输出正文以「（已停止）」落盘收尾并广播 agent.chat.cancelled / workflow.agent.cancelled；等待审批中停止时同步拒绝该审批，不再卡到超时；前端发送按钮运行中切换为「停止」，未完成的工具行标记「已停止」
+2、模型条目新增「支持图片输入」（vision）选项（设置→AI 模型设置）：Agent 对话附加图片时按 请求级模型 > 档案覆盖 > 全局默认 判断视觉能力，未勾选拒收图片，后端再校验一次（AGENT_CHAT_MODEL_NO_VISION）；支持纯图片消息（可不带文字），历史消息图片附件显示缩略图，剪贴板图片可直接粘贴（通用名自动补时间戳文件名）
+3、Agent 对话区「跳到底部」：非底部状态显示悬浮按钮，平滑滚回并恢复流式贴底跟随
+4、附 agent_chat / workflow_agent 新增 112 + 51 行单测
+""",
     "v3.1.51":
 """
 Agent 长期记忆 + 对话历史压缩 + 会话命名与用量统计：

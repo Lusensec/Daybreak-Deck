@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import threading
 import time
 import uuid
 
@@ -41,6 +42,28 @@ _ATTACHMENT_EXTS = _ATTACHMENT_IMAGE_EXTS | _ATTACHMENT_TEXT_EXTS | _ATTACHMENT_
 WorkflowChatError = workflow_chat_service.WorkflowChatError
 
 _SESSIONS: dict[str, dict] = {}
+
+# in-flight conversation registry: request_id -> {"cancel_event", "workflow_id"};
+# the frontend Stop button triggers cancellation via workflow.agent.cancel,
+# and the canvas Agent terminates between rounds / during model stream reads
+_inflight_lock = threading.Lock()
+_inflight: dict[str, dict] = {}
+
+
+def cancel(request_id: str, workflow_id: str = "") -> dict:
+    # stop an in-flight canvas Agent conversation; return CHAT_CANCEL_NOT_FOUND if it does not exist or has already ended
+    rid = str(request_id or "").strip()
+    if not rid:
+        raise WorkflowChatError("CHAT_CANCEL_NOT_FOUND", "request does not exist or has already ended")
+    with _inflight_lock:
+        item = _inflight.get(rid)
+        if item is None:
+            raise WorkflowChatError("CHAT_CANCEL_NOT_FOUND", "request does not exist or has already ended")
+        if workflow_id and item.get("workflow_id") != workflow_id:
+            raise WorkflowChatError("CHAT_CANCEL_MISMATCH", "request does not match the current conversation")
+        item["cancel_event"].set()
+    return {"ok": True, "request_id": rid}
+
 
 _VARIABLE_NAME_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]*$")
 _VALID_VAR_TYPES = {"string", "number", "boolean", "array", "object"}
@@ -985,7 +1008,7 @@ def _merge_usage(total: dict, usage: dict) -> dict:
 
 def agent_chat(workflow_id: str, message: str, session_id: str = "",
                options: dict | None = None, attachments: list | None = None,
-               event_sink=None) -> dict:
+               event_sink=None, request_id: str = "") -> dict:
     wid = str(workflow_id or "").strip()
     if not wid:
         raise WorkflowChatError("CHAT_WORKFLOW_REQUIRED", "缺少工作流 ID")
@@ -1071,6 +1094,13 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
     usage: dict = {}
     reply = ""
     last_model = model
+    cancelled = False
+    all_text: list[str] = []   # full text increments of the whole body (not cleared; on cancellation, saved to disk as "stopped" based on this)
+    # cancel channel: register the in-flight request; the frontend Stop button sets the event via cancel()
+    rid = str(request_id or "").strip() or uuid.uuid4().hex
+    cancel_event = threading.Event()
+    with _inflight_lock:
+        _inflight[rid] = {"cancel_event": cancel_event, "workflow_id": wid}
 
     def _emit(kind: str, **fields) -> None:
         """把执行进度转发给前端（event_sink 在桥接侧做线程安全的 SSE 广播）。"""
@@ -1090,75 +1120,99 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
         text = text or ""
         return text if len(text) <= limit else text[:limit] + "…"
 
-    while steps < _MAX_STEPS:
-        remaining = deadline - time.monotonic()
-        if remaining <= 1:
-            raise WorkflowChatError("CHAT_TIMEOUT", "画布 Agent 处理超时，请重试或缩小需求范围")
-        steps += 1
-        _emit("step", event="round_start", round=steps)
-        round_no = steps
-        response = llm_service.chat_completion_stream(
-            messages,
-            model=model,
-            base_url=base_url,
-            api_key=api_key,
-            temperature=0.2,
-            max_tokens=int(cfg.get("max_tokens") or 4096),
-            max_input_tokens=int(cfg.get("max_input_tokens") or 0),
-            reasoning_effort=merged["reasoning_effort"] or str(cfg.get("reasoning_effort") or ""),
-            protocol=str(cfg.get("protocol") or "chat_completions"),
-            tools=tools,
-            tool_choice="auto",
-            timeout=min(_CALL_TIMEOUT, remaining),
-            on_delta=lambda chunk: _emit("delta", round=round_no, text=chunk),
-            on_reasoning=lambda chunk: _emit("reasoning", round=round_no, text=chunk),
-        )
-        usage = _merge_usage(usage, response.get("usage") or {})
-        last_model = str(response.get("model") or last_model)
-        content = str(response.get("content") or "")
-        calls = response.get("tool_calls") or []
-        if not calls:
-            reply = content.strip()
-            break
+    try:
+        while steps < _MAX_STEPS:
+            remaining = deadline - time.monotonic()
+            if remaining <= 1:
+                raise WorkflowChatError("CHAT_TIMEOUT", "画布 Agent 处理超时，请重试或缩小需求范围")
+            if cancel_event.is_set():
+                raise WorkflowChatError("CHAT_CANCELLED", "画布 Agent 已停止")
+            steps += 1
+            _emit("step", event="round_start", round=steps)
+            round_no = steps
+            response = llm_service.chat_completion_stream(
+                messages,
+                model=model,
+                base_url=base_url,
+                api_key=api_key,
+                temperature=0.2,
+                max_tokens=int(cfg.get("max_tokens") or 4096),
+                max_input_tokens=int(cfg.get("max_input_tokens") or 0),
+                reasoning_effort=merged["reasoning_effort"] or str(cfg.get("reasoning_effort") or ""),
+                protocol=str(cfg.get("protocol") or "chat_completions"),
+                tools=tools,
+                tool_choice="auto",
+                timeout=min(_CALL_TIMEOUT, remaining),
+                cancel_event=cancel_event,
+                on_delta=lambda chunk: (all_text.append(chunk), _emit("delta", round=round_no, text=chunk)),
+                on_reasoning=lambda chunk: _emit("reasoning", round=round_no, text=chunk),
+            )
+            usage = _merge_usage(usage, response.get("usage") or {})
+            last_model = str(response.get("model") or last_model)
+            content = str(response.get("content") or "")
+            calls = response.get("tool_calls") or []
+            if not calls:
+                reply = content.strip()
+                break
 
-        messages.append(response.get("message") or {"role": "assistant", "content": content})
-        for call in calls:
-            if not isinstance(call, dict):
-                continue
-            fn = call.get("function") if isinstance(call.get("function"), dict) else {}
-            name = str(fn.get("name") or "")
-            raw_args = fn.get("arguments")
-            if isinstance(raw_args, str):
-                try:
-                    args = json.loads(raw_args or "{}")
-                except json.JSONDecodeError:
+            messages.append(response.get("message") or {"role": "assistant", "content": content})
+            for call in calls:
+                if not isinstance(call, dict):
+                    continue
+                fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+                name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, str):
+                    try:
+                        args = json.loads(raw_args or "{}")
+                    except json.JSONDecodeError:
+                        args = {}
+                elif isinstance(raw_args, dict):
+                    args = raw_args
+                else:
                     args = {}
-            elif isinstance(raw_args, dict):
-                args = raw_args
-            else:
-                args = {}
-            if not isinstance(args, dict):
-                args = {}
-            _emit("step", event="tool_start", round=round_no, name=name,
-                  args=_preview(args, 600))
-            try:
-                result = _execute_tool(name, args, session)
-            except WorkflowChatError as e:
-                result = {"ok": False, "error": e.message or e.code, "code": e.code}
-            except workflow_service.WorkflowError as e:
-                result = {"ok": False, "error": e.message or e.code, "code": e.code}
-            except Exception as e:  # noqa: BLE001 —— 工具失败反馈给模型，不中断整个会话
-                result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-            tool_ok = bool(result.get("ok")) if isinstance(result, dict) else False
-            _emit("step", event="tool_end", round=round_no, name=name,
-                  error="" if tool_ok else str((result or {}).get("error") or ""),
-                  result=_preview(result, 600))
-            messages.append({
-                "role": "tool",
-                "tool_call_id": str(call.get("id") or ""),
-                "name": name,
-                "content": json.dumps(result, ensure_ascii=False),
-            })
+                if not isinstance(args, dict):
+                    args = {}
+                _emit("step", event="tool_start", round=round_no, name=name,
+                      args=_preview(args, 600))
+                try:
+                    result = _execute_tool(name, args, session)
+                except WorkflowChatError as e:
+                    result = {"ok": False, "error": e.message or e.code, "code": e.code}
+                except workflow_service.WorkflowError as e:
+                    result = {"ok": False, "error": e.message or e.code, "code": e.code}
+                except Exception as e:  # noqa: BLE001 —— 工具失败反馈给模型，不中断整个会话
+                    result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+                tool_ok = bool(result.get("ok")) if isinstance(result, dict) else False
+                _emit("step", event="tool_end", round=round_no, name=name,
+                      error="" if tool_ok else str((result or {}).get("error") or ""),
+                      result=_preview(result, 600))
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": str(call.get("id") or ""),
+                    "name": name,
+                    "content": json.dumps(result, ensure_ascii=False),
+                })
+
+    except WorkflowChatError as e:
+        if e.code != "CHAT_CANCELLED":
+            raise
+        cancelled = True
+        response = {"content": "", "tool_calls": [], "model": model, "usage": {}}
+    except llm_service.LLMError as e:
+        if getattr(e, "code", "") != "LLM_CANCELLED":
+            raise
+        cancelled = True
+        response = {"content": "", "tool_calls": [], "model": model, "usage": {}}
+    finally:
+        with _inflight_lock:
+            _inflight.pop(rid, None)
+
+    if cancelled:
+        _emit("cancelled", reason="user")
+        partial = "".join(all_text).strip()
+        reply = f"{partial}\n\n（已停止）" if partial else "（已停止）"
+        proposal = None
 
     proposal = session.get("proposal")
     if merged["mode"] == "read":
@@ -1169,7 +1223,7 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
         # 已应用/已撤销的旧建议不再回传给前端，避免重复展示
         if proposal and (proposal.get("applied") or proposal.get("undone")):
             proposal = None
-        if not proposal:
+        if not cancelled and not proposal:
             diff = _diff(session["base"], session["draft"])
             if diff["changes"]:
                 # 模型没有显式 finish_proposal，但草稿已有变化：仍然生成建议，避免修改丢失
@@ -1182,7 +1236,7 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
     # 自动执行：建议单可应用且未过期时直接复用 apply_proposal（快照 + 校验 + revision CAS）
     auto_applied = False
     saved_workflow = None
-    if (merged["mode"] == "auto" and proposal
+    if (not cancelled and merged["mode"] == "auto" and proposal
             and bool(proposal.get("can_apply")) and not proposal.get("stale")):
         try:
             applied = apply_proposal(
@@ -1225,6 +1279,7 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
         "usage": usage,
         "auto_applied": auto_applied,
         "draft_reset": draft_reset,
+        "cancelled": cancelled,
     }
     if auto_applied and saved_workflow is not None:
         # 只有自动应用成功才回传完整文档，前端据此刷新画布

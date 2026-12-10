@@ -912,6 +912,71 @@ def test_chat_auto_memory_failure_does_not_break_chat(profile, monkeypatch):
     assert result["reply"] == "收到"
 
 
+def test_chat_attachments_only_empty_message_ok(profile, monkeypatch):
+    """允许纯附件发送：消息为空但有附件时不报 AGENT_CHAT_MESSAGE_EMPTY。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    real_resolve = agent_profile_service.resolve
+
+    def no_model_side_effects(aid):
+        d = real_resolve(aid)
+        d["auto_memory"] = False
+        d["vision"] = True
+        return d
+
+    monkeypatch.setattr(agent_profile_service, "resolve", no_model_side_effects)
+    monkeypatch.setattr(
+        agent_chat_service, "_prepare_attachments",
+        lambda raw: [{"name": "a.png", "type": "image", "value": "D:/up/a.png"}])
+
+    result = agent_chat_service.chat(profile["id"], "", attachments=[{"name": "a.png"}])
+    assert result["reply"] == "收到"
+    # run_agent 收到空 prompt + 附件
+    assert calls[-1]["data"]["prompt"] == ""
+    assert calls[-1]["attachments"][0]["type"] == "image"
+    # 落盘：用户消息为纯附件标记，且带 attach_paths（图片缩略图数据源）
+    saved = agent_chat_service.get_session(profile["id"], "main")
+    user_msg = saved["messages"][0]
+    assert user_msg["content"] == "[附件：a.png]"
+    assert user_msg["attach_paths"] == ["D:/up/a.png"]
+
+
+def test_chat_image_attachment_requires_vision_model(profile, monkeypatch):
+    """当前模型未勾选「支持图片输入」时，图片附件在进模型前即被拒绝。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    monkeypatch.setattr(
+        agent_chat_service, "_prepare_attachments",
+        lambda raw: [{"name": "a.png", "type": "image", "value": "D:/up/a.png"}])
+
+    with pytest.raises(agent_chat_service.AgentChatError) as e:
+        agent_chat_service.chat(profile["id"], "看图", attachments=[{"name": "a.png"}])
+    assert e.value.code == "AGENT_CHAT_MODEL_NO_VISION"
+    assert not calls  # 未进入 run_agent
+
+
+def test_chat_image_attachment_allowed_when_vision_on(profile, monkeypatch):
+    """模型 vision=True 时图片附件放行。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    real_resolve = agent_profile_service.resolve
+
+    def patched(aid):
+        d = real_resolve(aid)
+        d["vision"] = True
+        d["auto_memory"] = False
+        return d
+
+    monkeypatch.setattr(agent_profile_service, "resolve", patched)
+    monkeypatch.setattr(
+        agent_chat_service, "_prepare_attachments",
+        lambda raw: [{"name": "a.png", "type": "image", "value": "D:/up/a.png"}])
+
+    result = agent_chat_service.chat(profile["id"], "看图", attachments=[{"name": "a.png"}])
+    assert result["reply"] == "收到"
+    assert calls[-1]["attachments"][0]["type"] == "image"
+
+
 def test_usage_stats_aggregates_persisted_work(profile, monkeypatch, iso_root):
     """usage_stats 聚合各会话助手消息的 work.usage（prompt/completion/total/轮次）。"""
     aid = profile["id"]
@@ -966,3 +1031,50 @@ def test_list_sessions_fallback_title_for_unnamed(profile, monkeypatch):
 
 
 
+
+
+def test_cancel_unknown_request(profile):
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service.cancel("no-such-request")
+    assert ei.value.code == "AGENT_CHAT_CANCEL_NOT_FOUND"
+    with pytest.raises(agent_chat_service.AgentChatError):
+        agent_chat_service.cancel("")
+
+
+def test_cancel_sets_inflight_event(profile):
+    ev = threading.Event()
+    with agent_chat_service._inflight_lock:
+        agent_chat_service._inflight["abc"] = {
+            "cancel_event": ev, "agent_id": profile["id"], "session_id": "main"}
+    try:
+        out = agent_chat_service.cancel("abc", profile["id"])
+        assert out == {"ok": True, "request_id": "abc"}
+        assert ev.is_set()
+    finally:
+        with agent_chat_service._inflight_lock:
+            agent_chat_service._inflight.pop("abc", None)
+
+
+def test_chat_cancel_persists_partial(profile, monkeypatch):
+    events: list = []
+
+    def fake(data, **kwargs):
+        ev = kwargs.get("cancel_event")
+        assert ev is not None
+        ev.set()
+        if kwargs.get("event_fn") is not None:
+            kwargs["event_fn"]({"event": "model_delta", "round": 1, "text": "部分正文"})
+        raise agent_service.AgentError("NODE_CANCELLED", "Agent 节点已取消")
+
+    monkeypatch.setattr(agent_service, "run_agent", fake)
+
+    result = agent_chat_service.chat(profile["id"], "你好",
+                                     request_id="r-cancel",
+                                     event_sink=lambda e, p: events.append(e))
+    assert result["cancelled"] is True
+    assert result["reply"] == "部分正文\n\n（已停止）"
+    session = agent_chat_service.get_session(profile["id"])
+    assert session["messages"][-1]["content"] == "部分正文\n\n（已停止）"
+    assert "cancelled" in events
+    with agent_chat_service._inflight_lock:
+        assert "r-cancel" not in agent_chat_service._inflight

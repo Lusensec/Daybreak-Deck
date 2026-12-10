@@ -393,7 +393,8 @@ export default function AppShell() {
     };
     const u1 = subscribeEvent("agent.chat.done", onTerminal);
     const u2 = subscribeEvent("agent.chat.error", onTerminal);
-    return () => { u1(); u2(); };
+    const u3 = subscribeEvent("agent.chat.cancelled", onTerminal);
+    return () => { u1(); u2(); u3(); };
   }, []);
 
   // 常驻：把 agent.chat.* 事件持续聚合到应用级快照（features/agent/liveRun）。
@@ -403,7 +404,7 @@ export default function AppShell() {
       "agent.chat.start",
       "agent.chat.delta", "agent.chat.reasoning", "agent.chat.step",
       "agent.chat.approval_request", "agent.chat.approval_resolved",
-      "agent.chat.error", "agent.chat.done",
+      "agent.chat.error", "agent.chat.done", "agent.chat.cancelled",
     ];
     const unsubs = types.map((t) => subscribeEvent(t, (p) => {
       useLiveRun.getState().handle(t, p as Record<string, unknown>);

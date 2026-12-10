@@ -4,7 +4,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  Loader2, ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, Eye, Paperclip,
+  Loader2, ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, Eye, Paperclip, Square,
   ShieldCheck, Sparkles, Trash2, Wand2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
 import {
@@ -356,6 +356,8 @@ export function AgentChatPanel({
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const sessionRef = useRef<string>(newSessionId());
+// 当前进行中发送的 request_id；「停止」按钮据此调 workflow.agent.cancel
+const stopRidRef = useRef("");
   const [width, setWidth] = useState(() => readWorkflowUiPrefs().agentWidth);
   const [offset, setOffset] = useState(() => readWorkflowLayout(workflowId).agentOffset);
   const offsetRef = useRef(offset);
@@ -671,6 +673,7 @@ export function AgentChatPanel({
     };
     // 流式通道：后端按 request_id 广播 workflow.agent.delta/reasoning/step
     const requestId = genId();
+    stopRidRef.current = requestId;
     clearLive();
     const isThisRun = (p: Record<string, unknown>) =>
       String(p.request_id ?? "") === requestId;
@@ -741,6 +744,19 @@ export function AgentChatPanel({
           setLiveStatus(errText ? `工具 ${toolLabelOf(name)} 执行失败` : `工具 ${toolLabelOf(name)} 已完成`);
         }
       }),
+      subscribeEvent("workflow.agent.cancelled", (p) => {
+        if (!isThisRun(p)) return;
+        // 停止时把未完成的工具行标记为已停止，避免一直转圈
+        mutateTimeline((items) => {
+          items.forEach((i) => {
+            if (i.kind === "tool" && i.status === "running") {
+              i.status = "error";
+              i.error = "已停止";
+            }
+          });
+        });
+        setLiveStatus("已停止");
+      }),
     ];
     try {
       const r = await sendCommand(
@@ -808,7 +824,23 @@ export function AgentChatPanel({
     } finally {
       unsubs.forEach((fn) => fn());
       clearLive();
+      stopRidRef.current = "";
       setSending(false);
+    }
+  }
+
+  // 「停止」进行中的画布 Agent 运行：让后端置位取消；已输出的正文以（已停止）收尾
+  async function stopRun() {
+    const rid = stopRidRef.current;
+    if (!rid) return;
+    try {
+      await sendCommand(
+        "workflow.agent.cancel",
+        { id: workflowId, workflow_id: workflowId, request_id: rid },
+        8000,
+      );
+    } catch {
+      // 请求可能刚好已结束（如点击瞬间后端刚收尾）：静默忽略
     }
   }
 
@@ -1310,11 +1342,11 @@ export function AgentChatPanel({
               />
               <button
                 className="wf-agent__send"
-                title="发送"
-                disabled={sending || uploading || !input.trim() || (prefs.mode === "auto" && dirty)}
-                onClick={() => void send()}
+                title={sending ? "停止" : "发送"}
+                disabled={!sending && (uploading || !input.trim() || (prefs.mode === "auto" && dirty))}
+                onClick={() => (sending ? void stopRun() : void send())}
               >
-                {sending ? <Loader2 size={15} className="spin" /> : <ArrowUp size={16} />}
+                {sending ? <Square size={14} fill="currentColor" /> : <ArrowUp size={16} />}
               </button>
             </div>
           </div>

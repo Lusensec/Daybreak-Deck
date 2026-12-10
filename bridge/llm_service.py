@@ -65,6 +65,8 @@ _MODEL_FIELD_DEFAULTS: Dict[str, Any] = {
     "max_input_tokens": 0,
     "reasoning_effort": "",
     "protocol": "chat_completions",
+    # 该模型是否支持图片输入（视觉理解）；勾选后 Agent 对话才能附加图片
+    "vision": False,
     "system_prompt": "",
 }
 
@@ -382,6 +384,7 @@ def add_model(entry: dict) -> dict:
             "max_input_tokens": _coerce("max_input_tokens", entry.get("max_input_tokens", 0)),
             "reasoning_effort": _coerce("reasoning_effort", str(entry.get("reasoning_effort") or "")),
             "protocol": _coerce("protocol", str(entry.get("protocol") or "chat_completions")),
+            "vision": _coerce("vision", entry.get("vision", False)),
             "system_prompt": _coerce("system_prompt", str(entry.get("system_prompt") or "")),
         }
         data["models"].append(new_model)
@@ -904,8 +907,11 @@ def _responses_body(model_name: str, messages: list[dict], temperature,
 def _responses_call(root: str, key: str, model_name: str, messages: list[dict], *,
                     temperature, max_output_tokens, effort,
                     tools=None, tool_choice="auto", timeout=60.0,
-                    stream=False, on_delta=None, on_reasoning=None) -> dict:
-    """Responses API 适配层：输入 chat messages，输出统一 chat completion 结构。"""
+                    stream=False, on_delta=None, on_reasoning=None,
+                    cancel_event=None) -> dict:
+    """Responses API 适配层：输入 chat messages，输出统一 chat completion 结构。
+
+    cancel_event：可选 threading.Event；置位时流式读取立即抛 LLMError("LLM_CANCELLED")。"""
     body = _responses_body(model_name, messages, temperature, max_output_tokens,
                            effort, tools, tool_choice, stream)
     url = f"{root}/responses"
@@ -933,6 +939,8 @@ def _responses_call(root: str, key: str, model_name: str, messages: list[dict], 
     try:
         with urllib.request.urlopen(req, timeout=max(1.0, float(timeout))) as resp:
             for raw_line in resp:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise LLMError("LLM_CANCELLED", "[cancelled] model call stopped")
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line or line.startswith(":") or line.startswith("event:"):
                     continue
@@ -1200,6 +1208,7 @@ def chat_completion_stream(
     tools: list[dict] | None = None,
     tool_choice: str = "auto",
     timeout: float = 60.0,
+    cancel_event=None,
 ) -> dict:
     """流式多轮对话（支持工具调用分片合并），返回与 chat_completion 相同的结构。
 
@@ -1220,6 +1229,7 @@ def chat_completion_stream(
             temperature=temp, max_output_tokens=tokens, effort=effort,
             tools=tools, tool_choice=tool_choice, timeout=timeout, stream=True,
             on_delta=on_delta, on_reasoning=on_reasoning,
+            cancel_event=cancel_event,
         )
     body = {
         "model": model_name,
@@ -1257,6 +1267,8 @@ def chat_completion_stream(
     try:
         with urllib.request.urlopen(req, timeout=max(1.0, float(timeout))) as resp:
             for raw_line in resp:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise LLMError("LLM_CANCELLED", "[cancelled] model call stopped")
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line or line.startswith(":") or line.startswith("event:"):
                     continue

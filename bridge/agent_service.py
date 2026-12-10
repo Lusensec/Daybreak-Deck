@@ -1754,7 +1754,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
           max_steps=_clamp_steps(data.get("max_steps")),
           timeout=timeout,
           workspace=str(data.get("workspace") or ""))
-    if not prompt:
+    if not prompt and not (attachments if isinstance(attachments, list) else []):
         _emit_terminal("agent_error", code="NODE_AGENT_PROMPT_EMPTY",
                        message="Agent 节点未配置提示词")
         if owns_logger and logger is not None:
@@ -2045,6 +2045,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         timeout=step_timeout,
                         tools=schemas,
                         tool_choice="auto",
+                        cancel_event=cancel_event,
                         on_delta=lambda text: _emit(
                             "model_delta", round=round_no, text=text),
                         on_reasoning=lambda text: _emit(
@@ -2066,6 +2067,9 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         tool_choice="auto",
                     )
             except llm_service.LLMError as e:
+                if e.code == "LLM_CANCELLED":
+                    _emit("cancelled", round=round_no, reason="cancel_event")
+                    raise AgentError("NODE_CANCELLED", "Agent node has been cancelled") from None
                 _emit("model_error", round=round_no, code=e.code or "NODE_AGENT_FAILED",
                       message=e.message or str(e))
                 raise AgentError(e.code or "NODE_AGENT_FAILED",

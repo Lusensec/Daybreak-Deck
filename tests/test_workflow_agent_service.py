@@ -540,3 +540,54 @@ def test_chat_mode_switch_resets_draft(iso_root, monkeypatch):
     saved = ws.get_workflow(wf["id"])
     assert saved["revision"] == before["revision"]
     assert len(saved["nodes"]) == len(before["nodes"])
+
+
+def test_cancel_unknown_request():
+    with pytest.raises(agent.WorkflowChatError) as e:
+        agent.cancel("no-such-request")
+    assert e.value.code == "CHAT_CANCEL_NOT_FOUND"
+    with pytest.raises(agent.WorkflowChatError):
+        agent.cancel("")
+
+
+def test_cancel_sets_inflight_event():
+    import threading
+    ev = threading.Event()
+    with agent._inflight_lock:
+        agent._inflight["c1"] = {"cancel_event": ev, "workflow_id": "w1"}
+    try:
+        out = agent.cancel("c1", "w1")
+        assert out == {"ok": True, "request_id": "c1"}
+        assert ev.is_set()
+    finally:
+        with agent._inflight_lock:
+            agent._inflight.pop("c1", None)
+
+
+def test_chat_cancel_persists_partial(iso_root, monkeypatch):
+    wf = ws.create_workflow("cancel")
+    monkeypatch.setattr(agent.llm_service, "get_config",
+                        lambda: {"model": "fake-model", "base_url": "https://fake.example/v1",
+                                 "api_key": "fake-key"})
+
+    def fake_stream(messages, *, on_delta=None, on_reasoning=None, **kwargs):
+        ev = kwargs.get("cancel_event")
+        assert ev is not None
+        if on_delta:
+            on_delta("partial")
+        ev.set()
+        raise agent.llm_service.LLMError("LLM_CANCELLED", "model call has been cancelled")
+
+    monkeypatch.setattr(agent.llm_service, "chat_completion_stream", fake_stream)
+    events: list = []
+    result = agent.agent_chat(
+        wf["id"], "hello",
+        event_sink=lambda k, f: events.append(k),
+        request_id="req-cancel",
+    )
+    assert result["cancelled"] is True
+    assert "partial" in result["reply"]
+    assert result["reply"].endswith("\u5df2\u505c\u6b62\uff09")
+    assert "cancelled" in events
+    with agent._inflight_lock:
+        assert "req-cancel" not in agent._inflight
