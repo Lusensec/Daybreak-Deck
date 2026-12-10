@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.49"
+APP_VERSION = "3.1.50"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.50":
+"""
+Agent 详情页 Skill / 知识库挂载列表可视化：
+1、Agent 详情页新增已挂载 Skill 与知识库的可视化列表（名称/描述或路径 + 移除按钮，空态提示），引用已失效的 Skill / 知识库以「已失效」红色标记并提示重新挂载或移除
+2、知识库挂载计数只统计正式的知识库条目，旧版本地知识源路径（legacy knowledge 字段）不再计入，并在提示区说明其不参与检索、可在后端档案中清理
+""",
     "v3.1.49":
 """
 知识库管理新增"内容浏览"，知识库条目保存幂等，选择器浮层重构为共享 Hook：

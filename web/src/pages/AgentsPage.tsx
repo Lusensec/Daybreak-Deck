@@ -2829,12 +2829,42 @@ export function AgentDetailPage() {
             <div className="wf-field__hint">
               选中的技能会注入系统提示词概要，Agent 通过 skill_load 按需读取正文。
             </div>
+            <div className="wf-agent-tools">
+              {doc.skills.length === 0 ? (
+                <div className="wf-agent-tools__empty">尚未挂载 Skill</div>
+              ) : doc.skills.map((sid) => {
+                  const meta = skills.find((s) => s.id === sid);
+                  const missing = !meta;
+                  return (
+                    <div
+                      key={sid}
+                      className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                      title={sid}
+                    >
+                      <span className="wf-agent-tool__name">
+                        {meta ? meta.name : `Skill 已失效（${sid}）`}
+                      </span>
+                      <span className="wf-agent-tool__desc">
+                        {missing ? "请从 Skill 库重新挂载" : (meta.description || meta.category || sid)}
+                      </span>
+                      <button
+                        type="button"
+                        className="wf-agent-tool__del"
+                        title="移除"
+                        onClick={() => toggleSkill(sid, false)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
+            </div>
           </section>
 
           <section className="wf-ai-section">
             <div className="wf-agent-tools__head">
               <div className="wf-ai-section__head">
-                知识库 · 已挂载 {doc.knowledge_bases.length + doc.knowledge.length}
+                知识库 · 已挂载 {doc.knowledge_bases.length}
               </div>
               <div className="wf-agent-tools__headactions">
                 <AgentKnowledgePicker
@@ -2855,6 +2885,37 @@ export function AgentDetailPage() {
             </div>
             <div className="wf-field__hint">
               选中的知识库会自动暴露 knowledge_search 工具，只检索已勾选的资料。
+              {doc.knowledge.length > 0 ? `另有 ${doc.knowledge.length} 个旧版本地知识源路径（不参与检索，可在后端档案中清理）。` : ""}
+            </div>
+            <div className="wf-agent-tools">
+              {doc.knowledge_bases.length === 0 ? (
+                <div className="wf-agent-tools__empty">尚未挂载知识库</div>
+              ) : doc.knowledge_bases.map((bid) => {
+                  const base = kbBases.find((k) => k.id === bid);
+                  const missing = !base;
+                  return (
+                    <div
+                      key={bid}
+                      className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                      title={bid}
+                    >
+                      <span className="wf-agent-tool__name">
+                        {base ? base.name : `知识库已失效（${bid}）`}
+                      </span>
+                      <span className="wf-agent-tool__desc">
+                        {missing ? "请到「管理」中重新创建或移除" : base.path}
+                      </span>
+                      <button
+                        type="button"
+                        className="wf-agent-tool__del"
+                        title="移除"
+                        onClick={() => toggleKnowledge(bid, false)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
             </div>
           </section>
 
