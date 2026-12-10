@@ -892,9 +892,23 @@ def _register_builtin_commands() -> None:
         await _bus.broadcast("knowledge.changed", {})
         return result
 
+    async def _knowledge_files(p, _ws) -> dict:
+        """列知识库内文本文件（管理弹窗内容浏览）"""
+        return await asyncio.to_thread(
+            _knowledge_call, knowledge_service.list_base_files,
+            str(p.get("id", "")))
+
+    async def _knowledge_read_file(p, _ws) -> dict:
+        """读知识库内单个文本文件全文（超 100K 字符截断）"""
+        return await asyncio.to_thread(
+            _knowledge_call, knowledge_service.read_base_file,
+            str(p.get("id", "")), str(p.get("path", "")))
+
     _bus.register("knowledge.list", _knowledge_list)
     _bus.register("knowledge.save", _knowledge_save)
     _bus.register("knowledge.delete", _knowledge_delete)
+    _bus.register("knowledge.files", _knowledge_files)
+    _bus.register("knowledge.read_file", _knowledge_read_file)
 
     # ---- AI 模型配置（config/llm.json，独立于 config.json / settings.json）----
     async def _llm_get(_p, _ws):

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.48"
+APP_VERSION = "3.1.49"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.49":
+"""
+知识库管理新增"内容浏览"，知识库条目保存幂等，选择器浮层重构为共享 Hook：
+1、知识库管理弹窗新增内容浏览 Tab：knowledge.files 列库内文本文件、knowledge.read_file 读单文件全文（路径越界/非文本/超 1MB 拒绝，超 100K 字符截断）；附默认配置 config/knowledge_bases.json 与 54 行新单测
+2、知识库条目 upsert 幂等：同名已存在时复用旧条目，重复保存不再产生多条同名记录
+3、Agent 知识/Skill 选择器浮层逻辑抽取为 useAnchoredPicker 共享 Hook，两选择器各减 37 行重复代码
+""",
     "v3.1.48":
 """
 更新检查：修复"暂不支持程序内自动安装"误报，减少 Gitee API 二次调用：

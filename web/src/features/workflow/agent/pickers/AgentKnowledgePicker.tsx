@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BookOpen, Check, Plus, Search } from "lucide-react";
+import { useAnchoredPicker } from "../../../../hooks/useAnchoredPicker";
 import type { KnowledgeBase } from "../../knowledge";
 
 /** 浮层通用关闭：点击外部 / Esc */
@@ -26,32 +27,6 @@ function useDismiss(
   }, [ref, extraRef, onClose]);
 }
 
-/** 浮层跟随锚点：每帧重算位置，子画布弹窗被拖动时菜单不会停留在原地 */
-function useAnchorFollow(
-  open: boolean,
-  anchorRef: React.RefObject<HTMLElement | null>,
-  place: (r: DOMRect) => { left: number; top: number },
-) {
-  const [pos, setPos] = useState({ left: 0, top: 0 });
-  const placeRef = useRef(place);
-  placeRef.current = place;
-  useEffect(() => {
-    if (!open) return;
-    let raf = 0;
-    const tick = () => {
-      const el = anchorRef.current;
-      if (el) {
-        const next = placeRef.current(el.getBoundingClientRect());
-        setPos((p) => (p.left === next.left && p.top === next.top ? p : next));
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    tick();
-    return () => cancelAnimationFrame(raf);
-  }, [open, anchorRef]);
-  return pos;
-}
-
 /** Agent 知识库选择器：只展示已管理的知识库，支持搜索与多选 */
 export function AgentKnowledgePicker({ bases, selected, loading, onToggle, compact = false }: {
   bases: KnowledgeBase[];
@@ -67,13 +42,6 @@ export function AgentKnowledgePicker({ bases, selected, loading, onToggle, compa
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   useDismiss(wrapRef, () => setOpen(false), menuRef);
-  const pos = useAnchorFollow(open, btnRef, (r) => {
-    const width = 300;
-    return {
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 340)),
-    };
-  });
 
   const keyword = query.trim().toLowerCase();
   const list = bases.filter((base) => {
@@ -81,6 +49,9 @@ export function AgentKnowledgePicker({ bases, selected, loading, onToggle, compa
     return [base.name, base.path, base.description]
       .filter(Boolean).join(" ").toLowerCase().includes(keyword);
   });
+  // 估算高度仅作首帧兜底（hook 内 ResizeObserver 实测接管）
+  const estH = 46 + Math.min(Math.max(list.length, 1) * 42, 300);
+  const pos = useAnchoredPicker(open, btnRef, menuRef, 300, estH);
 
   return (
     <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>

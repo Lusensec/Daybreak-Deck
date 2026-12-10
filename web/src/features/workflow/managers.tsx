@@ -17,6 +17,7 @@ import { useToast } from "../../components/toast";
 import { confirmOpen } from "../../components/ConfirmDialog";
 import { PromptOptimizeDialog, type PromptOptimizeKind } from "../../components/PromptOptimizeDialog";
 import { useDraggable } from "../../hooks/useDraggable";
+import { useAnchoredPicker } from "../../hooks/useAnchoredPicker";
 import { sendCommand, apiUrl, bridgeToken } from "../../services/ws";
 import { useKnowledgeStore, type KnowledgeBase } from "./knowledge";
 import {
@@ -26,6 +27,7 @@ import {
 import { usePluginStore, savedDefaultsOf, type PluginMeta, type PluginTool } from "./plugins";
 import { useMcpStore, type McpServer } from "./mcp";
 import { useSubagentStore, type SubagentConfig } from "./subagents";
+import { Markdown } from "../chat/Markdown";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "./agent/pickers/AgentKnowledgePicker";
 import "../../pages/WorkflowPage.css";
@@ -87,30 +89,143 @@ function useDismiss(
   }, [ref, extraRef, onClose]);
 }
 
-/** 浮层跟随锚点：每帧重算位置，子画布弹窗被拖动时菜单不会停留在原地 */
-function useAnchorFollow(
-  open: boolean,
-  anchorRef: React.RefObject<HTMLElement | null>,
-  place: (r: DOMRect) => { left: number; top: number },
-) {
-  const [pos, setPos] = useState({ left: 0, top: 0 });
-  const placeRef = useRef(place);
-  placeRef.current = place;
+/** 字节数格式化（知识库文件列表用） */
+function formatBytes(bytes: number): string {
+  if (!bytes) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+interface KbFileItem {
+  path: string;
+  name: string;
+  size: number;
+  suffix: string;
+}
+
+/** 知识库内容浏览：列文件 + 点开看正文（md 渲染为 Markdown，其余等宽文本） */
+function KnowledgeFileViewer({ baseId }: { baseId: string }) {
+  const [files, setFiles] = useState<KbFileItem[]>([]);
+  const [filesLoading, setFilesLoading] = useState(true);
+  const [truncated, setTruncated] = useState(false);
+  const [listError, setListError] = useState("");
+  const [query, setQuery] = useState("");
+  const [openItem, setOpenItem] = useState<KbFileItem | null>(null);
+  const [content, setContent] = useState<{ text: string; chars: number; truncated: boolean } | null>(null);
+  const [reading, setReading] = useState(false);
+  const [readError, setReadError] = useState("");
+
   useEffect(() => {
-    if (!open) return;
-    let raf = 0;
-    const tick = () => {
-      const el = anchorRef.current;
-      if (el) {
-        const next = placeRef.current(el.getBoundingClientRect());
-        setPos((p) => (p.left === next.left && p.top === next.top ? p : next));
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    tick();
-    return () => cancelAnimationFrame(raf);
-  }, [open, anchorRef]);
-  return pos;
+    let alive = true;
+    setFiles([]);
+    setFilesLoading(true);
+    setListError("");
+    setQuery("");
+    setOpenItem(null);
+    setContent(null);
+    setReadError("");
+    void sendCommand("knowledge.files", { id: baseId })
+      .then((r) => {
+        if (!alive) return;
+        setFiles(Array.isArray(r.files) ? (r.files as KbFileItem[]) : []);
+        setTruncated(Boolean(r.truncated));
+      })
+      .catch((e) => { if (alive) setListError(errText(e)); })
+      .finally(() => { if (alive) setFilesLoading(false); });
+    return () => { alive = false; };
+  }, [baseId]);
+
+  const q = query.trim().toLowerCase();
+  // 单文件型知识库的相对路径是 "."，过滤与展示都改用文件名
+  const shownName = (f: KbFileItem) => (f.path === "." ? f.name : f.path);
+  const shown = (q ? files.filter((f) => shownName(f).toLowerCase().includes(q)) : files).slice(0, 300);
+
+  async function openFile(item: KbFileItem) {
+    setOpenItem(item);
+    setReading(true);
+    setReadError("");
+    try {
+      const r = await sendCommand("knowledge.read_file", { id: baseId, path: item.path });
+      setContent({
+        text: String(r.content ?? ""),
+        chars: Number(r.chars ?? 0),
+        truncated: Boolean(r.truncated),
+      });
+    } catch (e) {
+      setReadError(errText(e));
+    } finally {
+      setReading(false);
+    }
+  }
+
+  const isMarkdown = openItem
+    ? (openItem.suffix === "md" || openItem.suffix === "markdown")
+    : false;
+
+  return (
+    <div className="wf-kbview">
+      <div className="wf-kbview__head">
+        <span className="wf-kbview__title">内容浏览</span>
+        <span className="wf-kbview__meta">
+          {filesLoading ? "正在读取文件…"
+            : `${files.length} 个文本文件${truncated ? "（已按上限截断）" : ""}`}
+        </span>
+      </div>
+      <div className="wf-kbview__split">
+        <div className="wf-kbview__files">
+          <input
+            className="wf-input wf-input--sm"
+            value={query}
+            placeholder="过滤文件…"
+            spellCheck={false}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <div className="wf-kbview__list">
+            {listError ? (
+              <div className="wf-kbview__state is-err">{listError}</div>
+            ) : shown.length === 0 && !filesLoading ? (
+              <div className="wf-kbview__state">
+                {files.length === 0 ? "没有可浏览的文本文件" : "没有匹配的文件"}
+              </div>
+            ) : shown.map((f) => (
+              <button
+                key={f.path}
+                type="button"
+                className={"wf-kbview__file" + (openItem?.path === f.path ? " is-active" : "")}
+                title={shownName(f)}
+                onClick={() => void openFile(f)}
+              >
+                <FileText size={12} className="wf-kbview__file-icon" />
+                <span className="wf-kbview__file-name">{shownName(f)}</span>
+                <em>{formatBytes(f.size)}</em>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="wf-kbview__content">
+          {reading ? (
+            <div className="wf-kbview__state"><Loader2 size={13} className="spin" /> 正在读取…</div>
+          ) : readError ? (
+            <div className="wf-kbview__state is-err">{readError}</div>
+          ) : content ? (
+            <>
+              {isMarkdown
+                ? <div className="wf-kbview__md"><Markdown>{content.text}</Markdown></div>
+                : <pre className="wf-kbview__pre">{content.text || "（空文件）"}</pre>}
+              {content.truncated ? (
+                <div className="wf-kbview__trunc">
+                  内容共 {content.chars} 字符，超过 10 万字符上限，仅显示开头部分
+                </div>
+              ) : null}
+            </>
+          ) : (
+            <div className="wf-kbview__state">点击左侧文件查看内容</div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function KnowledgeManagerModal({
@@ -126,6 +241,8 @@ export function KnowledgeManagerModal({
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  // 同步防重入：busy 是状态（渲染后才生效），快速连点会在同帧多次进入 save
+  const savingRef = useRef(false);
 
   // 模态框可拖拽：标题栏作为把手（项目统一使用 useDraggable）
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -165,9 +282,10 @@ export function KnowledgeManagerModal({
   }
 
   async function save() {
-    if (!draft) return;
+    if (!draft || savingRef.current) return;
     if (!draft.name.trim()) { toast.err("请填写知识库名称"); return; }
     if (!draft.path.trim()) { toast.err("请选择知识库路径"); return; }
+    savingRef.current = true;
     setBusy(true);
     try {
       const r = await sendCommand("knowledge.save", {
@@ -191,6 +309,7 @@ export function KnowledgeManagerModal({
     } catch (e) {
       toast.err(`保存知识库失败：${errText(e)}`);
     } finally {
+      savingRef.current = false;
       setBusy(false);
     }
   }
@@ -300,6 +419,7 @@ export function KnowledgeManagerModal({
                 <div className="wf-pluginlib__hint">
                   知识库仅用于本地文本检索，Agent 会在挂载的知识库范围内查询。
                 </div>
+                {editing && draft?.id ? <KnowledgeFileViewer baseId={draft.id} /> : null}
               </div>
             )}
           </section>
@@ -804,13 +924,6 @@ export function AgentPluginToolPicker({ plugins, selected, loading, onToggle }: 
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   useDismiss(wrapRef, () => setOpen(false), menuRef);
-  const pos = useAnchorFollow(open, btnRef, (r) => {
-    const width = 320;
-    return {
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 380)),
-    };
-  });
 
   const keyword = query.trim().toLowerCase();
   const groups = plugins
@@ -823,6 +936,10 @@ export function AgentPluginToolPicker({ plugins, selected, loading, onToggle }: 
       }),
     }))
     .filter((g) => g.tools.length > 0);
+  // 估算高度仅作首帧兜底（hook 内 ResizeObserver 实测接管）
+  const rows = groups.reduce((n, g) => n + 1 + g.tools.length, 0);
+  const estH = 46 + Math.min(Math.max(rows, 1) * 42, 300);
+  const pos = useAnchoredPicker(open, btnRef, menuRef, 320, estH);
 
   return (
     <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>
@@ -901,13 +1018,6 @@ export function AgentMcpPicker({ servers, selected, loading, toolsLoading, onTog
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   useDismiss(wrapRef, () => setOpen(false), menuRef);
-  const pos = useAnchorFollow(open, btnRef, (r) => {
-    const width = 320;
-    return {
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 360)),
-    };
-  });
 
   const keyword = query.trim().toLowerCase();
   const list = servers.filter((server) => {
@@ -915,6 +1025,9 @@ export function AgentMcpPicker({ servers, selected, loading, toolsLoading, onTog
     return [server.name, server.id, server.description, server.transport]
       .filter(Boolean).join(" ").toLowerCase().includes(keyword);
   });
+  // 估算高度仅作首帧兜底（hook 内 ResizeObserver 实测接管）
+  const estH = 46 + Math.min(Math.max(list.length, 1) * 42, 300);
+  const pos = useAnchoredPicker(open, btnRef, menuRef, 320, estH);
 
   return (
     <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>
@@ -989,13 +1102,6 @@ export function AgentSubagentPicker({ subagents, selected, loading, onToggle }: 
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   useDismiss(wrapRef, () => setOpen(false), menuRef);
-  const pos = useAnchorFollow(open, btnRef, (r) => {
-    const width = 320;
-    return {
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 360)),
-    };
-  });
 
   const keyword = query.trim().toLowerCase();
   const list = subagents.filter((item) => {
@@ -1003,6 +1109,9 @@ export function AgentSubagentPicker({ subagents, selected, loading, onToggle }: 
     return [item.name, item.id, item.description]
       .filter(Boolean).join(" ").toLowerCase().includes(keyword);
   });
+  // 估算高度仅作首帧兜底（hook 内 ResizeObserver 实测接管）
+  const estH = 46 + Math.min(Math.max(list.length, 1) * 42, 300);
+  const pos = useAnchoredPicker(open, btnRef, menuRef, 320, estH);
 
   return (
     <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>

@@ -3373,3 +3373,118 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   font-size: 10.5px; font-family: var(--font-ui); cursor: pointer;
 }
 .wf-plugin-tool__add:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ===== 知识库管理：内容浏览区（文件列表 + 正文预览） ===== */
+.wf-kbview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.wf-kbview__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.wf-kbview__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.wf-kbview__meta {
+  font-size: 11px;
+  color: var(--muted);
+}
+.wf-kbview__split {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 8px;
+}
+.wf-kbview__files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.wf-kbview__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 40px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.wf-kbview__file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.wf-kbview__file:hover { background: var(--entry-bg); }
+.wf-kbview__file.is-active { background: var(--accent-lo); color: var(--accent); }
+.wf-kbview__file-icon { flex: 0 0 auto; color: var(--muted); }
+.wf-kbview__file.is-active .wf-kbview__file-icon { color: var(--accent); }
+.wf-kbview__file-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-kbview__file em {
+  flex: 0 0 auto;
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.wf-kbview__content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: 340px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+}
+.wf-kbview__pre {
+  margin: 0;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+.wf-kbview__md {
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.wf-kbview__state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.wf-kbview__state.is-err { color: var(--error); }
+.wf-kbview__trunc {
+  flex: 0 0 auto;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  color: var(--warn, var(--muted));
+  font-size: 11px;
+}

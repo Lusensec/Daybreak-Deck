@@ -49,6 +49,8 @@ _SNIPPET_CHARS = 700
 _DEFAULT_TOP_K = 5
 _MAX_TOP_K = 10
 _MAX_RESULTS_PER_FILE = 2
+# 内容浏览（knowledge.read_file）单次返回上限：避免大文件卡死前端
+_MAX_READ_CHARS = 100_000
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ASCII_WORD_RE = re.compile(r"[A-Za-z0-9_]+")
@@ -285,6 +287,13 @@ def save_base(item) -> dict:
         raise KnowledgeError("KNOWLEDGE_BASE_INVALID", f"非法知识库 ID：{base_id!r}")
     items = _load_config()
     if not base_id:
+        # 新增条目按名称幂等：同名已存在时复用旧条目（更新而非再建一条），
+        # 避免前端重复提交/快速多点「保存」产生多条同名记录
+        for old in items:
+            if str(old.get("name") or "") == name:
+                base_id = str(old.get("id") or "")
+                break
+    if not base_id:
         base_id = f"kb_{secrets.token_hex(6)}"
         while any(str(x.get("id") or "") == base_id for x in items):
             base_id = f"kb_{secrets.token_hex(6)}"
@@ -341,6 +350,82 @@ def base_paths(ids) -> list:
         raise KnowledgeError("KNOWLEDGE_BASE_NOT_FOUND",
                              f"知识库不存在：{', '.join(missing)}")
     return paths
+
+
+def _base_entry(base_id: str) -> dict:
+    """按 ID 取知识库配置项，不存在即抛错（避免静默返回空）。"""
+    key = str(base_id or "").strip()
+    if not key:
+        raise KnowledgeError("KNOWLEDGE_BASE_INVALID", "缺少知识库 ID")
+    for item in _load_config():
+        if str(item.get("id") or "") == key:
+            return item
+    raise KnowledgeError("KNOWLEDGE_BASE_NOT_FOUND", f"知识库不存在：{key}")
+
+
+def _resolve_in_base(base: dict, rel: str) -> Path:
+    """把请求路径解析到知识库根目录内，拒绝越界与非文本文件。"""
+    root = _resolve(str(base.get("path") or ""))
+    rel_text = str(rel or "").strip()
+    if not rel_text:
+        raise KnowledgeError("KNOWLEDGE_FILE_INVALID", "缺少文件路径")
+    target = (root / rel_text).resolve()
+    if not target.is_file():
+        raise KnowledgeError("KNOWLEDGE_FILE_NOT_FOUND",
+                             f"文件不存在或不是文件：{rel_text}")
+    try:
+        target.relative_to(root)
+    except ValueError:
+        raise KnowledgeError("KNOWLEDGE_FILE_INVALID",
+                             "文件路径超出知识库范围") from None
+    if target.suffix.lower() not in _TEXT_EXTENSIONS:
+        raise KnowledgeError("KNOWLEDGE_FILE_INVALID",
+                             f"不支持的文本格式：{target.suffix}")
+    try:
+        if target.stat().st_size > _MAX_FILE_BYTES:
+            raise KnowledgeError("KNOWLEDGE_FILE_TOO_LARGE",
+                                 "文件超过 1MB 上限，无法浏览")
+    except OSError:
+        pass
+    return target
+
+
+def list_base_files(base_id: str) -> dict:
+    """列知识库内的文本文件（管理弹窗内容浏览用，复用检索的展开/过滤规则）。"""
+    base = _base_entry(base_id)
+    files, truncated = _iter_files([str(base.get("path") or "")])
+    root = _resolve(str(base.get("path") or ""))
+    entries = []
+    for p in files:
+        try:
+            rel = p.relative_to(root).as_posix()
+        except ValueError:
+            rel = p.name
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = 0
+        entries.append({
+            "path": rel,
+            "name": p.name,
+            "size": size,
+            "suffix": p.suffix.lower().lstrip("."),
+        })
+    return {"files": entries, "count": len(entries), "truncated": truncated}
+
+
+def read_base_file(base_id: str, rel_path: str) -> dict:
+    """读知识库内单个文本文件的全文（超限截断，返回 truncated 标记）。"""
+    base = _base_entry(base_id)
+    target = _resolve_in_base(base, rel_path)
+    text = _read_text(target)
+    truncated = len(text) > _MAX_READ_CHARS
+    return {
+        "path": str(rel_path or "").strip(),
+        "content": text[:_MAX_READ_CHARS],
+        "chars": len(text),
+        "truncated": truncated,
+    }
 
 
 # ============================ 对外 API ============================

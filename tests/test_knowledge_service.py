@@ -70,3 +70,57 @@ def test_large_file_skipped(tmp_path, monkeypatch):
     big.write_text("缓存 " * (ks._MAX_FILE_BYTES // 6 + 10), encoding="utf-8")
     result = ks.search([str(tmp_path)], "缓存")
     assert result["scanned_files"] == 0
+
+
+def test_list_and_read_base_files(corpus):
+    _root, docs = corpus
+    base = ks.save_base({"name": "docs", "path": str(docs)})
+    result = ks.list_base_files(base["id"])
+    assert result["count"] == 3  # png 被跳过
+    assert result["truncated"] is False
+    names = {f["name"] for f in result["files"]}
+    assert names == {"cache.md", "guide.txt", "notes.md"}
+    md = ks.read_base_file(base["id"], "cache.md")
+    assert "LRU" in md["content"] and md["truncated"] is False
+    sub = ks.read_base_file(base["id"], "sub/notes.md")
+    assert "发布流程" in sub["content"]
+
+
+def test_read_file_rejects_out_of_range(tmp_path, monkeypatch):
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    folder = tmp_path / "kb"
+    folder.mkdir()
+    (folder / "a.md").write_text("A", encoding="utf-8")
+    (tmp_path / "outside.md").write_text("B", encoding="utf-8")
+    base = ks.save_base({"name": "kb", "path": str(folder)})
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.read_base_file(base["id"], "../outside.md")
+    assert exc.value.code == "KNOWLEDGE_FILE_INVALID"
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.read_base_file(base["id"], "missing.md")
+    assert exc.value.code == "KNOWLEDGE_FILE_NOT_FOUND"
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.read_base_file("kb_missing", "a.md")
+    assert exc.value.code == "KNOWLEDGE_BASE_NOT_FOUND"
+
+
+def test_read_file_truncates_long_content(tmp_path, monkeypatch):
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    folder = tmp_path / "kb"
+    folder.mkdir()
+    (folder / "big.md").write_text("x" * (ks._MAX_READ_CHARS + 50), encoding="utf-8")
+    base = ks.save_base({"name": "kb", "path": str(folder)})
+    result = ks.read_base_file(base["id"], "big.md")
+    assert result["truncated"] is True
+    assert len(result["content"]) == ks._MAX_READ_CHARS
+
+
+def test_save_base_dedupes_by_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    folder = tmp_path / "kb"
+    folder.mkdir()
+    first = ks.save_base({"name": "同名库", "path": str(folder)})
+    second = ks.save_base({"name": "同名库", "path": str(folder)})
+    # 未带 id 的同名保存应幂等：复用同一条目而不是再建一条
+    assert second["id"] == first["id"]
+    assert len(ks.list_bases()) == 1

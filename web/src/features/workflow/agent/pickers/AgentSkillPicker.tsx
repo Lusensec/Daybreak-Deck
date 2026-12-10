@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Plus, Search, Sparkles } from "lucide-react";
+import { useAnchoredPicker } from "../../../../hooks/useAnchoredPicker";
 import type { SkillMeta } from "../../skills";
 
 /** 浮层通用关闭：点击外部 / Esc */
@@ -26,32 +27,6 @@ function useDismiss(
   }, [ref, extraRef, onClose]);
 }
 
-/** 浮层跟随锚点：每帧重算位置，子画布弹窗被拖动时菜单不会停留在原地 */
-function useAnchorFollow(
-  open: boolean,
-  anchorRef: React.RefObject<HTMLElement | null>,
-  place: (r: DOMRect) => { left: number; top: number },
-) {
-  const [pos, setPos] = useState({ left: 0, top: 0 });
-  const placeRef = useRef(place);
-  placeRef.current = place;
-  useEffect(() => {
-    if (!open) return;
-    let raf = 0;
-    const tick = () => {
-      const el = anchorRef.current;
-      if (el) {
-        const next = placeRef.current(el.getBoundingClientRect());
-        setPos((p) => (p.left === next.left && p.top === next.top ? p : next));
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    tick();
-    return () => cancelAnimationFrame(raf);
-  }, [open, anchorRef]);
-  return pos;
-}
-
 /** Skill 选择器：只展示已管理的 Skill，支持搜索与多选 */
 export function AgentSkillPicker({ skills, selected, loading, onToggle, compact = false }: {
   skills: SkillMeta[];
@@ -67,13 +42,6 @@ export function AgentSkillPicker({ skills, selected, loading, onToggle, compact 
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   useDismiss(wrapRef, () => setOpen(false), menuRef);
-  const pos = useAnchorFollow(open, btnRef, (r) => {
-    const width = 320;
-    return {
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
-      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 380)),
-    };
-  });
 
   const keyword = query.trim().toLowerCase();
   const list = skills.filter((skill) => {
@@ -81,6 +49,9 @@ export function AgentSkillPicker({ skills, selected, loading, onToggle, compact 
     return [skill.name, skill.id, skill.description, skill.category, skill.author]
       .filter(Boolean).join(" ").toLowerCase().includes(keyword);
   });
+  // 估算高度仅作首帧兜底：搜索头 + 当前行数（菜单实际高度由 hook 内 ResizeObserver 实测接管）
+  const estH = 46 + Math.min(Math.max(list.length, 1) * 42, 300);
+  const pos = useAnchoredPicker(open, btnRef, menuRef, 320, estH);
 
   return (
     <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>
