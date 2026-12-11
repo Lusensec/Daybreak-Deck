@@ -282,8 +282,13 @@ def _build_command(command: str, args: list) -> list:
     if not raw:
         raise McpError("MCP_INVALID", "stdio 服务缺少启动命令")
     # 进程环境 PATH 可能过期（应用启动早于 Node 安装 / PATH 更新）：
-    # 找不到时回退用注册表新鲜 PATH + 常见安装位置再查一次
+    # 找不到时依次尝试用户配置路径 → 注册表新鲜 PATH + 常见安装位置
     resolved = shutil.which(raw)
+    if not resolved:
+        from . import settings_service
+        user_paths = settings_service.get_all().get("command_env_paths", [])
+        if user_paths:
+            resolved = shutil.which(raw, path=os.pathsep.join(user_paths))
     if not resolved:
         fallback = os.pathsep.join(_fallback_path_dirs())
         if fallback:
@@ -314,6 +319,11 @@ class _StdioTransport:
             return
         cmd = _build_command(self.server.get("command"), self.server.get("args") or [])
         env = os.environ.copy()
+        # 将用户配置的命令搜索路径追加到 PATH，使子进程也能找到相关工具
+        from . import settings_service
+        user_paths = settings_service.get_all().get("command_env_paths", [])
+        if user_paths:
+            env["PATH"] = os.pathsep.join(user_paths + [env.get("PATH", "")])
         env.update({str(k): str(v) for k, v in (self.server.get("env") or {}).items()})
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"

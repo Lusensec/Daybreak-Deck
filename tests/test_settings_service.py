@@ -35,6 +35,7 @@ def test_missing_file_defaults(iso_root):
         "browser_home_url": "https://cn.bing.com/",
         "agent_collapse_process": True,
         "network_share": False,
+        "command_env_paths": [],
     }
 
 
@@ -104,9 +105,22 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
         "browser_home_url": "https://cn.bing.com/",
         "agent_collapse_process": True,
         "network_share": False,
+        "command_env_paths": [],
     }
     # 损坏文件仍可被 set 覆盖修复
     assert settings_service.set({"close_to_tray": True})["close_to_tray"] is True
+
+
+def test_set_command_env_paths_roundtrip(iso_root):
+    """command_env_paths 为字符串列表键，写入后各元素去首尾空白。"""
+    r = settings_service.set({"command_env_paths": ["  C:/Program Files/nodejs  ", "D:/tools/python"]})
+    assert r["command_env_paths"] == ["C:/Program Files/nodejs", "D:/tools/python"]
+    assert settings_service.get_all()["command_env_paths"] == ["C:/Program Files/nodejs", "D:/tools/python"]
+    # 拒绝非列表 / 含空字符串
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"command_env_paths": "C:/Program Files/nodejs"})
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"command_env_paths": ["C:/ok", "   "]})
 
 
 def test_resolve_close_action_matrix():

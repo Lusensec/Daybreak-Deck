@@ -14,6 +14,9 @@
                  局域网其他设备可用浏览器直接访问 http://<本机IP>:端口/ 使用同一套前端与后端；
                  关闭时仅绑定 127.0.0.1（默认，安全）。鉴权仍走 X-Bridge-Token（机制不变）。
                  切换即时生效（重启 HTTP 服务，端口不变，窗口/SSE/广播不受影响）。
+  command_env_paths 「命令搜索路径」——用户自定义的命令搜索目录列表（如 Node.js / Python 安装目录）。
+                 MCP stdio 启动命令与 Agent 内置 run_command 工具查找命令时，
+                 会将这些目录追加到 PATH 中搜索。默认空列表（仅用系统环境变量）。
 
 设计对齐 shortcut_service / menu_service：
   - 相对项目根（frozen → exe 旁；开发 → 仓库根），set_root 供测试隔离
@@ -44,6 +47,7 @@ _DEFAULTS: Dict[str, Any] = {
     "browser_home_url": "https://cn.bing.com/",
     "agent_collapse_process": True,
     "network_share": False,
+    "command_env_paths": [],
 }
 
 
@@ -103,6 +107,13 @@ def _coerce(key: str, value: Any) -> Any:
         if not isinstance(value, str) or not value.strip():
             raise SettingsError("SETTINGS_INVALID", f"设置项 {key} 需要非空字符串")
         return value.strip()
+    if isinstance(default, list):
+        if not isinstance(value, list):
+            raise SettingsError("SETTINGS_INVALID", f"设置项 {key} 需要列表")
+        for i, item in enumerate(value):
+            if not isinstance(item, str) or not item.strip():
+                raise SettingsError("SETTINGS_INVALID", f"设置项 {key}[{i}] 需要非空字符串")
+        return [item.strip() for item in value]
     return value
 
 

@@ -1247,15 +1247,32 @@ export function AgentDetailPage() {
   // 时才滚到底；展开/收起思考块、工具行、工作记录不触发滚动
   const nearBottomRef = useRef(true);
   const forceScrollRef = useRef(false);
+  // 区分「用户主动上滚」和「内容增长/收缩导致的 scrollTop 变化」：
+  // 仅当 scrollTop 真正减小且非内容收缩（scrollHeight 减小导致浏览器 clamp）时才取消跟随
+  const prevScrollTopRef = useRef(0);
+  const prevScrollHeightRef = useRef(0);
   // 「不在底部」状态：驱动对话区悬浮的「跳到底部」按钮显隐
   const [atBottom, setAtBottom] = useState(true);
 
   // 滚动时更新「是否处于底部附近」（距底 < 80px 视为在底部）
   function onListScroll(e: ReactUIEvent<HTMLDivElement>) {
     const el = e.currentTarget;
-    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-    nearBottomRef.current = near;
-    setAtBottom((cur) => (cur === near ? cur : near));
+    const curHeight = el.scrollHeight;
+    const near = curHeight - el.scrollTop - el.clientHeight < 80;
+    // 内容收缩（思考块折叠等）时浏览器会 clamp scrollTop 向下，这不是用户意图
+    const contentShrank = curHeight < prevScrollHeightRef.current;
+    const userScrolledUp = el.scrollTop < prevScrollTopRef.current && !contentShrank;
+
+    if (near) {
+      nearBottomRef.current = true;
+    } else if (userScrolledUp) {
+      nearBottomRef.current = false;
+    }
+    // 内容增长（scrollTop 不变但 scrollHeight 变大）：保持 nearBottomRef 不变（仍为 true）
+
+    prevScrollTopRef.current = el.scrollTop;
+    prevScrollHeightRef.current = curHeight;
+    setAtBottom(nearBottomRef.current);
   }
 
   useEffect(() => {
@@ -3313,7 +3330,6 @@ export function AgentDetailPage() {
               onClick={jumpToBottom}
             >
               <ChevronDown size={15} />
-              {sending ? <span className="agents-chat__jump-label">最新</span> : null}
             </button>
           ) : null}
           </div>

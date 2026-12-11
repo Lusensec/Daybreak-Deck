@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.55"
+APP_VERSION = "3.1.56"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.56":
+"""
+设置新增「命令搜索路径」（自定义 PATH 目录）+ 对话滚动跟随修正：
+1、工作台设置新增「命令搜索路径」卡片：可添加/删除/保存自定义命令目录列表（存 config/settings.json 的 command_env_paths，字符串列表校验、去首尾空白）；MCP stdio 启动命令与 Agent 内置 run_command 查找可执行文件时，这些目录会追加到 PATH 优先搜索（查找顺序：进程 PATH → 用户配置路径 → 注册表新鲜 PATH + 常见安装位置），解决打包 exe 后 PATH 缺失 node / python 等工具的问题
+2、Agent 对话区滚动跟随修正：内容收缩（如思考块折叠）导致的 scrollTop 被浏览器 clamp 不再误判为用户上滚而取消贴底跟随，仅真正上滚才显示「跳到底部」；跳转按钮去掉「最新」文字
+3、附 settings_service 新键 14 行单测
+""",
     "v3.1.55":
 """
 MCP stdio 命令解析 PATH 兜底 + 启动失败提示优化：

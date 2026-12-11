@@ -149,6 +149,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   } | null>(null);
   const [networkBusy, setNetworkBusy] = useState(false);
   const [netCopied, setNetCopied] = useState(false);
+  // 「命令搜索路径」：用户自定义的 PATH 目录列表，MCP / Agent 命令查找时追加搜索
+  const [commandEnvPaths, setCommandEnvPaths] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -538,7 +540,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (!open) return;
     sendCommand("settings.get", {})
       .then((r) => {
-        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; network_share?: boolean };
+        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; network_share?: boolean; command_env_paths?: string[] };
         setCloseToTray(Boolean(cfg.close_to_tray));
         setBrowserDevtools(Boolean(cfg.browser_devtools));
         setAgentCollapseProcessState(Boolean(cfg.agent_collapse_process ?? true));
@@ -548,6 +550,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             : BROWSER_HOME_URL,
         );
         setNetworkShare(Boolean(cfg.network_share));
+        setCommandEnvPaths(Array.isArray(cfg.command_env_paths) ? cfg.command_env_paths : []);
       })
       .catch(() => {
         setCloseToTray(false);
@@ -555,6 +558,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         setAgentCollapseProcessState(true);
         setBrowserHomeUrl(BROWSER_HOME_URL);
         setNetworkShare(false);
+        setCommandEnvPaths([]);
       });
   }, [open]);
 
@@ -657,6 +661,37 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       await sendCommand("settings.set", { browser_home_url: url });
       setBrowserHomeUrl(url);
     }, `默认浏览器首页已设为：${url}`);
+  }
+
+  /** 命令搜索路径（command_env_paths 存桥接侧 config/settings.json，MCP 与 Agent 命令查找时追加到 PATH） */
+  function saveCommandEnvPaths() {
+    const cleaned = commandEnvPaths
+      .map((p) => p.trim())
+      .filter(Boolean);
+    void run(async () => {
+      await sendCommand("settings.set", { command_env_paths: cleaned });
+      setCommandEnvPaths(cleaned);
+    }, cleaned.length > 0
+      ? `已保存 ${cleaned.length} 个命令搜索路径`
+      : "已清空命令搜索路径");
+  }
+
+  function addCommandEnvPath() {
+    const input = document.getElementById("cmd-env-path-input") as HTMLInputElement | null;
+    if (!input) return;
+    const val = input.value.trim();
+    if (!val) return;
+    if (commandEnvPaths.some((p) => p.toLowerCase() === val.toLowerCase())) {
+      input.value = "";
+      return;
+    }
+    const next = [...commandEnvPaths, val];
+    setCommandEnvPaths(next);
+    input.value = "";
+  }
+
+  function removeCommandEnvPath(index: number) {
+    setCommandEnvPaths((prev) => prev.filter((_, i) => i !== index));
   }
 
   /** v3.1.28 允许局域网设备访问（network.share.set：重启 HTTP 服务到 0.0.0.0 / 127.0.0.1） */
@@ -1132,6 +1167,60 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     />
                     <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
                   </label>
+                </div>
+              </section>
+
+              <section className="settings-card">
+                <div className="settings-card__title">命令搜索路径</div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">自定义 PATH 目录</div>
+                    <div className="settings-row__desc">
+                      当 MCP 启动命令（如 npx）或 Agent 命令工具找不到可执行文件时，会在此列表中搜索。
+                      默认从系统环境变量获取；若打包 exe 后 PATH 缺失，可手动添加 Python / Node.js 等目录。
+                    </div>
+                  </div>
+                </div>
+                <div className="cmd-env-paths">
+                  {commandEnvPaths.length > 0 && (
+                    <ul className="cmd-env-paths__list">
+                      {commandEnvPaths.map((p, i) => (
+                        <li key={i} className="cmd-env-paths__item">
+                          <code>{p}</code>
+                          <button
+                            type="button"
+                            className="cmd-env-paths__remove"
+                            title="移除此路径"
+                            onClick={() => removeCommandEnvPath(i)}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="cmd-env-paths__input">
+                    <input
+                      id="cmd-env-path-input"
+                      type="text"
+                      placeholder="如 C:\Program Files\nodejs 或 D:\Python311"
+                      spellCheck={false}
+                      autoComplete="off"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") { e.preventDefault(); addCommandEnvPath(); }
+                      }}
+                    />
+                    <button type="button" className="form-btn" onClick={addCommandEnvPath}>
+                      <Plus size={14} /> 添加
+                    </button>
+                    <button type="button" className="form-btn primary" disabled={busy || commandEnvPaths.length === 0} onClick={() => saveCommandEnvPaths()}>
+                      <Save size={14} /> 保存
+                    </button>
+                  </div>
+                  <p className="settings-card__note">
+                    保存后，MCP stdio 启动命令与 Agent 内置命令工具查找可执行文件时，这些目录会追加到 PATH 中。
+                    打包 exe 后若 PATH 缺失 node / python 等工具，请添加对应安装目录。
+                  </p>
                 </div>
               </section>
 

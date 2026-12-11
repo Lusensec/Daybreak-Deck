@@ -818,11 +818,19 @@ def _run_shell(command: str, cwd: Path, timeout: float, cancel_event) -> dict:
     popen_kw = {}
     if os.name == "nt":
         popen_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    # 将用户配置的命令搜索路径追加到 PATH，使子进程能解析 npx / uvx 等命令
+    from . import settings_service
+    user_paths = settings_service.get_all().get("command_env_paths", [])
+    env = None
+    if user_paths:
+        env = os.environ.copy()
+        env["PATH"] = os.pathsep.join(user_paths + [env.get("PATH", "")])
     try:
         proc = subprocess.Popen(
             command, shell=True, cwd=str(cwd),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace", **popen_kw)
+            text=True, encoding="utf-8", errors="replace",
+            env=env, **popen_kw)
     except OSError as e:
         raise RuntimeError(f"命令启动失败：{e}") from None
 

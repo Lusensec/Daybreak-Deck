@@ -348,12 +348,6 @@ body.agents-resizing {
   color: var(--accent);
 }
 
-.agents-chat__jump-label {
-  color: var(--muted);
-  font-size: 9.5px;
-  line-height: 1;
-}
-
 @keyframes agents-chat-jump-in {
   from {
     opacity: 0;
