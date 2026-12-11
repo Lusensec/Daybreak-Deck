@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.63"
+APP_VERSION = "3.1.64"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.64":
+"""
+Agent 对话前端等待上限自适应 + 超时僵尸任务中止：
+1、agent.chat 前端等待上限由固定 600 秒改为动态覆盖后端最坏耗时（Agent 总超时 + 审批等待 600s + 收尾余量，最低 600s）——此前后端慢任务时客户端先放弃，误报「cmd agent.chat timeout」且后台任务仍在跑
+2、等待超时时前端主动发 agent.chat.cancel 中止本轮后台线程，提示「已请求中止本轮任务」，消除界面已结束、后台仍在跑的僵尸任务
+""",
     "v3.1.63":
 """
 AI 优化技能胶囊所见即所得还原 + 发送消息去重：

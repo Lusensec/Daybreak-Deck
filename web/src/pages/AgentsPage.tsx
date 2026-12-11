@@ -2063,6 +2063,12 @@ export function AgentDetailPage() {
       sent_at: new Date().toISOString(),
     });
     const assistantId = `stream-${requestId}`;
+    // 前端等待上限必须覆盖后端最坏耗时：Agent 总超时 + 审批等待（600s）+ 收尾余量。
+    // 否则客户端会先于后端放弃，误报「cmd agent.chat timeout」并留下仍在跑的后台任务。
+    const rpcTimeoutMs = Math.max(
+      600_000,
+      (Math.max(1, Number(doc.timeout) || 300) + 660) * 1000,
+    );
     streamBufferRef.current = "";
     streamStatusRef.current = "";
     timelineRef.current = [];
@@ -2343,7 +2349,7 @@ export function AgentDetailPage() {
         context: debugMode
           ? { workflow_id: debugWorkflow, node_id: debugNode }
           : undefined,
-      }, 600000);
+      }, rpcTimeoutMs);
       const reply = String(r.reply ?? "").trim() || "（模型没有返回内容，请重试）";
       const wasCancelled = Boolean((r as { cancelled?: unknown }).cancelled);
       const work = (r.work && typeof r.work === "object" ? r.work : {}) as WorkMeta;
@@ -2395,7 +2401,16 @@ export function AgentDetailPage() {
       });
       flushStream();
       patchStream({ streaming: false });
-      setChatError(errText(e));
+      const msg = errText(e);
+      if (msg === "cmd agent.chat timeout") {
+        // 前端已放弃等待：主动中止后台线程，避免"界面已结束、后台仍在跑"的僵尸任务
+        void sendCommand("agent.chat.cancel", { id, request_id: requestId }, 8000).catch(() => {});
+        setChatError(
+          `等待 Agent 响应超时（已等待约 ${Math.round(rpcTimeoutMs / 1000)} 秒），已请求中止本轮任务。`,
+        );
+      } else {
+        setChatError(msg);
+      }
     } finally {
       unsubs.forEach((fn) => fn());
       // 请求异常/取消时后端会清理等待中的审批，前端同步移除失效卡片
