@@ -169,9 +169,13 @@ def optimize(kind: str, text: str, context: Any = None) -> dict:
         user_text += f"\n【上下文】\n{context_text}\n"
     user_text += "\n请只输出优化后的提示词正文。"
 
-    max_tokens = 600 if kind in ("subagent_description", "agent_description") else (
-        1024 if not text.strip() else min(4096, max(512, int(len(text) * 1.5) + 256))
-    )
+    if kind in ("subagent_description", "agent_description"):
+        max_tokens = 600
+    else:
+        # 优化器会依据上下文扩写提示词，短原文也可能产出上千字；
+        # 仅按原文长度估算会让 max_tokens 落到 512 的下限，导致输出被截断。
+        estimate = int((len(text) + len(context_text)) * 1.5) + 512
+        max_tokens = min(4096, max(2048, estimate))
     response = llm_service.chat_completion(
         [
             {"role": "system", "content": _system_prompt(kind)},

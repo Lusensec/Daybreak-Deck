@@ -393,7 +393,16 @@ function FloatBrowser({ floatKey, url }: { floatKey: string; url: string }) {
     const read = () => {
       const r = el.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) return null;
-      return { x: r.left, y: r.top, width: r.width, height: r.height };
+      // 原生控件是独立子窗体（z 序高于 SPA DOM）：若贴住左/右/下边，会盖住 .float-edge
+      // 拉伸手柄热区，使浏览器子窗口无法从这三侧拉伸（菜单/导航子窗口无原生控件，不受影响）。
+      // 这里让出 10px（与 .float-edge--* 宽度一致；上两角位于标题栏区，无需让位）。
+      const edge = 10;
+      return {
+        x: r.left + edge,
+        y: r.top,
+        width: Math.max(2, r.width - edge * 2),
+        height: Math.max(2, r.height - edge),
+      };
     };
     const attach = () => {
       if (!alive) return;

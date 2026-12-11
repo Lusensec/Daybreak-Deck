@@ -106,7 +106,9 @@ interface AgentSidebarProps {
 
 /**
  * 全局 Agent 详情页右侧边栏：只读文件列表 + 内置浏览器。
- * 浏览器复用 useBrowserStore 与 BrowserPage 的原生/iframe 双模式策略。
+ * 浏览器复用 useBrowserStore 与 BrowserPage 的原生/iframe 双模式策略；
+ * 「浏览器」子页签默认只显示该 Agent 的专属标签（与后端 native 会话键
+ * 浏览器::Agent-<agentId 前 8 位> 一致），不跟随全局激活标签。
  */
 export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: AgentSidebarProps) {
   const toast = useToast();
@@ -325,7 +327,13 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
   /** ============================ 浏览器页签 ============================ */
   const tabs = useBrowserStore((s) => s.tabs);
   const activeId = useBrowserStore((s) => s.activeId);
-  const activeTab = tabs.find((t) => t.id === activeId);
+  // 该 Agent 专属浏览器标签（与后端 native 会话键一致）；「浏览器」子页签默认只显示它
+  const agentTabName = `Agent-${agentId.slice(0, 8)}`;
+  const agentTabId = `浏览器::${agentTabName}`;
+  const agentTab = tabs.find((t) => t.id === agentTabId);
+  const activeTab = tab === "browser" && agentTab
+    ? agentTab
+    : tabs.find((t) => t.id === activeId);
   const activeTabId = activeTab?.id ?? "";
   const activeTabUrl = activeTab?.url ?? "";
   const [nativeEnv, setNativeEnv] = useState<"unknown" | "yes" | "no">("unknown");
@@ -353,6 +361,16 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
       });
     return () => { alive = false; };
   }, []);
+
+  // 切到「浏览器」子页签时始终把该 Agent 专属标签激活（不存在则创建为 about:blank），
+  // 避免带着全局激活标签（用户在内置浏览器里正看的页面）一起显示
+  useEffect(() => {
+    if (tab !== "browser") return;
+    const st = useBrowserStore.getState();
+    const existing = st.tabs.find((t) => t.id === agentTabId);
+    const url = existing && existing.url !== "about:blank" ? existing.url : "about:blank";
+    st.openTab("浏览器", agentTabName, url);
+  }, [tab, agentTabId, agentTabName]);
 
   // 切换标签或页面 URL 变化时同步地址栏（正在输入时不覆盖）
   useEffect(() => {
