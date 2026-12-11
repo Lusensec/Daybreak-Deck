@@ -129,6 +129,13 @@
   gap: 10px;
   height: 100%;
 }
+/* 浮层内导航行：与浮窗白底（--panel）同色，去掉通栏底边与左右内边距，
+   避免工具栏子窗口的白面板里出现一条灰色横条 + 多余分隔线 */
+.float-canvas__row {
+  background: transparent;
+  border-bottom: 0;
+  padding: 2px 0;
+}
 
 /* 顶栏菜单按钮：已脱离态（虚线轮廓 + 降透明度 + 「已脱离」角标；按钮本身无 border，用 outline） */
 .nav-link--detached,

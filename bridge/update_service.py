@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.71"
+APP_VERSION = "3.1.72"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.72":
+"""
+标签栏样式统一与去重（导航行 / Agent·工作流标签栏一套公共规则）：
+1、主视图导航行（.nav-bar-row）与 Agent / 工作流标签栏（.wf-tabs）合并为 AppShell.css 公共规则：底色（--panel）、间距、高度与按钮尺寸（.nav-bar-row__btn / .wf-tab 统一 26px 高同状态色）完全一致，WorkflowPage.css 删除重复定义只保留标签特有部分；标签栏与下方操作行同白底时去掉标签栏底边（分隔线交给 .wf-topbar 一条线）
+2、浮动子窗口画布内导航行（.float-canvas__row）改透明底无内边距，消除浮窗白面板里的灰色横条与多余分隔线
+""",
     "v3.1.71":
 """
 修复首页「加入首页」引用卡片导致工具排序报错：

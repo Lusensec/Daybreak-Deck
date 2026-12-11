@@ -10,42 +10,17 @@
   color: var(--text);
 }
 
-/* ---- 顶部工作流标签栏（与主应用顶部菜单/导航栏严格同高同边框） ---- */
-.wf-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
-  min-height: 32px;
-  padding: 2px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--heading-bg);
-  overflow-x: auto;
-  overflow-y: hidden;
-}
-.wf-tabs::-webkit-scrollbar { height: 0; }
+/* ---- 顶部标签栏（Agent / 工作流）----
+   基础布局/底色/按钮尺寸统一由 AppShell.css 的 .nav-bar-row, .wf-tabs 公共规则提供，
+   这里只保留标签栏特有部分（标签宽度、脱离态、关闭/新建按钮）。 */
 .wf-tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12.5px;
-  font-family: var(--font-ui);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s;
 }
-.wf-tab:hover { color: var(--text); background: var(--heading-active); }
-.wf-tab.is-active {
-  background: var(--accent-lo);
-  color: var(--accent);
-  font-weight: 600;
-}
+/* 标签栏与下方操作行同为 --panel 白底：去掉标签栏底边，分隔线交给 .wf-topbar 的底边
+   （等同自定义菜单页「导航行 + 内容区」只有一条分隔线的观感） */
+.wf-page > .wf-tabs { border-bottom: 0; }
 .wf-tab--home { flex: 0 0 auto; }
 .wf-tab--item { min-width: 100px; max-width: 220px; }
 /* 已脱离为子窗口 / 拖拽悬停插入位 */

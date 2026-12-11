@@ -181,40 +181,53 @@
 
 /* ---- 导航栏行（菜单栏正下方，常驻第二行；主视图与子窗口画布同款，可横向滚动） ----
    v2.2.2：该行下沉到右侧内容列顶部（不再横跨整窗压在侧栏上方），
-   并压缩高度（40px → 32px），按钮内边距同步收紧。 */
-.nav-bar-row {
+   并压缩高度（40px → 32px），按钮内边距同步收紧。
+   v3.1.68：与 Agent / 工作流标签栏（.wf-tabs）合并为一套公共规则（底色、间距、
+   高度、按钮尺寸完全一致），两处只保留各自的布局差异。 */
+.nav-bar-row,
+.wf-tabs {
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 2px 16px;
   min-height: 32px;
   flex: 0 0 auto;
-  background: var(--heading-bg);
+  background: var(--panel);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;           /* 单行横向，滚轮驱动（SSH 下拉 sticky 常驻左侧） */
   overflow-y: hidden;
   scrollbar-width: none;
 }
-.nav-bar-row::-webkit-scrollbar { display: none; }
+.nav-bar-row::-webkit-scrollbar,
+.wf-tabs::-webkit-scrollbar { display: none; height: 0; }
 .nav-bar-row__label {
   font-size: 12px;
   font-weight: 700;
   padding: 4px 8px;
   flex: 0 0 auto;
 }
-.nav-bar-row__btn {
-  padding: 4px 10px;
+/* 导航按钮：主视图导航 / 浏览器标签 / Agent·工作流标签共用同一套尺寸与状态色 */
+.nav-bar-row__btn,
+.wf-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
   border-radius: 6px;
   font-size: 12.5px;
   color: var(--muted);
   background: transparent;
-  border: none;
   cursor: pointer;
   white-space: nowrap;
   font-family: var(--font-ui);
+  transition: background 0.12s, color 0.12s;
 }
-.nav-bar-row__btn:hover { background: var(--heading-active); color: var(--text); }
-.nav-bar-row__btn.active { background: var(--accent-lo); color: var(--accent); font-weight: 600; }
+.nav-bar-row__btn:hover,
+.wf-tab:hover { background: var(--heading-active); color: var(--text); }
+.nav-bar-row__btn.active,
+.wf-tab.is-active { background: var(--accent-lo); color: var(--accent); font-weight: 600; }
 .nav-bar-row__btn[draggable="true"] { cursor: grab; }
 .nav-bar-row__btn:active { cursor: grabbing; }
 .nav-bar-row__btn.drop-target { background: var(--accent-lo); box-shadow: inset 2px 0 0 var(--accent); }
