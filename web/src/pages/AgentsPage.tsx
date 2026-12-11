@@ -993,6 +993,8 @@ export function AgentDetailPage() {
   const streamMsgIdRef = useRef("");
   // 当前进行中页面发送的 request_id；「停止」按钮据此调 agent.chat.cancel
   const stopRidRef = useRef("");
+  // 同步互斥锁：防止同一渲染周期内 send() 被重复调用（React state 更新是异步的）
+  const sendingLockRef = useRef(false);
   const streamRafRef = useRef<number | null>(null);
   const streamStatusRef = useRef("");
   // 流式时间线：思考块 / 工具行 / 正文块（每次 send 重置）
@@ -1138,6 +1140,8 @@ export function AgentDetailPage() {
   const openSettingsModal = useSettingsModal((s) => s.openModal);
   // 插件工具参数覆盖的展开状态（token -> open）
   const [paramOpen, setParamOpen] = useState<Record<string, boolean>>({});
+  // MCP 服务工具列表展开状态（服务 id -> open），默认收起
+  const [mcpOpen, setMcpOpen] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     void loadSkills();
@@ -1880,6 +1884,12 @@ export function AgentDetailPage() {
     patch({ tools: [...next] });
   }
 
+  /** 移除某 MCP 服务已启用的全部工具 token（服务已删除时也可清理残留） */
+  function removeMcpServerTokens(sid: string) {
+    if (!doc) return;
+    patch({ tools: doc.tools.filter((t) => !(t.startsWith("mcp:") && t.split(":")[1] === sid)) });
+  }
+
   async function pickWorkspace() {
     try {
       const r = await sendCommand("dialog.pick_folder", { title: "选择 Agent 工作区" }, 600000);
@@ -2029,6 +2039,9 @@ export function AgentDetailPage() {
     const content = input.trim();
     // 允许纯附件（如只发图片）：有文本或有附件即可发送
     if ((!content && attachments.length === 0) || sending || uploading || !doc) return;
+    // 同步互斥：防止同一渲染周期内二次调用（Enter 双击 / IME 确认等）
+    if (sendingLockRef.current) return;
+    sendingLockRef.current = true;
     setModeOpen(false);
     setApprovals([]);
     const sentAttachments = attachments;
@@ -2396,6 +2409,7 @@ export function AgentDetailPage() {
         streamRafRef.current = null;
       }
       setSending(false);
+      sendingLockRef.current = false;
       stopRidRef.current = "";
       // 任务结束（成功/异常）即清除应用级 in-flight 标记；离开期间结束的会由 AppShell 兜底清除
       useLiveAgentRun.getState().clear(id, requestId);
@@ -2887,10 +2901,22 @@ export function AgentDetailPage() {
                   const list = mcpTools[sid];
                   const err = mcpToolErrors[sid];
                   const toolsOfServer = mcpTokens.filter((t) => t.split(":")[1] === sid);
+                  const open = Boolean(mcpOpen[sid]);
                   return (
                     <div className="wf-agent-tools__plugin" key={sid}>
                       <div className="wf-agent-tools__plugin-name" title={server?.description || server?.name || sid}>
-                        {server ? server.name : `服务已失效（${sid}）`}
+                        <button
+                          type="button"
+                          className="wf-agent-tools__toggle"
+                          aria-expanded={open}
+                          title={open ? "收起工具列表" : "展开工具列表"}
+                          onClick={() => setMcpOpen((cur) => ({ ...cur, [sid]: !open }))}
+                        >
+                          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        </button>
+                        <span className="wf-agent-tools__plugin-title">
+                          {server ? server.name : `服务已失效（${sid}）`}
+                        </span>
                         {server ? <span className="wf-agent-tools__transport">{server.transport}</span> : null}
                         <button
                           type="button"
@@ -2900,37 +2926,49 @@ export function AgentDetailPage() {
                         >
                           {!server ? "服务已删除" : mcpToolsLoading[sid] ? "连接中…" : list ? "刷新工具" : "加载工具"}
                         </button>
+                        <button
+                          type="button"
+                          className="wf-agent-tool__del"
+                          title="移除该服务的全部工具"
+                          onClick={() => removeMcpServerTokens(sid)}
+                        >
+                          <X size={12} />
+                        </button>
                       </div>
-                      {err ? <div className="wf-agent-tools__empty">{err}</div> : null}
-                      {list && list.length === 0 && !err ? (
-                        <div className="wf-agent-tools__empty">该服务没有可用工具</div>
+                      {open ? (
+                        <>
+                          {err ? <div className="wf-agent-tools__empty">{err}</div> : null}
+                          {list && list.length === 0 && !err ? (
+                            <div className="wf-agent-tools__empty">该服务没有可用工具</div>
+                          ) : null}
+                          {(list ?? []).map((t) => {
+                            const value = `mcp:${sid}:${t.name}`;
+                            return (
+                              <label className="wf-agent-tool" key={value} title={t.description || t.name}>
+                                <input
+                                  type="checkbox"
+                                  checked={selectedTools.has(value)}
+                                  onChange={(e) => toggleTool(value, e.target.checked)}
+                                />
+                                <span className="wf-agent-tool__name">{t.name}</span>
+                                <span className="wf-agent-tool__desc">{t.description || ""}</span>
+                              </label>
+                            );
+                          })}
+                          {/* 工具列表未加载时的已选 token 也可见（按名称展示） */}
+                          {(!list || list.length === 0) && toolsOfServer.length > 0 ? toolsOfServer.map((value) => (
+                            <label className="wf-agent-tool" key={value} title={value}>
+                              <input
+                                type="checkbox"
+                                checked
+                                onChange={() => {}}
+                              />
+                              <span className="wf-agent-tool__name">{value.split(":")[2]}</span>
+                              <span className="wf-agent-tool__desc">工具列表未加载，可点击上方「加载工具」</span>
+                            </label>
+                          )) : null}
+                        </>
                       ) : null}
-                      {(list ?? []).map((t) => {
-                        const value = `mcp:${sid}:${t.name}`;
-                        return (
-                          <label className="wf-agent-tool" key={value} title={t.description || t.name}>
-                            <input
-                              type="checkbox"
-                              checked={selectedTools.has(value)}
-                              onChange={(e) => toggleTool(value, e.target.checked)}
-                            />
-                            <span className="wf-agent-tool__name">{t.name}</span>
-                            <span className="wf-agent-tool__desc">{t.description || ""}</span>
-                          </label>
-                        );
-                      })}
-                      {/* 工具列表未加载时的已选 token 也可见（按名称展示） */}
-                      {(!list || list.length === 0) && toolsOfServer.length > 0 ? toolsOfServer.map((value) => (
-                        <label className="wf-agent-tool" key={value} title={value}>
-                          <input
-                            type="checkbox"
-                            checked
-                            onChange={() => {}}
-                          />
-                          <span className="wf-agent-tool__name">{value.split(":")[2]}</span>
-                          <span className="wf-agent-tool__desc">工具列表未加载，可点击上方「加载工具」</span>
-                        </label>
-                      )) : null}
                     </div>
                   );
                 })}
@@ -2970,7 +3008,7 @@ export function AgentDetailPage() {
                   return (
                     <div
                       key={id}
-                      className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                      className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
                       title={id}
                     >
                       <span className="wf-agent-tool__name">
@@ -3027,7 +3065,7 @@ export function AgentDetailPage() {
                   return (
                     <div
                       key={sid}
-                      className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                      className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
                       title={sid}
                     >
                       <span className="wf-agent-tool__name">
@@ -3085,7 +3123,7 @@ export function AgentDetailPage() {
                   return (
                     <div
                       key={bid}
-                      className={"wf-agent-tool wf-agent-tool--selected" + (missing ? " is-missing" : "")}
+                      className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
                       title={bid}
                     >
                       <span className="wf-agent-tool__name">

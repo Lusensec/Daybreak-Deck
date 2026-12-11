@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.58"
+APP_VERSION = "3.1.59"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.59":
+"""
+MCP 连接测试支持按未保存表单配置直测 + Agent 页 MCP 工具管理优化：
+1、MCP 管理器「测试」按钮改为按当前表单配置直测（新增 mcp.test RPC：按表单参数临时测试不落盘；test_config 对 HTTP 401/403 追加鉴权失败提示，修复填了 Authorization 仍误判 401 的问题）；保存与测试共用 draftToServer 构造服务配置，避免两处漂移
+2、Agent 页 MCP 工具列表默认折叠可展开；新增服务级「移除该服务全部工具」按钮（清理 mcp:sid:* 残留 token）；发送互斥锁防 Enter 双击 / 输入法组合态重复发送
+3、附 mcp_client 新增 23 行单测
+""",
     "v3.1.58":
 """
 MCP 本地页无配置时引导去社区市场：

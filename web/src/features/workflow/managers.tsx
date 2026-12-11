@@ -1600,11 +1600,12 @@ export function McpManagerModal({
     }
   }
 
-  async function save() {
-    if (!draft) return;
+  /** 表单 → 服务配置（保存与测试共用，保证测试的正是当前表单内容） */
+  function draftToServer(): McpServer | null {
+    if (!draft) return null;
     const id = draft.id.trim();
-    if (!id) { toast.err("请填写服务 ID"); return; }
-    const server: McpServer = {
+    if (!id) return null;
+    return {
       id,
       name: draft.name.trim() || id,
       transport: draft.transport,
@@ -1616,6 +1617,12 @@ export function McpManagerModal({
         ? { command: draft.command.trim(), args: parseLines(draft.argsText), env: parseMap(draft.envText) }
         : { url: draft.url.trim(), headers: parseMap(draft.headersText) }),
     };
+  }
+
+  async function save() {
+    if (!draft) return;
+    const server = draftToServer();
+    if (!server) { toast.err("请填写服务 ID"); return; }
     setBusy(true);
     try {
       await sendCommand("mcp.save", { server });
@@ -1653,12 +1660,16 @@ export function McpManagerModal({
   }
 
   async function test() {
-    if (!draft?.id) { toast.err("请先保存服务再测试"); return; }
+    // 用当前表单（含未保存的请求头）直接测试，避免误用落盘旧配置
+    const server = draftToServer();
+    if (!server) { toast.err("请填写服务 ID 再测试"); return; }
+    if (server.transport === "http" && !server.url) { toast.err("请填写服务地址"); return; }
     setBusy(true);
     setTestMsg("");
     setTestTools([]);
     try {
-      const r = await sendCommand("mcp.tools", { id: draft.id });
+      const wait = Math.min(620000, (Number(server.timeout) || 60) * 1000 + 10000);
+      const r = await sendCommand("mcp.test", { server, timeout: server.timeout }, wait);
       const tools = Array.isArray(r.tools) ? r.tools as { name?: string }[] : [];
       setTestMsg(`连接成功，共 ${Number(r.count) || tools.length} 个工具`);
       setTestTools(tools.map((t) => String(t.name || "")).filter(Boolean));

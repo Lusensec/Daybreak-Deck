@@ -884,11 +884,25 @@ def _register_builtin_commands() -> None:
         await _bus.broadcast("mcp.changed", {})
         return {"ok": True, "server": server}
 
+    async def _mcp_test(p, _ws) -> dict:
+        """按表单当前配置测试连接（不落盘，含未保存的请求头/密钥）。"""
+        server = p.get("server")
+        if not isinstance(server, dict):
+            raise BridgeError("MCP_INVALID", "缺少待测试的服务配置")
+        timeout = p.get("timeout")
+        try:
+            timeout = float(timeout) if timeout not in (None, "") else None
+        except (TypeError, ValueError):
+            timeout = None
+        return await asyncio.to_thread(
+            _mcp_call, mcp_client.test_config, server, timeout)
+
     _bus.register("mcp.list", _mcp_list)
     _bus.register("mcp.save", _mcp_save)
     _bus.register("mcp.defaults.set", _mcp_defaults_set)
     _bus.register("mcp.delete", _mcp_delete)
     _bus.register("mcp.tools", _mcp_tools)
+    _bus.register("mcp.test", _mcp_test)
 
     # ---- MCP 社区市场（mcpmarket.cn 代理；市场故障不影响本地 MCP 功能）----
     def _mcp_market_call(fn, *a, **kw):

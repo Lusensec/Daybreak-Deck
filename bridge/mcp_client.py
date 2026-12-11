@@ -467,7 +467,10 @@ class _HttpTransport:
             resp = urllib.request.urlopen(req, timeout=timeout)
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")[:400]
-            raise McpError("MCP_HTTP_FAILED", f"MCP 服务返回 {e.code}：{detail}") from None
+            hint = ""
+            if e.code in (401, 403):
+                hint = "（鉴权失败：请检查请求头/API Key 是否正确，且已随配置保存）"
+            raise McpError("MCP_HTTP_FAILED", f"MCP 服务返回 {e.code}：{detail}{hint}") from None
         except (urllib.error.URLError, OSError) as e:
             raise McpError("MCP_CONNECT_FAILED", f"连接 MCP 服务失败：{e}") from None
         try:
@@ -625,6 +628,29 @@ def test_server(server_id, timeout: float | None = None) -> dict:
         client.close()
     return {
         "server_id": str(server_id),
+        "tools": tool_summaries(tools),
+        "count": len(tools),
+    }
+
+
+def test_config(server, timeout: float | None = None) -> dict:
+    """按“未保存的表单配置”直接连接测试（不写入 mcp_servers.json）。
+
+    前端编辑中的请求头/密钥此时尚未落盘，若按服务 ID 测试会用到旧配置，
+    出现「明明填了 Authorization 仍 401」的误判。
+    """
+    config = dict(server or {})
+    if not _ID_RE.match(_str(config.get("id"))):
+        # 测试不落盘：ID 仅用于构造配置，缺省时给临时值
+        config["id"] = "test"
+    config = _validate(config)
+    client = McpClient(config, timeout=timeout)
+    try:
+        tools = client.list_tools(timeout=timeout or client.timeout)
+    finally:
+        client.close()
+    return {
+        "server_id": config["id"],
         "tools": tool_summaries(tools),
         "count": len(tools),
     }

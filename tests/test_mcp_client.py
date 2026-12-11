@@ -166,6 +166,7 @@ def test_fallback_path_dirs_contains_node(monkeypatch):
 
 class _McpHandler(BaseHTTPRequestHandler):
     session_seen: list = []
+    auth_seen: list = []
 
     def log_message(self, *_args):  # noqa: D401 —— 静默测试日志
         return
@@ -173,6 +174,7 @@ class _McpHandler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         msg = json.loads(self.rfile.read(length).decode("utf-8"))
+        _McpHandler.auth_seen.append(self.headers.get("Authorization") or "")
         if "id" not in msg:
             self.send_response(202)
             self.send_header("Content-Length", "0")
@@ -224,5 +226,26 @@ def test_http_client_session():
         assert _McpHandler.session_seen == ["sess-123", "sess-123"]
     finally:
         client.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_config_uses_unsaved_headers(mcp_root):
+    """测试连接必须使用表单当前配置（含未保存的 Authorization），且不落盘。"""
+    _McpHandler.auth_seen = []
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _McpHandler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    port = srv.server_address[1]
+    try:
+        result = mcp_client.test_config({
+            "id": "draft", "name": "draft", "transport": "http",
+            "url": f"http://127.0.0.1:{port}/mcp",
+            "headers": {"Authorization": "Bearer ntn_unsaved"}, "timeout": 10,
+        })
+        assert result["count"] == 1
+        assert _McpHandler.auth_seen[0] == "Bearer ntn_unsaved"
+        assert not (mcp_root / "config" / "mcp_servers.json").exists()
+    finally:
         srv.shutdown()
         srv.server_close()

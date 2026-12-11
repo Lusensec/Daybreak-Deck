@@ -2652,6 +2652,18 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   grid-template-columns: 16px minmax(0, 1.2fr) minmax(0, 1fr) 16px;
   cursor: default;
 }
+/* 无勾选标记的条目行：名称 + 简介 + 移除，移除固定在最右侧 */
+.wf-agent-tool--entry {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 18px;
+  gap: 10px;
+  padding: 6px 9px;
+}
+.wf-agent-tool--entry .wf-agent-tool__desc { font-size: 10px; }
+.wf-agent-tool--entry .wf-agent-tool__del {
+  justify-self: end;
+  width: 18px;
+  height: 18px;
+}
 .wf-agent-pluginrow { display: flex; flex-direction: column; gap: 4px; }
 .wf-agent-tool__expand {
   display: grid; place-items: center;
@@ -2802,6 +2814,31 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   cursor: pointer;
 }
 .wf-agent-tools__load:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+/* MCP 服务标题行：折叠箭头 + 名称 + 传输方式 + 刷新 + 移除 */
+.wf-agent-tools__plugin-name > .wf-agent-tools__toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.wf-agent-tools__plugin-name > .wf-agent-tools__toggle:hover { color: var(--accent); }
+.wf-agent-tools__plugin-name > .wf-agent-tools__plugin-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-agent-tools__plugin-name > .wf-agent-tools__transport,
+.wf-agent-tools__plugin-name > .wf-agent-tool__del { flex: 0 0 auto; }
 .wf-agent-tools__headactions { display: flex; align-items: center; gap: 6px; }
 .wf-agent-knowledge { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .wf-agent-knowledge__row {
