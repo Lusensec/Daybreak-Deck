@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.64"
+APP_VERSION = "3.1.65"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.65":
+"""
+Agent 对话消息里的技能引用渲染为胶囊：
+1、Markdown 组件新增 skillChips 开关：把正文里的「【技能：名称】」标记渲染为与输入框一致的内联胶囊（图标 + 名称；用户蓝底气泡自动改半透明白保持对比度）；替换发生在 marked 解析前并先做 HTML 转义（经 sanitize 白名单放行），代码块与行内代码内的标记不替换
+2、Agent 对话 4 处消息渲染位（用户气泡 / 助手正文 / 流式块 / 过程块）启用 skillChips——历史消息与流式输出中的技能引用统一以胶囊呈现，不再显示原始方括号文本
+""",
     "v3.1.64":
 """
 Agent 对话前端等待上限自适应 + 超时僵尸任务中止：

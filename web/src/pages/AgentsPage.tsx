@@ -402,7 +402,7 @@ function ProcessBlock({ msg, onToggle }: {
             // 与 msg.content 完全相同的最后一个 text 块跳过，避免重复
             if (lastNonEmptyText === item) return null;
             if (!item.content) return null;
-            return <Markdown key={item.key} className="chat-md">{item.content}</Markdown>;
+            return <Markdown skillChips key={item.key} className="chat-md">{item.content}</Markdown>;
           })}
         </div>
       ) : null}
@@ -510,11 +510,11 @@ function AssistantMessageContent({ msg, onToggle }: {
               }
               // 流式中的正文块全部正常渲染（末尾块与 msg.content 同步由 bubble 内容统一渲染）
               if (!item.content) return null;
-              return <Markdown key={item.key} className="chat-md">{item.content}</Markdown>;
+              return <Markdown skillChips key={item.key} className="chat-md">{item.content}</Markdown>;
             })}
           </div>
         ) : null}
-        {msg.content ? <Markdown className="chat-md">{msg.content}</Markdown> : null}
+        {msg.content ? <Markdown skillChips className="chat-md">{msg.content}</Markdown> : null}
         <span className="agents-chat__streaming">
           {msg.content ? <span className="agents-chat__cursor" /> : (
             <><Loader2 size={13} className="spin" /> {msg.status || "正在思考…"}</>
@@ -539,7 +539,7 @@ function AssistantMessageContent({ msg, onToggle }: {
   return (
     <div className={"agents-chat__bubble"}>
       <ProcessBlock msg={msg} onToggle={onToggle} />
-      {msg.content ? <Markdown className="chat-md">{msg.content}</Markdown> : null}
+      {msg.content ? <Markdown skillChips className="chat-md">{msg.content}</Markdown> : null}
       <MessageMeta
         role="assistant"
         sentAt={msg.sentAt}
@@ -3343,7 +3343,7 @@ export function AgentDetailPage() {
                   ) : (
                     <div className="agents-chat__content">
                       <div className="agents-chat__bubble">
-                        <Markdown className="chat-md">{msg.content}</Markdown>
+                        <Markdown skillChips className="chat-md">{msg.content}</Markdown>
                         {msg.attachPaths?.length || msg.attachmentNames?.length ? (
                           <span className="agents-chat__attach">
                             {msg.attachPaths && msg.attachPaths.length ? (

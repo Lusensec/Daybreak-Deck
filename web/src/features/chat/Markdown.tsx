@@ -25,22 +25,47 @@ const SANITIZE_OPTIONS = {
     // marked 给代码块加 language-* 类名，代码高亮/样式依赖它
     code: ["className"],
     pre: ["className"],
-    span: ["className"],
+    span: ["className", "class"],
     td: ["colSpan", "rowSpan"],
     th: ["colSpan", "rowSpan"],
   },
   allowedSchemes: ["http", "https", "mailto", "data"],
 };
 
-export function Markdown({ children, className }: {
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c] as string));
+}
+
+/**
+ * 把消息正文里的「【技能：名称】」渲染成内联胶囊。
+ * 跳过代码块与行内代码，避免把示例文本也替换掉。
+ */
+function withSkillChips(text: string): string {
+  return text
+    .split(/(```[\s\S]*?```|`[^`\n]*`)/g)
+    .map((part, i) => (i % 2 === 1
+      ? part
+      : part.replace(/【技能：([^】\n]+)】/g,
+        (_, name: string) => `<span class="chat-skill-chip">${escapeHtml(name)}</span>`)))
+    .join("");
+}
+
+export function Markdown({ children, className, skillChips }: {
   children: string;
   className?: string;
+  /** 把「【技能：名称】」标记渲染为内联技能胶囊（Agent 对话气泡） */
+  skillChips?: boolean;
 }) {
   const html = useMemo(
     () => (children
-      ? sanitizeHtml(marked.parse(children) as string, SANITIZE_OPTIONS).trim()
+      ? sanitizeHtml(
+        marked.parse(skillChips ? withSkillChips(children) : children) as string,
+        SANITIZE_OPTIONS,
+      ).trim()
       : ""),
-    [children],
+    [children, skillChips],
   );
   if (!html) return null;
   return (
