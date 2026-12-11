@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.67"
+APP_VERSION = "3.1.68"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.68":
+"""
+工作流列表分类（group）+ 双列表页共用分类侧栏：
+1、工作流档案新增自由文本分类 group（与 Agent 分类同款）：create/rename RPC 支持传 group，save 整档保存未带时沿用磁盘值（画布自动保存不丢分类），列表接口回传 group
+2、工作流列表页新增分类侧栏（全部/按数量排序的分类可筛选）+ 卡片分类徽标；新建弹窗可填分类，重命名弹窗改为「名称 + 分类」双输入
+3、Agent 列表页原有分类侧栏样式迁移为 .entity-* 共用类（归 WorkflowPage.css），两列表页视觉与交互统一
+""",
     "v3.1.67":
 """
 知识库本地副本导入 + Agent 列表分类 + 侧边栏图片内联预览 + 工具超时抬升：

@@ -79,6 +79,8 @@ function timeLabel(): string {
 export interface WorkflowSummary {
   id: string;
   name: string;
+  /** 分类（自由文本，空 = 未分类）；列表页按 group 分组 */
+  group: string;
   node_count: number;
   updated_at: string;
 }
@@ -383,8 +385,8 @@ interface WorkflowStore {
 
   loadList: () => Promise<void>;
   open: (id: string) => Promise<Workflow | null>;
-  create: (name: string) => Promise<Workflow | null>;
-  rename: (id: string, name: string) => Promise<boolean>;
+  create: (name: string, group?: string) => Promise<Workflow | null>;
+  rename: (id: string, name: string, group?: string) => Promise<boolean>;
   remove: (id: string) => Promise<boolean>;
   /** 保存当前工作流（可合并画布最新 nodes/edges/viewport/name/variables）；
    *  force=true 时跳过 revision 校验，用当前画布覆盖外部修改 */
@@ -524,9 +526,12 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     }
   },
 
-  create: async (name) => {
+  create: async (name, group) => {
     try {
-      const r = await sendCommand("workflow.create", { name: name.trim() });
+      const r = await sendCommand("workflow.create", {
+        name: name.trim(),
+        group: (group ?? "").trim(),
+      });
       const wf = normalizeWorkflow(r.workflow as Workflow);
       set({
         current: wf, dirty: false, revision: 0, saveState: "idle",
@@ -541,11 +546,15 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     }
   },
 
-  rename: async (id, name) => {
+  rename: async (id, name, group) => {
     try {
       const cur = get().current;
       if (cur && cur.id === id) _selfWriteRevision = (cur.revision || 1) + 1;
-      const r = await sendCommand("workflow.rename", { id, name: name.trim() });
+      const r = await sendCommand("workflow.rename", {
+        id,
+        name: name.trim(),
+        ...(group === undefined ? {} : { group: group.trim() }),
+      });
       _selfWriteRevision = null;
       if (cur && cur.id === id) {
         set({

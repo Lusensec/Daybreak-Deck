@@ -8,11 +8,10 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, FolderOpen, GitBranch, Grid, Layers, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
-import { promptOpen } from "../components/PromptDialog";
 import { confirmOpen } from "../components/ConfirmDialog";
 import { PromptOptimizeDialog, type PromptOptimizeKind } from "../components/PromptOptimizeDialog";
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
@@ -762,6 +761,13 @@ export function WorkflowListPage() {
   const [creating, setCreating] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [newName, setNewName] = useState("未命名工作流");
+  const [newGroup, setNewGroup] = useState("");
+  // 侧栏分类："" = 全部；"未分类" 或具体分类名
+  const [groupFilter, setGroupFilter] = useState("");
+  // 重命名 + 设置分类弹窗
+  const [renaming, setRenaming] = useState<WorkflowSummary | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [renameGroup, setRenameGroup] = useState("");
   const [busy, setBusy] = useState(false);
   const [delTarget, setDelTarget] = useState<WorkflowSummary | null>(null);
   const [schedules, setSchedules] = useState<Record<string, ScheduleEntry>>({});
@@ -793,6 +799,23 @@ export function WorkflowListPage() {
     return bindWorkflowEvents();
   }, [loadList, loadSchedules]);
 
+  // 分类清单由数据实时推导（不落独立配置）：空 group 归入「未分类」
+  const groups = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const w of list) {
+      const g = (w.group || "").trim() || "未分类";
+      counts.set(g, (counts.get(g) || 0) + 1);
+    }
+    return [...counts.entries()].sort((x, y) => y[1] - x[1]);
+  }, [list]);
+
+  const shown = useMemo(
+    () => (groupFilter
+      ? list.filter((w) => ((w.group || "").trim() || "未分类") === groupFilter)
+      : list),
+    [groupFilter, list],
+  );
+
   async function openWorkflow(id: string, name?: string) {
     const state = useWorkflowStore.getState();
     if (state.dirty && state.current && state.current.id !== id) {
@@ -814,22 +837,31 @@ export function WorkflowListPage() {
   async function submitCreate() {
     if (busy) return;
     setBusy(true);
-    const wf = await create(newName.trim() || "未命名工作流");
+    const wf = await create(newName.trim() || "未命名工作流", newGroup);
     setBusy(false);
     if (!wf) return; // 详细失败原因由 errors → 右上角 toast 统一提示
     setCreating(false);
+    setNewGroup("");
     toast.ok(`已创建工作流「${wf.name}」`);
     void openWorkflow(wf.id, wf.name);
   }
 
-  async function handleRename(item: WorkflowSummary) {
-    const nn = await promptOpen(`重命名工作流「${item.name || "未命名工作流"}」`, item.name);
-    if (nn === null) return;
-    const ok = await rename(item.id, nn);
-    if (ok) {
-      useWorkflowTabs.getState().rename(item.id, nn);
-      toast.ok(`已重命名为「${nn}」`);
-    }
+  function openRename(item: WorkflowSummary) {
+    setRenaming(item);
+    setRenameName(item.name);
+    setRenameGroup(item.group || "");
+  }
+
+  async function submitRename() {
+    if (!renaming || busy) return;
+    const name = renameName.trim() || "未命名工作流";
+    setBusy(true);
+    const ok = await rename(renaming.id, name, renameGroup);
+    setBusy(false);
+    if (!ok) return;
+    useWorkflowTabs.getState().rename(renaming.id, name);
+    setRenaming(null);
+    toast.ok(`已更新「${name}」`);
   }
 
   async function openSchedule(item: WorkflowSummary) {
@@ -862,56 +894,100 @@ export function WorkflowListPage() {
         <button className="wf-btn" onClick={() => setDocsOpen(true)}>
           <FileText size={14} /> 工作流文档
         </button>
-        <button className="wf-btn primary" onClick={() => { setNewName("未命名工作流"); setCreating(true); }}>
+        <button className="wf-btn primary" onClick={() => { setNewName("未命名工作流"); setNewGroup(""); setCreating(true); }}>
           <Plus size={14} /> 新建工作流
         </button>
       </div>
 
-      <div className="wf-list">
-        {loading && list.length === 0 ? (
-          <div className="wf-empty"><Loader2 size={16} className="spin" /> 加载工作流列表中…</div>
-        ) : list.length === 0 ? (
-          <div className="wf-empty">
-            <div>还没有工作流</div>
-            <div className="wf-empty__hint">点击右上角「新建工作流」，用节点画布编排跨步骤流程</div>
-          </div>
-        ) : (
-          list.map((item) => {
-            const sched = schedules[item.id];
-            return (
-              <div className="wf-card" key={item.id}>
-                <button className="wf-card__main" onClick={() => void openWorkflow(item.id, item.name)} title="打开画布">
-                  <span className="wf-card__name">{item.name || "未命名工作流"}</span>
-                  <span className="wf-card__meta">
-                    {item.node_count} 个节点 · 更新于 {formatTime(item.updated_at)}
-                  </span>
-                  {sched ? (
-                    <span className={`wf-card__schedule${sched.enabled ? " is-on" : ""}`}>
-                      <Clock size={11} />
-                      定时：{sched.cron ? cronLabel(sched.cron) : "未设置"}
-                      {sched.enabled ? " · 已启用" : " · 已关闭"}
-                      {sched.last_fired_at ? ` · 上次 ${formatTime(sched.last_fired_at)}` : ""}
-                    </span>
-                  ) : null}
+      <div className="entity-split">
+        {list.length > 0 ? (
+          <aside className="entity-side">
+            <div className="entity-side__head">
+              <span className="entity-side__title"><Layers size={12} /> 分类</span>
+              <span className="entity-side__total">{list.length}</span>
+            </div>
+            <div className="entity-side__list">
+              <button
+                type="button"
+                className={"entity-side__item" + (groupFilter === "" ? " is-active" : "")}
+                onClick={() => setGroupFilter("")}
+              >
+                <span className="entity-side__label">全部工作流</span>
+                <span className="entity-side__count">{list.length}</span>
+              </button>
+              {groups.length > 0 ? <div className="entity-side__divider" /> : null}
+              {groups.map(([g, n]) => (
+                <button
+                  type="button"
+                  key={g}
+                  className={"entity-side__item" + (groupFilter === g ? " is-active" : "")}
+                  onClick={() => setGroupFilter(g)}
+                >
+                  <span className="entity-side__label" title={g}>{g}</span>
+                  <span className="entity-side__count">{n}</span>
                 </button>
-                <div className="wf-card__actions">
-                  <button className="wf-btn" onClick={() => void openWorkflow(item.id, item.name)}>
-                    <GitBranch size={13} /> 打开
+              ))}
+            </div>
+            <div className="entity-side__hint">
+              「重命名」可顺带设置分类；新建时也能直接填写分类
+            </div>
+          </aside>
+        ) : null}
+
+        <div className="wf-list">
+          {loading && list.length === 0 ? (
+            <div className="wf-empty"><Loader2 size={16} className="spin" /> 加载工作流列表中…</div>
+          ) : list.length === 0 ? (
+            <div className="wf-empty">
+              <div>还没有工作流</div>
+              <div className="wf-empty__hint">点击右上角「新建工作流」，用节点画布编排跨步骤流程</div>
+            </div>
+          ) : shown.length === 0 ? (
+            <div className="wf-empty">
+              <div>「{groupFilter}」下没有工作流</div>
+              <div className="wf-empty__hint">点击左侧「全部工作流」，或为该分类下的条目重新设置分类</div>
+            </div>
+          ) : (
+            shown.map((item) => {
+              const sched = schedules[item.id];
+              return (
+                <div className="wf-card" key={item.id}>
+                  <button className="wf-card__main" onClick={() => void openWorkflow(item.id, item.name)} title="打开画布">
+                    <span className="wf-card__name-row">
+                      <span className="wf-card__name">{item.name || "未命名工作流"}</span>
+                      {item.group ? <span className="wf-card__group">{item.group}</span> : null}
+                    </span>
+                    <span className="wf-card__meta">
+                      {item.node_count} 个节点 · 更新于 {formatTime(item.updated_at)}
+                    </span>
+                    {sched ? (
+                      <span className={`wf-card__schedule${sched.enabled ? " is-on" : ""}`}>
+                        <Clock size={11} />
+                        定时：{sched.cron ? cronLabel(sched.cron) : "未设置"}
+                        {sched.enabled ? " · 已启用" : " · 已关闭"}
+                        {sched.last_fired_at ? ` · 上次 ${formatTime(sched.last_fired_at)}` : ""}
+                      </span>
+                    ) : null}
                   </button>
-                  <button className="wf-btn" onClick={() => void handleRename(item)}>
-                    <Pencil size={13} /> 重命名
-                  </button>
-                  <button className="wf-btn" onClick={() => void openSchedule(item)}>
-                    <Clock size={13} /> 定时设置
-                  </button>
-                  <button className="wf-btn danger" onClick={() => setDelTarget(item)}>
-                    <Trash2 size={13} /> 删除
-                  </button>
+                  <div className="wf-card__actions">
+                    <button className="wf-btn" onClick={() => void openWorkflow(item.id, item.name)}>
+                      <GitBranch size={13} /> 打开
+                    </button>
+                    <button className="wf-btn" onClick={() => openRename(item)}>
+                      <Pencil size={13} /> 重命名
+                    </button>
+                    <button className="wf-btn" onClick={() => void openSchedule(item)}>
+                      <Clock size={13} /> 定时设置
+                    </button>
+                    <button className="wf-btn danger" onClick={() => setDelTarget(item)}>
+                      <Trash2 size={13} /> 删除
+                    </button>
+                  </div>
                 </div>
-              </div>
-            );
-          })
-        )}
+              );
+            })
+          )}
+        </div>
       </div>
 
       {docsOpen ? (
@@ -1005,7 +1081,16 @@ export function WorkflowListPage() {
               autoFocus
               value={newName}
               spellCheck={false}
+              placeholder="工作流名称"
               onChange={(e) => setNewName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitCreate(); }}
+            />
+            <input
+              className="prompt-dialog__input"
+              value={newGroup}
+              spellCheck={false}
+              placeholder="分类（可选，留空归入未分类）"
+              onChange={(e) => setNewGroup(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void submitCreate(); }}
             />
             <div className="prompt-dialog__row">
@@ -1013,6 +1098,41 @@ export function WorkflowListPage() {
               <div className="prompt-dialog__btns">
                 <button className="prompt-dialog__btn" onClick={() => setCreating(false)}>取消</button>
                 <button className="prompt-dialog__btn primary" disabled={busy} onClick={() => void submitCreate()}>创建</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {renaming ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setRenaming(null); }}>
+          <div className="prompt-dialog" role="dialog" aria-modal="true">
+            <div className="prompt-dialog__title">
+              重命名 / 分类
+              <button className="prompt-dialog__close" title="取消" onClick={() => setRenaming(null)}><X size={14} /></button>
+            </div>
+            <input
+              className="prompt-dialog__input"
+              autoFocus
+              value={renameName}
+              spellCheck={false}
+              placeholder="工作流名称"
+              onChange={(e) => setRenameName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitRename(); }}
+            />
+            <input
+              className="prompt-dialog__input"
+              value={renameGroup}
+              spellCheck={false}
+              placeholder="分类（可选，留空归入未分类）"
+              onChange={(e) => setRenameGroup(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitRename(); }}
+            />
+            <div className="prompt-dialog__row">
+              <span className="prompt-dialog__hint">保存后工作流列表左侧按分类分组</span>
+              <div className="prompt-dialog__btns">
+                <button className="prompt-dialog__btn" onClick={() => setRenaming(null)}>取消</button>
+                <button className="prompt-dialog__btn primary" disabled={busy} onClick={() => void submitRename()}>保存</button>
               </div>
             </div>
           </div>

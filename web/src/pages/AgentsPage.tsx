@@ -7,7 +7,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   Activity, ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown,
   ChevronLeft, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen,
-  History, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings,
+  History, Layers, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings,
   ShieldCheck, Sparkles, Square, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
 import { sendCommand, subscribeEvent, uploadAgentFile, genId, apiUrl, bridgeToken, type AgentUploadFile } from "../services/ws";
@@ -872,31 +872,37 @@ export function AgentListPage() {
         </button>
       </div>
 
-      <div className="agents-list">
+      <div className="entity-split">
         {agents.length > 0 ? (
-          <aside className="agents-list__side">
-            <div className="agents-list__navtitle">分类</div>
-            <button
-              type="button"
-              className={"agents-list__item" + (groupFilter === "" ? " is-active" : "")}
-              onClick={() => setGroupFilter("")}
-            >
-              <span>全部 Agent</span>
-              <em>{agents.length}</em>
-            </button>
-            {groups.map(([g, n]) => (
+          <aside className="entity-side">
+            <div className="entity-side__head">
+              <span className="entity-side__title"><Layers size={12} /> 分类</span>
+              <span className="entity-side__total">{agents.length}</span>
+            </div>
+            <div className="entity-side__list">
               <button
                 type="button"
-                key={g}
-                className={"agents-list__item" + (groupFilter === g ? " is-active" : "")}
-                onClick={() => setGroupFilter(g)}
+                className={"entity-side__item" + (groupFilter === "" ? " is-active" : "")}
+                onClick={() => setGroupFilter("")}
               >
-                <span title={g}>{g}</span>
-                <em>{n}</em>
+                <span className="entity-side__label">全部 Agent</span>
+                <span className="entity-side__count">{agents.length}</span>
               </button>
-            ))}
-            <div className="agents-list__hint">
-              「重命名」可顺带设置分类；新建时也可直接填写分类
+              {groups.length > 0 ? <div className="entity-side__divider" /> : null}
+              {groups.map(([g, n]) => (
+                <button
+                  type="button"
+                  key={g}
+                  className={"entity-side__item" + (groupFilter === g ? " is-active" : "")}
+                  onClick={() => setGroupFilter(g)}
+                >
+                  <span className="entity-side__label" title={g}>{g}</span>
+                  <span className="entity-side__count">{n}</span>
+                </button>
+              ))}
+            </div>
+            <div className="entity-side__hint">
+              「重命名」可顺带设置分类；新建时也能直接填写分类
             </div>
           </aside>
         ) : null}
