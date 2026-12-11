@@ -1820,7 +1820,7 @@ export function McpManagerModal({
                 )}
               </section>
             </>
-          ) : view === "local" && draft ? (
+          ) : view === "local" ? (
             <>
               <aside className="wf-pluginlib__side">
                 <button className="wf-pluginlib__import" disabled={busy} onClick={startNew}>
@@ -1976,7 +1976,11 @@ export function McpManagerModal({
               </section>
             </>
           ) : (
-            <div className="wf-pluginlib__empty">选择左侧服务进行编辑，或点击「新增服务」。</div>
+            <div className="wf-pluginlib__empty">
+              {servers.length === 0
+                ? "暂无 MCP 配置，请在「社区市场」中安装。"
+                : "选择左侧服务进行编辑，或点击「新增服务」。"}
+            </div>
           )}
         </div>
       </div>

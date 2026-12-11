@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.57"
+APP_VERSION = "3.1.58"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.58":
+"""
+MCP 本地页无配置时引导去社区市场：
+1、MCP 管理「本地」页签在无服务时始终展示表单区（此前未选中的本地页整块不渲染）；空态文案按是否已有服务区分——无任何 MCP 配置时提示「请在社区市场中安装」，有服务未选中时提示选择或新增
+""",
     "v3.1.57":
 """
 MCP 管理新增「社区市场」：
