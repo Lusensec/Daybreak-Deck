@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.56"
+APP_VERSION = "3.1.57"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.57":
+"""
+MCP 管理新增「社区市场」：
+1、MCP 管理弹窗新增市场 Tab：代理 mcpmarket.cn 公开 API（分类精选/最火/托管/新上、搜索、详情），后端统一出口 + 300 秒缓存；「托管」类条目一键添加为 http 服务（经安全闸后直接写入 config/mcp_servers.json，无需本机 Node/uvx），来源信息记在服务 description 尾部（[mcpmarket: 条目ID]）便于溯源；市场为第三方私有接口，任一环节失败只降级为市场卡片报错，不影响本地 MCP 与 Agent
+2、新增 5 个 mcp.market.* RPC（categories / list / search / item / add）+ mcp.changed 广播；强制 TLS 1.2 兼容老环境；附市场模块单测
+""",
     "v3.1.56":
 """
 设置新增「命令搜索路径」（自定义 PATH 目录）+ 对话滚动跟随修正：

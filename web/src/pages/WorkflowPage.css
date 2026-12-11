@@ -3248,6 +3248,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-market-badge--tag { background: var(--accent-lo); color: var(--accent); }
 .wf-market-badge--warn { background: rgba(234, 179, 8, 0.14); color: #eab308; }
+.wf-mcpmarket-tools { display: flex; flex-wrap: wrap; gap: 5px; }
 .wf-market-detail {
   display: flex; flex-direction: column; gap: 12px; flex: 1; min-height: 0;
   overflow-y: auto; padding-right: 2px;

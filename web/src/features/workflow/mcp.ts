@@ -23,6 +23,64 @@ export interface McpTool {
   input_schema?: Record<string, unknown>;
 }
 
+/** MCP 社区市场条目（后端 mcp.market.* 返回，源：mcpmarket.cn）。 */
+export interface McpMarketItem {
+  id: string;
+  name: string;
+  alias: string;
+  description: string;
+  categories: string[];
+  hosted: boolean;
+  featured: boolean;
+  by: string;
+  stars: number;
+  stars_trend: number;
+  created_at: string;
+  logo: string;
+  github_url: string;
+  url: string;
+  /** 详情接口才有： */
+  auth_type?: string;
+  quality_level?: string;
+  detail_content?: string;
+  tools?: { name: string; description?: string }[];
+  mcp_url?: { streamable_http_url?: string; sse_url?: string };
+  headers?: Record<string, string>;
+  http_url?: string;
+  addable?: boolean;
+  server_id?: string;
+  installed?: boolean;
+}
+
+/** 市场榜单 tab：中文分类名直传 mcpmarket.cn，"all" 表示全部。 */
+export const MCP_MARKET_TABS: [string, string][] = [
+  ["精选", "精选"],
+  ["最火", "最火"],
+  ["托管", "托管"],
+  ["新上", "新上"],
+  ["all", "全部"],
+];
+
+export async function listMcpMarket(tab: string, page = 1): Promise<McpMarketItem[]> {
+  const r = await sendCommand("mcp.market.list", { tab, page });
+  return Array.isArray(r.items) ? (r.items as McpMarketItem[]) : [];
+}
+
+export async function searchMcpMarket(q: string, limit = 30): Promise<McpMarketItem[]> {
+  const r = await sendCommand("mcp.market.search", { q, limit });
+  return Array.isArray(r.items) ? (r.items as McpMarketItem[]) : [];
+}
+
+export async function getMcpMarketItem(id: string): Promise<McpMarketItem> {
+  const r = await sendCommand("mcp.market.item", { id });
+  return (r.item ?? {}) as McpMarketItem;
+}
+
+export async function addMcpMarket(id: string, force = false): Promise<{ server?: McpServer; item?: { name?: string } }> {
+  const r = await sendCommand("mcp.market.add", { id, force }, 60000);
+  return { server: r.server as McpServer | undefined, item: r.item as { name?: string } | undefined };
+}
+
 interface McpState {
   servers: McpServer[];
   loaded: boolean;

@@ -18,14 +18,18 @@ import { confirmOpen } from "../../components/ConfirmDialog";
 import { PromptOptimizeDialog, type PromptOptimizeKind } from "../../components/PromptOptimizeDialog";
 import { useDraggable } from "../../hooks/useDraggable";
 import { useAnchoredPicker } from "../../hooks/useAnchoredPicker";
-import { sendCommand, apiUrl, bridgeToken } from "../../services/ws";
+import { sendCommand, apiUrl, bridgeToken, BridgeCommandError } from "../../services/ws";
 import { useKnowledgeStore, type KnowledgeBase } from "./knowledge";
 import {
   installSkillMarket, listSkillMarket, searchSkillMarket, useSkillStore,
   type MarketSkill, type MarketTab, type SkillDetail, type SkillMeta,
 } from "./skills";
 import { usePluginStore, savedDefaultsOf, type PluginMeta, type PluginTool } from "./plugins";
-import { useMcpStore, type McpServer } from "./mcp";
+import {
+  addMcpMarket, getMcpMarketItem, listMcpMarket, searchMcpMarket,
+  useMcpStore, MCP_MARKET_TABS,
+  type McpServer, type McpMarketItem,
+} from "./mcp";
 import { useSubagentStore, type SubagentConfig } from "./subagents";
 import { Markdown } from "../chat/Markdown";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
@@ -1380,6 +1384,17 @@ export function McpManagerModal({
   const [jsonText, setJsonText] = useState("");
   const [jsonErr, setJsonErr] = useState("");
 
+  // ---- 社区市场（mcpmarket.cn，经后端 mcp.market.* 代理）----
+  const [view, setView] = useState<"local" | "market">("local");
+  const [marketTab, setMarketTab] = useState("最火");
+  const [marketQuery, setMarketQuery] = useState("");
+  const [marketItems, setMarketItems] = useState<McpMarketItem[]>([]);
+  const [marketLoading, setMarketLoading] = useState(false);
+  const [marketError, setMarketError] = useState("");
+  const [marketSelectedId, setMarketSelectedId] = useState("");
+  const [marketDetail, setMarketDetail] = useState<McpMarketItem | null>(null);
+  const [marketAdding, setMarketAdding] = useState(false);
+
   // 模态框可拖拽：标题栏作为把手（项目统一使用 useDraggable）
   const panelRef = useRef<HTMLDivElement | null>(null);
   const headRef = useRef<HTMLDivElement | null>(null);
@@ -1390,6 +1405,77 @@ export function McpManagerModal({
     if (initialAdd) startNew();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
+
+  // 社区市场：tab / 关键词变化时拉列表（搜索 300ms 防抖）
+  useEffect(() => {
+    if (view !== "market") return;
+    let cancelled = false;
+    const keyword = marketQuery.trim();
+    const run = async () => {
+      setMarketLoading(true);
+      setMarketError("");
+      try {
+        const list = keyword
+          ? await searchMcpMarket(keyword, 40)
+          : await listMcpMarket(marketTab);
+        if (cancelled) return;
+        setMarketItems(list);
+        setMarketSelectedId((cur) => (cur && list.some((x) => x.id === cur) ? cur : list[0]?.id ?? ""));
+      } catch (e) {
+        if (cancelled) return;
+        setMarketItems([]);
+        setMarketError(`加载市场失败：${errText(e)}`);
+      } finally {
+        if (!cancelled) setMarketLoading(false);
+      }
+    };
+    const timer = setTimeout(() => void run(), keyword ? 300 : 0);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [view, marketTab, marketQuery]);
+
+  // 社区市场：选中条目拉详情（可添加性 / 工具清单 / 已添加状态）
+  useEffect(() => {
+    if (view !== "market" || !marketSelectedId) {
+      setMarketDetail(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const item = await getMcpMarketItem(marketSelectedId);
+        if (!cancelled) setMarketDetail(item);
+      } catch {
+        if (!cancelled) setMarketDetail(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [view, marketSelectedId]);
+
+  /** 社区市场添加：MCP_EXISTS 时弹确认覆盖后带 force 重试 */
+  async function addFromMarket(force = false) {
+    if (!marketSelectedId || marketAdding) return;
+    setMarketAdding(true);
+    try {
+      await addMcpMarket(marketSelectedId, force);
+      toast.ok(`已添加 MCP 服务：${marketDetail?.name || marketSelectedId}`);
+      await load(true);
+      const item = await getMcpMarketItem(marketSelectedId);
+      setMarketDetail(item);
+    } catch (e) {
+      if (e instanceof BridgeCommandError && e.code === "MCP_EXISTS" && !force) {
+        const ok = await confirmOpen({
+          title: "覆盖已有的 MCP 服务？",
+          message: `「${marketDetail?.name || marketSelectedId}」已在市场中添加过，将用最新市场地址覆盖本地配置。`,
+          confirmText: "覆盖",
+        });
+        if (ok) await addFromMarket(true);
+        return;
+      }
+      toast.err(`添加 MCP 服务失败：${errText(e)}`);
+    } finally {
+      setMarketAdding(false);
+    }
+  }
 
   function serverToDraft(server: McpServer): Draft {
     return {
@@ -1587,15 +1673,159 @@ export function McpManagerModal({
     <div ref={panelRef} className={`wf-pluginlib wf-mcplib${embedded ? " is-embedded" : ""}`} role="dialog" aria-modal="true">
       <div ref={headRef} className="wf-pluginlib__head" {...(embedded ? {} : handleProps)}>
         <div className="wf-pluginlib__heading"><Wrench size={16} /> MCP 服务</div>
+        <div className="wf-pluginlib__headtabs">
+          <button className={`wf-pluginlib__headtab${view === "local" ? " is-active" : ""}`}
+            onClick={() => setView("local")}>已配置</button>
+          <button className={`wf-pluginlib__headtab${view === "market" ? " is-active" : ""}`}
+            onClick={() => setView("market")}>社区市场</button>
+        </div>
         {embedded ? null : (
           <button className="prompt-dialog__close" title="关闭" onClick={() => onClose?.()}><X size={14} /></button>
         )}
       </div>
         <div className="wf-pluginlib__body">
-          <aside className="wf-pluginlib__side">
-            <button className="wf-pluginlib__import" disabled={busy} onClick={startNew}>
-              <Plus size={13} /> 新增服务
-            </button>
+          {view === "market" ? (
+            <>
+              <aside className="wf-pluginlib__side wf-pluginlib__side--market">
+                <div className="wf-pluginlib__search">
+                  <Search size={13} />
+                  <input value={marketQuery} placeholder="搜索 MCP 市场…" spellCheck={false}
+                    onChange={(e) => setMarketQuery(e.target.value)} />
+                </div>
+                <div className="wf-pluginlib__navtitle">榜单</div>
+                <div className="wf-market-tabs">
+                  {MCP_MARKET_TABS.map(([key, label]) => (
+                    <button
+                      key={key}
+                      className={`wf-market-tab${!marketQuery.trim() && marketTab === key ? " is-active" : ""}`}
+                      onClick={() => { setMarketQuery(""); setMarketTab(key); }}
+                    >{label}</button>
+                  ))}
+                </div>
+                <div className="wf-pluginlib__navtitle">
+                  {marketQuery.trim() ? "搜索结果" : "推荐"}
+                </div>
+                {marketLoading ? (
+                  <div className="wf-pluginlib__empty"><Loader2 size={14} className="spin" /> 加载中…</div>
+                ) : marketError ? (
+                  <div className="wf-pluginlib__empty">{marketError}</div>
+                ) : marketItems.length === 0 ? (
+                  <div className="wf-pluginlib__empty">暂无结果</div>
+                ) : marketItems.map((item) => {
+                  const active = marketSelectedId === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      className={`wf-market-card${active ? " is-active" : ""}`}
+                      onClick={() => setMarketSelectedId(item.id)}
+                    >
+                      <div className="wf-market-card__top">
+                        <span className="wf-market-card__name">{item.name || item.alias}</span>
+                        {item.hosted ? (
+                          <span className="wf-market-badge wf-market-badge--tag">托管</span>
+                        ) : null}
+                      </div>
+                      <div className="wf-market-card__desc">{item.description || "暂无简介"}</div>
+                      <div className="wf-market-card__meta">
+                        <span>{item.by || "未知提供方"}</span>
+                        <span>{formatCount(item.stars)} 星</span>
+                        {item.stars_trend > 0 ? <span>↑{formatCount(item.stars_trend)}</span> : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </aside>
+              <section className="wf-pluginlib__main">
+                {!marketSelectedId ? (
+                  <div className="wf-pluginlib__empty">选择左侧 MCP 服务查看详情。</div>
+                ) : !marketDetail ? (
+                  <div className="wf-pluginlib__empty"><Loader2 size={14} className="spin" /> 读取详情…</div>
+                ) : (
+                  <div className="wf-market-detail">
+                    <div className="wf-market-detail__top">
+                      <div className="wf-market-detail__icon">
+                        {marketDetail.logo ? (
+                          <img src={marketDetail.logo} alt=""
+                            onError={(e) => { e.currentTarget.style.display = "none"; }} />
+                        ) : <Wrench size={22} />}
+                      </div>
+                      <div>
+                        <div className="wf-market-detail__title">{marketDetail.name || marketDetail.alias}</div>
+                        <div className="wf-market-detail__sub">
+                          <span>{marketDetail.by || "未知提供方"}</span>
+                          {marketDetail.categories.map((c) => (
+                            <span key={c} className="wf-market-badge">{c}</span>
+                          ))}
+                          {marketDetail.hosted ? (
+                            <span className="wf-market-badge wf-market-badge--tag">托管</span>
+                          ) : null}
+                          {marketDetail.addable ? (
+                            <span className="wf-market-badge wf-market-badge--tag">可一键添加</span>
+                          ) : null}
+                          {marketDetail.auth_type && marketDetail.auth_type !== "none" ? (
+                            <span className="wf-market-badge wf-market-badge--warn">需鉴权</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="wf-market-detail__stats">
+                      <span>{formatCount(marketDetail.stars)} 星</span>
+                      {marketDetail.stars_trend > 0 ? <span>近 7 天 ↑{formatCount(marketDetail.stars_trend)}</span> : null}
+                      {marketDetail.created_at ? <span>收录 {String(marketDetail.created_at).slice(0, 10)}</span> : null}
+                    </div>
+                    <div className="wf-market-detail__desc">
+                      {marketDetail.description || "暂无简介"}
+                    </div>
+                    {Array.isArray(marketDetail.tools) && marketDetail.tools.length > 0 ? (
+                      <div>
+                        <div className="wf-pluginlib__navtitle">工具（{marketDetail.tools.length}）</div>
+                        <div className="wf-mcpmarket-tools">
+                          {marketDetail.tools.slice(0, 20).map((t) => (
+                            <span key={t.name} className="wf-market-badge" title={t.description || ""}>
+                              {t.name}
+                            </span>
+                          ))}
+                          {marketDetail.tools.length > 20 ? (
+                            <span className="wf-market-badge">+{marketDetail.tools.length - 20}</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+                    {marketDetail.github_url ? (
+                      <a className="wf-market-detail__link" href={marketDetail.github_url}
+                        target="_blank" rel="noreferrer">查看上游仓库</a>
+                    ) : null}
+                    <div className="wf-market-detail__actions">
+                      {marketDetail.addable ? (
+                        <>
+                          <button className="wf-btn primary" disabled={marketAdding}
+                            onClick={() => void addFromMarket(false)}>
+                            {marketAdding ? "添加中…" : (marketDetail.installed ? "重新添加" : "一键添加")}
+                          </button>
+                          {marketDetail.installed ? (
+                            <span className="wf-market-badge wf-market-badge--tag">已添加为 {marketDetail.installed}</span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="wf-pluginlib__hint">
+                          该条目没有可直接接入的地址，请打开上游仓库按说明手动配置。
+                        </span>
+                      )}
+                    </div>
+                    <div className="wf-pluginlib__hint">
+                      市场来源：mcpmarket.cn；「一键添加」仅写入本地 MCP 配置，连接测试请切回「已配置」页。
+                      托管地址若测试连接失败，可能是该服务需要 API Key 或已下线。
+                    </div>
+                  </div>
+                )}
+              </section>
+            </>
+          ) : view === "local" && draft ? (
+            <>
+              <aside className="wf-pluginlib__side">
+                <button className="wf-pluginlib__import" disabled={busy} onClick={startNew}>
+                  <Plus size={13} /> 新增服务
+                </button>
             <div className="wf-pluginlib__navtitle">已配置</div>
             {servers.length === 0 ? (
               <div className="wf-pluginlib__empty">
@@ -1743,7 +1973,11 @@ export function McpManagerModal({
                 </div>
               </div>
             )}
-          </section>
+              </section>
+            </>
+          ) : (
+            <div className="wf-pluginlib__empty">选择左侧服务进行编辑，或点击「新增服务」。</div>
+          )}
         </div>
       </div>
   );

@@ -75,6 +75,7 @@ from . import knowledge_service
 from . import skill_service
 from . import memory_service
 from . import skill_market
+from . import mcp_market
 from .tray import start_tray
 
 # ---- 端口探测（48765..48770）：五端口段避开常见的 8xxx 服务段，降低与本机/局域网程序的冲突概率 ----
@@ -888,6 +889,52 @@ def _register_builtin_commands() -> None:
     _bus.register("mcp.defaults.set", _mcp_defaults_set)
     _bus.register("mcp.delete", _mcp_delete)
     _bus.register("mcp.tools", _mcp_tools)
+
+    # ---- MCP 社区市场（mcpmarket.cn 代理；市场故障不影响本地 MCP 功能）----
+    def _mcp_market_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except (mcp_market.McpMarketError, mcp_client.McpError) as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _mcp_market_categories(_p, _ws) -> dict:
+        return {"categories": await asyncio.to_thread(
+            _mcp_market_call, mcp_market.list_categories)}
+
+    async def _mcp_market_list(p, _ws) -> dict:
+        page = p.get("page")
+        try:
+            page = int(page) if page not in (None, "") else 1
+        except (TypeError, ValueError):
+            page = 1
+        result = await asyncio.to_thread(
+            _mcp_market_call, mcp_market.list_market, str(p.get("tab", "all")), page)
+        return {"items": result["items"]}
+
+    async def _mcp_market_search(p, _ws) -> dict:
+        try:
+            limit = int(p.get("limit") or 30)
+        except (TypeError, ValueError):
+            limit = 30
+        return {"items": await asyncio.to_thread(
+            _mcp_market_call, mcp_market.search_market, str(p.get("q", "")), limit)}
+
+    async def _mcp_market_item(p, _ws) -> dict:
+        return {"item": await asyncio.to_thread(
+            _mcp_market_call, mcp_market.get_item, str(p.get("id", "")))}
+
+    async def _mcp_market_add(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _mcp_market_call, mcp_market.install_market,
+            str(p.get("id", "")), bool(p.get("force")))
+        await _bus.broadcast("mcp.changed", {})
+        return result
+
+    _bus.register("mcp.market.categories", _mcp_market_categories)
+    _bus.register("mcp.market.list", _mcp_market_list)
+    _bus.register("mcp.market.search", _mcp_market_search)
+    _bus.register("mcp.market.item", _mcp_market_item)
+    _bus.register("mcp.market.add", _mcp_market_add)
 
     # ---- 子 Agent 配置（config/subagents.json）----
     def _subagent_call(fn, *a, **kw):
