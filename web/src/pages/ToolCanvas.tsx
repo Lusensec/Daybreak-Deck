@@ -50,6 +50,9 @@ export function ToolCanvas() {
   const menus = useMenuStore((s) => s.menus);
   const menuInfo = menus.find((m) => m.name === menu);
 
+  /** 首页网格里从其它导航「加入首页」的引用卡片：只读展示，不参与本导航排序 */
+  const isHomePinRef = (t: ToolItem) => nav === "首页" && !!t.工具使用 && t.工具使用 !== nav;
+
   // ---- v2.2.5：首页固定（pin）集合，key = `${menu}::${name}` ----
   const [pins, setPins] = useState<Set<string>>(new Set());
   const loadPins = async () => {
@@ -354,6 +357,9 @@ export function ToolCanvas() {
 
   function onCardPointerDown(e: React.PointerEvent, idx: number) {
     if (e.button !== 0 || busy !== "") return;
+    // 首页里从其它导航「加入首页」的卡片是引用，不属于本导航数组，无法在本导航内排序
+    const item = toolsRef.current[idx];
+    if (item && isHomePinRef(item)) return;
     dragState.current = { idx, x: e.clientX, y: e.clientY, armed: false };
     window.addEventListener("pointermove", onDragMove);
     window.addEventListener("pointerup", onDragUp, { once: true });
@@ -438,9 +444,10 @@ export function ToolCanvas() {
                 "tool-btn" +
                 (t.active ? "" : " tool-btn--disabled") +
                 ((t.启动方式 === "下载链接" || t.启动方式 === "链接打开") ? " tool-btn--link" : "") +
+                (isHomePinRef(t) ? " tool-btn--pin-ref" : "") +
                 (i === dragIdx ? " tool-btn--dragging" : "")
               }
-              title={`${t.启动方式} · ${t.工具路径}${pins.has(`${menu}::${t.工具名称}`) ? "\n★ 已加入首页" : ""}${t.工具使用 ? "\n用途：" + t.工具使用 : ""}${!t.active ? "\n（路径不存在，已置灰）" : ""}\n按住拖动可排序；右键更多操作`}
+              title={`${t.启动方式} · ${t.工具路径}${pins.has(`${menu}::${t.工具名称}`) ? "\n★ 已加入首页" : ""}${t.工具使用 ? "\n用途：" + t.工具使用 : ""}${!t.active ? "\n（路径不存在，已置灰）" : ""}\n${isHomePinRef(t) ? `来自「${t.工具使用}」，请到该导航内排序` : "按住拖动可排序"}；右键更多操作`}
               onClick={() => {
                 if (clickSuppressed.current) return; // 拖拽松手后的那次 click
                 if (!t.active || busy !== "") return;
