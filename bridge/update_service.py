@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.62"
+APP_VERSION = "3.1.63"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.63":
+"""
+AI 优化技能胶囊所见即所得还原 + 发送消息去重：
+1、提示词 AI 优化回填后技能标记「【技能：名称】」自动还原为可点击胶囊（RichComposer 新增 setRichText + resolveSkill：已挂载技能映射回 id 重建胶囊，未挂载/已删除/改名的标记保留为纯文本避免静默丢内容）；优化器系统提示词新增约束——任务提示词里的技能标记必须原样保留，不改写、翻译、拆分或移动；回填同时恢复待发送技能集合
+2、修复发送消息出现两条相同气泡：useLiveRun.start 同步通知的 applyRun 已按同一 id 插入用户气泡与占位助手消息，发送路径改按 id 去重后再追加
+""",
     "v3.1.62":
 """
 Agent 输入框升级为富文本编辑（技能胶囊）+ 换行/输入法修正：

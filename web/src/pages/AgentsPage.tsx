@@ -2074,24 +2074,29 @@ export function AgentDetailPage() {
     setMentionIndex(0);
     setChatError("");
     setAttachError("");
-    setMessages((cur) => [...cur, {
-      id: `user-${requestId}`,
-      role: "user",
-      content: content,
-      sentAt: new Date().toISOString(),
-      attachmentNames: sentAttachments.length
-        ? sentAttachments.map((a) => a.name)
-        : undefined,
-      attachPaths: sentAttachments.length
-        ? sentAttachments.map((a) => a.path)
-        : undefined,
-    }, {
-      id: assistantId,
-      role: "assistant",
-      content: "",
-      streaming: true,
-      status: "正在思考…",
-    }]);
+    setMessages((cur) => {
+      // useLiveRun.start() 会同步通知订阅者（本页 applyRun），后者已按同一 id 插入了
+      // 用户气泡与占位助手消息；这里必须按 id 去重后再追加，否则会出现两条相同气泡
+      const rest = cur.filter((m) => m.id !== `user-${requestId}` && m.id !== assistantId);
+      return [...rest, {
+        id: `user-${requestId}`,
+        role: "user",
+        content: content,
+        sentAt: new Date().toISOString(),
+        attachmentNames: sentAttachments.length
+          ? sentAttachments.map((a) => a.name)
+          : undefined,
+        attachPaths: sentAttachments.length
+          ? sentAttachments.map((a) => a.path)
+          : undefined,
+      }, {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        streaming: true,
+        status: "正在思考…",
+      }];
+    });
     // 发送新消息时强制跟随到底（用户在输入框发信即视为回到最新）
     forceScrollRef.current = true;
     setSending(true);
@@ -2517,9 +2522,14 @@ export function AgentDetailPage() {
           context={{ ...agentPromptContext(doc, model), paired_system_prompt: doc.system_prompt }}
           onClose={() => setTaskOptimizeOpen(false)}
           onApply={(text) => {
-            // 外部回填会重写整个输入框，技能胶囊随之消失，同步清空待发送技能
+            // 外部回填会重写整个输入框：把优化结果里保留的「【技能：名称】」标记
+            // 重新映射回技能 id，RichComposer 会再还原成胶囊（WYSIWYG）
+            const mounted = new Set(doc?.skills ?? []);
+            const ids = [...text.matchAll(/【技能：([^】]+)】/g)]
+              .map((m) => skills.find((s) => s.name === m[1] && mounted.has(s.id))?.id)
+              .filter((x): x is string => !!x);
             setInput(text);
-            setPickedSkillIds(new Set());
+            setPickedSkillIds(new Set(ids));
           }}
         />
       ) : null}
@@ -3528,6 +3538,12 @@ export function AgentDetailPage() {
                   setMentionIndex(0);
                 }}
                 onPasteFiles={onPasteFiles}
+                resolveSkill={(name) => {
+                  // 优化回填时把标记还原为胶囊；未挂载/已删除的技能保留为纯文本
+                  const mounted = new Set(doc?.skills ?? []);
+                  const s = skills.find((x) => x.name === name && mounted.has(x.id));
+                  return s ? { id: s.id, name: s.name } : null;
+                }}
                 onKeyDown={(e) => {
                   if (mention) {
                     if (e.key === "ArrowDown") {

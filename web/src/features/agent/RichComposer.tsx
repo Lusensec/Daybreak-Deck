@@ -26,6 +26,8 @@ type Props = {
   onChange: (text: string, skills: ComposerSkill[], caret: number) => void;
   onPasteFiles: (e: ReactClipboardEvent<HTMLDivElement>) => void;
   onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
+  /** 外部回填时把「【技能：名称】」解析回胶囊（返回 null 则保留为纯文本） */
+  resolveSkill?: (name: string) => ComposerSkill | null;
 };
 
 const CHIP_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>';
@@ -205,13 +207,36 @@ function buildChip(skill: ComposerSkill): HTMLElement {
 }
 
 /** 写入纯文本（外部回填），换行转 <br> */
-function setPlainText(root: HTMLElement, text: string): void {
-  root.textContent = "";
+function appendPlainText(root: HTMLElement, text: string): void {
   const lines = text.split("\n");
   lines.forEach((line, i) => {
     if (i > 0) root.appendChild(document.createElement("br"));
     if (line) root.appendChild(document.createTextNode(line));
   });
+}
+
+/**
+ * 外部回填富文本：把文本中的「【技能：名称】」标记还原成技能胶囊。
+ * 无法解析（技能已删除/改名）的标记保留为普通文本，避免静默丢内容。
+ */
+function setRichText(
+  root: HTMLElement,
+  text: string,
+  resolveSkill?: (name: string) => ComposerSkill | null,
+): void {
+  root.textContent = "";
+  if (!text) return;
+  const marker = /【技能：([^】]+)】/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = marker.exec(text))) {
+    if (m.index > last) appendPlainText(root, text.slice(last, m.index));
+    const skill = resolveSkill?.(m[1]) ?? null;
+    if (skill) root.appendChild(buildChip(skill));
+    else appendPlainText(root, m[0]);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) appendPlainText(root, text.slice(last));
 }
 
 function insertPlainText(text: string): void {
@@ -239,7 +264,7 @@ function insertPlainText(text: string): void {
  * 输入框内容以 DOM 为准；value 仅在外部改写（发送清空 / AI 优化回填）时同步。
  */
 export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichComposer(
-  { value, placeholder, disabled, onChange, onPasteFiles, onKeyDown }, ref,
+  { value, placeholder, disabled, onChange, onPasteFiles, onKeyDown, resolveSkill }, ref,
 ) {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const composing = useRef(false);
@@ -261,9 +286,9 @@ export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichC
   useEffect(() => {
     const el = editorRef.current;
     if (!el || value === emitted.current) return;
-    setPlainText(el, value);
+    setRichText(el, value, resolveSkill);
     emitted.current = value;
-  }, [value]);
+  }, [value, resolveSkill]);
 
   useImperativeHandle(ref, () => ({
     focus: () => editorRef.current?.focus(),
