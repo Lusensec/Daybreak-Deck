@@ -36,6 +36,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import ipaddress
 import json
@@ -71,9 +72,9 @@ _LIST_FILES_LIMIT = 200
 _TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]")
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9_-]")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
-_HTTP_TIMEOUT_DEFAULT = 30.0
-_HTTP_TIMEOUT_MAX = 60.0
-_BROWSER_TOOL_TIMEOUT_MAX = 30.0
+_HTTP_TIMEOUT_DEFAULT = 300.0
+_HTTP_TIMEOUT_MAX = 300.0
+_BROWSER_TOOL_TIMEOUT_MAX = 300.0
 # 子 Agent 单次执行超时上限：避免一次调用占满父级全部预算（如 50 分钟空转）
 _SUBAGENT_TIMEOUT_MAX = 600.0
 # 无进展检测：相同工具+参数在窗口内重复次数上限
@@ -191,8 +192,8 @@ _BUILTIN_TOOLS = {
             "command": {"type": "string", "description": "要执行的命令"},
             "cwd": {"type": "string",
                     "description": "工作区根或技能目录，默认工作区根目录"},
-            "timeout": {"type": "number", "default": 60,
-                        "description": "超时秒数，默认 60，受节点剩余时间限制"},
+            "timeout": {"type": "number", "default": 300,
+                        "description": "超时秒数，默认 300，受节点剩余时间限制"},
         },
         "required": ["command"],
     },
@@ -249,8 +250,8 @@ _BUILTIN_TOOLS = {
             },
             "body": {"type": "string",
                      "description": "请求体文本；GET/HEAD 不允许携带"},
-            "timeout": {"type": "number", "default": 30,
-                        "description": "超时秒数，默认 30，最大 60，受节点剩余时间限制"},
+            "timeout": {"type": "number", "default": 300,
+                        "description": "超时秒数，默认 300，最大 300，受节点剩余时间限制"},
         },
         "required": ["url"],
     },
@@ -919,7 +920,7 @@ def _builtin_run_command(args: dict, remaining: float, cancel_event, root: Path,
            if cwd_raw else root)
     if not cwd.is_dir():
         raise RuntimeError(f"工作目录不存在：{cwd_raw}")
-    timeout = max(1.0, min(_float_or(args.get("timeout"), 60.0), remaining))
+    timeout = max(1.0, min(_float_or(args.get("timeout"), 300.0), remaining))
     result = _run_shell(command, cwd, timeout, cancel_event)
     result["cwd"] = str(cwd)
     return result
@@ -1732,6 +1733,66 @@ def read_workspace_file(root_path: str, relative_path: str,
     if not binary:
         result["content"] = data.decode("utf-8", errors="replace")
     return result
+
+
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".avif": "image/avif",
+}
+
+
+def read_workspace_image(root_path, relative_path,
+                         max_bytes: int = 20 * 1024 * 1024) -> dict:
+    """把工作区内的图片读成 data URL，供前端内联预览。"""
+    text = str(root_path or "").strip()
+    if not text:
+        raise AgentError("WORKSPACE_INVALID", "工作区目录不能为空")
+    root = Path(text).expanduser()
+    if not root.is_absolute():
+        root = workflow_service.project_root() / root
+    try:
+        root = root.resolve()
+    except OSError as e:
+        raise AgentError("WORKSPACE_INVALID", f"工作区路径无效：{e}") from None
+    if not root.is_dir():
+        raise AgentError("WORKSPACE_INVALID", f"工作区不存在或不是目录：{text}")
+
+    try:
+        target = _resolve_workspace_path(str(relative_path or ""), root, must_exist=True)
+    except RuntimeError as e:
+        raise AgentError("WORKSPACE_INVALID", str(e)) from None
+    if not target.is_file():
+        raise AgentError("WORKSPACE_INVALID", "目标不是文件")
+    mime = _IMAGE_MIME.get(target.suffix.lower())
+    if not mime:
+        raise AgentError("WORKSPACE_UNSUPPORTED", "不是支持的图片格式")
+
+    limit = _int_arg(max_bytes, 20 * 1024 * 1024, 1, 50 * 1024 * 1024)
+    try:
+        size = target.stat().st_size
+        if size > limit:
+            raise AgentError("WORKSPACE_IMAGE_TOO_LARGE",
+                             f"图片超过预览上限（{limit // 1024 // 1024}MB）")
+        raw = target.read_bytes()
+    except AgentError:
+        raise
+    except OSError as e:
+        raise AgentError("WORKSPACE_INVALID", f"文件读取失败：{e}") from None
+    encoded = base64.b64encode(raw).decode("ascii")
+    return {
+        "path": str(target),
+        "relative_path": _rel_path(target, root),
+        "mime": mime,
+        "size": size,
+        "data_url": f"data:{mime};base64,{encoded}",
+    }
 
 
 def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,

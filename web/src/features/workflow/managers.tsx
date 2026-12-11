@@ -240,11 +240,14 @@ export function KnowledgeManagerModal({
   const loading = useKnowledgeStore((s) => s.loading);
   const load = useKnowledgeStore((s) => s.load);
 
-  type Draft = { id: string; name: string; path: string; description: string };
+  type Draft = { id: string; name: string; path: string; description: string; local?: boolean };
   const emptyDraft = (): Draft => ({ id: "", name: "", path: "", description: "" });
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  // 本地副本导入（文件夹 / zip）：仅复制可检索文本文件到 data/knowledge
+  const [importing, setImporting] = useState<null | "zip" | "folder">(null);
+  const [importName, setImportName] = useState("");
   // 同步防重入：busy 是状态（渲染后才生效），快速连点会在同帧多次进入 save
   const savingRef = useRef(false);
 
@@ -266,6 +269,7 @@ export function KnowledgeManagerModal({
       name: base.name,
       path: base.path,
       description: base.description || "",
+      local: base.local === true,
     });
     setEditing(true);
   }
@@ -307,6 +311,7 @@ export function KnowledgeManagerModal({
         setDraft({
           id: saved.id, name: saved.name,
           path: saved.path, description: saved.description || "",
+          local: saved.local === true,
         });
         setEditing(true);
       }
@@ -318,18 +323,54 @@ export function KnowledgeManagerModal({
     }
   }
 
+  async function doImport(kind: "zip" | "folder") {
+    setImporting(kind);
+    try {
+      // 原生对话框停留时长由用户决定 → 10 分钟超时，避免选完才报 timeout
+      const picked = await sendCommand(
+        kind === "zip" ? "dialog.pick_file" : "dialog.pick_folder",
+        { title: kind === "zip" ? "选择知识库 zip 包" : "选择知识库文件夹" }, 600000);
+      const source = str(picked.path);
+      if (!source) return;
+      // 名称缺省取源目录/文件名（去扩展名）
+      const baseName = source.split(/[\\/]/).filter(Boolean).pop() || "";
+      const name = importName.trim() || baseName.replace(/\.(zip)$/i, "");
+      const r = await sendCommand("knowledge.import", { name, source });
+      const saved = (r.base && typeof r.base === "object") ? r.base as KnowledgeBase : null;
+      toast.ok(
+        `已导入知识库「${saved?.name || name}」：${Number(r.files) || 0} 个文本文件已复制到本地，源文件可删除`);
+      setImportName("");
+      await load(true);
+      if (saved) {
+        setDraft({
+          id: saved.id, name: saved.name,
+          path: saved.path, description: saved.description || "",
+          local: true,
+        });
+        setEditing(true);
+      }
+    } catch (e) {
+      toast.err(`导入知识库失败：${errText(e)}`);
+    } finally {
+      setImporting(null);
+    }
+  }
+
   async function remove() {
     if (!draft?.id || !editing) return;
+    const isLocal = draft.local === true;
     const ok = await confirmOpen({
       title: "删除知识库？",
-      message: `将删除「${draft.name || draft.id}」，引用它的 Agent 节点会失效。`,
+      message: isLocal
+        ? `将删除「${draft.name || draft.id}」及其本地副本（data/knowledge），引用它的 Agent 节点会失效。`
+        : `将删除「${draft.name || draft.id}」，引用它的 Agent 节点会失效。`,
       danger: true,
       confirmText: "删除",
     });
     if (!ok) return;
     setBusy(true);
     try {
-      await sendCommand("knowledge.delete", { id: draft.id });
+      await sendCommand("knowledge.delete", { id: draft.id, purge: isLocal });
       toast.ok("已删除知识库");
       setDraft(null);
       setEditing(false);
@@ -354,6 +395,32 @@ export function KnowledgeManagerModal({
             <button className="wf-pluginlib__import" disabled={busy} onClick={startNew}>
               <Plus size={13} /> 新增知识库
             </button>
+            <div className="wf-kbimport">
+              <input
+                className="wf-input wf-input--sm"
+                value={importName}
+                placeholder="导入名称（默认取目录/文件名）"
+                onChange={(e) => setImportName(e.target.value)}
+              />
+              <div className="wf-kbimport__btns">
+                <button
+                  type="button" className="wf-btn wf-btn--sm"
+                  disabled={busy || importing !== null}
+                  onClick={() => void doImport("folder")}
+                >
+                  {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />}
+                  导入文件夹
+                </button>
+                <button
+                  type="button" className="wf-btn wf-btn--sm"
+                  disabled={busy || importing !== null}
+                  onClick={() => void doImport("zip")}
+                >
+                  {importing === "zip" ? <Loader2 size={13} className="spin" /> : <FileArchive size={13} />}
+                  导入 zip
+                </button>
+              </div>
+            </div>
             <div className="wf-pluginlib__navtitle">已配置</div>
             {bases.length === 0 ? (
               <div className="wf-pluginlib__empty">
@@ -366,7 +433,7 @@ export function KnowledgeManagerModal({
                 onClick={() => selectBase(base)}
               >
                 <span>{base.name}</span>
-                <em>{base.type === "file" ? "文件" : "文件夹"}</em>
+                <em>{base.local ? "本地" : base.type === "file" ? "文件" : "文件夹"}</em>
               </button>
             ))}
           </aside>

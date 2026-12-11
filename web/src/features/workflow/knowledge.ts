@@ -8,6 +8,8 @@ export interface KnowledgeBase {
   path: string;
   type: "folder" | "file" | string;
   description?: string;
+  /** 本地副本（导入到 data/knowledge）：true 时删除可一并清除副本 */
+  local?: boolean;
 }
 
 interface KnowledgeState {

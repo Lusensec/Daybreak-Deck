@@ -996,9 +996,19 @@ def _register_builtin_commands() -> None:
         await _bus.broadcast("knowledge.changed", {})
         return {"ok": True, "base": base}
 
+    async def _knowledge_import(p, _ws) -> dict:
+        """导入文件夹/zip：仅复制可检索文本文件到 data/knowledge，源文件可删除"""
+        result = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.import_base,
+            str(p.get("name", "")), str(p.get("source", "")),
+            str(p.get("description", "")))
+        await _bus.broadcast("knowledge.changed", {})
+        return result
+
     async def _knowledge_delete(p, _ws) -> dict:
         result = await asyncio.to_thread(
-            _knowledge_call, knowledge_service.delete_base, str(p.get("id", "")))
+            _knowledge_call, knowledge_service.delete_base,
+            str(p.get("id", "")), bool(p.get("purge")))
         await _bus.broadcast("knowledge.changed", {})
         return result
 
@@ -1016,6 +1026,7 @@ def _register_builtin_commands() -> None:
 
     _bus.register("knowledge.list", _knowledge_list)
     _bus.register("knowledge.save", _knowledge_save)
+    _bus.register("knowledge.import", _knowledge_import)
     _bus.register("knowledge.delete", _knowledge_delete)
     _bus.register("knowledge.files", _knowledge_files)
     _bus.register("knowledge.read_file", _knowledge_read_file)
@@ -1590,6 +1601,19 @@ def _register_builtin_commands() -> None:
 
     _bus.register("workspace.list", _workspace_list)
     _bus.register("workspace.read", _workspace_read)
+
+    async def _workspace_read_image(p, _ws):
+        try:
+            return await asyncio.to_thread(
+                agent_service.read_workspace_image,
+                str(p.get("path", "")),
+                str(p.get("file", "")),
+                p.get("max_bytes", 20 * 1024 * 1024),
+            )
+        except agent_service.AgentError as e:
+            raise BridgeError(e.code, e.message) from None
+
+    _bus.register("workspace.read_image", _workspace_read_image)
     _bus.register("browser.reload", _browser_reload)
     _bus.register("browser.navigate", _browser_navigate)
     _bus.register("browser.back", _browser_back)

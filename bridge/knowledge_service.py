@@ -21,7 +21,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import tempfile
+import uuid
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -316,14 +318,160 @@ def save_base(item) -> dict:
     return entry
 
 
-def delete_base(base_id) -> dict:
+def delete_base(base_id, purge: bool = False) -> dict:
     base_id = str(base_id or "").strip()
     items = _load_config()
-    remaining = [item for item in items if str(item.get("id") or "") != base_id]
-    if len(remaining) == len(items):
+    entry = next((x for x in items if str(x.get("id") or "") == base_id), None)
+    if entry is None:
         raise KnowledgeError("KNOWLEDGE_BASE_NOT_FOUND", f"知识库不存在：{base_id}")
+    remaining = [x for x in items if str(x.get("id") or "") != base_id]
     _save_config(remaining)
+    if purge:
+        _purge_local_copy(entry)
     return {"ok": True, "id": base_id}
+
+
+# ============================ 本地副本导入 ============================
+
+def knowledge_dir() -> Path:
+    """本地知识库副本目录（data/knowledge/）。"""
+    return _PROJECT_ROOT / "data" / "knowledge"
+
+
+def is_local_copy(path_text: str) -> bool:
+    """判断知识库路径是否落在本地副本目录内。"""
+    try:
+        target = Path(str(path_text or "")).resolve()
+    except OSError:
+        return False
+    try:
+        target.relative_to(knowledge_dir().resolve())
+    except ValueError:
+        return False
+    return target.exists()
+
+
+def _purge_local_copy(entry: dict) -> None:
+    """删除本地副本（仅当路径确实落在 data/knowledge 内，避免误删用户目录）。"""
+    target = Path(str(entry.get("path") or ""))
+    try:
+        resolved = target.resolve()
+        resolved.relative_to(knowledge_dir().resolve())
+    except (OSError, ValueError):
+        return
+    if resolved.is_dir():
+        shutil.rmtree(resolved, ignore_errors=True)
+
+
+def _copy_text_files(src_dir: Path, dest_dir: Path) -> int:
+    """只复制可检索的文本文件（跳过 _SKIP_DIRS 与二进制），保留相对目录结构。"""
+    count = 0
+    for item in src_dir.rglob("*"):
+        if not item.is_file():
+            continue
+        if any(part in _SKIP_DIRS for part in item.parts):
+            continue
+        if item.suffix.lower() not in _TEXT_EXTENSIONS:
+            continue
+        try:
+            if item.stat().st_size > _MAX_FILE_BYTES:
+                continue
+        except OSError:
+            continue
+        target = dest_dir / item.relative_to(src_dir)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(item, target)
+        count += 1
+    return count
+
+
+def import_base(name, source, description: str = "") -> dict:
+    """导入知识库（文件夹或 zip）：仅复制可检索的文本文件到 data/knowledge/<id>。
+
+    复制完成后检索与源文件解耦；源文件删除不影响使用。
+    同名知识库重复导入 = 原子覆盖升级。
+    """
+    name = str(name or "").strip()
+    if not name:
+        raise KnowledgeError("KNOWLEDGE_BASE_INVALID", "知识库名称不能为空")
+    src = Path(str(source or "")).expanduser()
+    if not src.exists():
+        raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED", f"源路径不存在：{source}")
+
+    root = knowledge_dir()
+    root.mkdir(parents=True, exist_ok=True)
+
+    # 同名幂等：复用已有条目 ID（升级覆盖），否则新建
+    items = _load_config()
+    base_id = ""
+    for old in items:
+        if str(old.get("name") or "") == name:
+            base_id = str(old.get("id") or "")
+            break
+    if not base_id:
+        base_id = f"kb_{secrets.token_hex(6)}"
+        while any(str(x.get("id") or "") == base_id for x in items):
+            base_id = f"kb_{secrets.token_hex(6)}"
+
+    target = root / base_id
+    staging = root / f".import-{uuid.uuid4().hex}"
+    staging.mkdir(parents=True, exist_ok=True)
+    work = staging / "content"
+    try:
+        work.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            count = _copy_text_files(src, work)
+        elif src.suffix.lower() == ".zip":
+            from . import skill_service
+            raw = staging / "raw"
+            raw.mkdir(parents=True, exist_ok=True)
+            try:
+                skill_service._extract_zip(src, raw)
+            except skill_service.SkillError as e:
+                raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                                     f"zip 包无效：{e.message}") from None
+            count = _copy_text_files(raw, work)
+        else:
+            raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                                 "仅支持文件夹或 .zip 知识库包")
+        if count == 0:
+            raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                                 "源内没有可检索的文本文件"
+                                 f"（后缀见 _TEXT_EXTENSIONS，单文件 ≤{_MAX_FILE_BYTES // 1024 // 1024}MB）")
+
+        backup = None
+        if target.exists():
+            backup = root / f".old-{base_id}-{uuid.uuid4().hex}"
+            os.replace(target, backup)
+        try:
+            os.replace(work, target)
+        except OSError as e:
+            if backup is not None and backup.exists() and not target.exists():
+                os.replace(backup, target)
+            raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED", f"导入失败：{e}") from None
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+        entry = {
+            "id": base_id,
+            "name": name,
+            "path": target.as_posix(),
+            "type": "folder",
+            "description": str(description or "").strip(),
+            "local": True,
+        }
+        replaced = False
+        for index, old in enumerate(items):
+            if str(old.get("id") or "") == base_id:
+                items[index] = entry
+                replaced = True
+                break
+        if not replaced:
+            items.append(entry)
+        _save_config(items)
+        return {"ok": True, "base": entry, "files": count}
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def base_paths(ids) -> list:

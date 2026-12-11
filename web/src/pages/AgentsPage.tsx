@@ -13,7 +13,6 @@ import {
 import { sendCommand, subscribeEvent, uploadAgentFile, genId, apiUrl, bridgeToken, type AgentUploadFile } from "../services/ws";
 import { useToast } from "../components/toast";
 import { confirmOpen } from "../components/ConfirmDialog";
-import { promptOpen } from "../components/PromptDialog";
 import { PromptOptimizeDialog } from "../components/PromptOptimizeDialog";
 import { AgentHistoryPopover } from "../features/agent/AgentHistoryPopover";
 import { AgentUsagePopover } from "../features/agent/AgentUsagePopover";
@@ -48,6 +47,7 @@ interface AgentSummary {
   id: string;
   name: string;
   description: string;
+  group: string;
   revision: number;
   tool_count: number;
   skill_count: number;
@@ -61,6 +61,8 @@ interface AgentDoc {
   revision: number;
   name: string;
   description: string;
+  /** 分类（自由文本，空 = 未分类）；列表页按 group 分组 */
+  group: string;
   system_prompt: string;
   temperature: number;
   max_tokens: number;
@@ -654,6 +656,7 @@ function normalizeDoc(raw: unknown): AgentDoc {
     revision: Number(data.revision) || 1,
     name: String(data.name ?? ""),
     description: String(data.description ?? ""),
+    group: String(data.group ?? ""),
     system_prompt: String(data.system_prompt ?? ""),
     temperature: Number(data.temperature ?? 0.7),
     max_tokens: Number(data.max_tokens ?? 65536),
@@ -700,6 +703,13 @@ export function AgentListPage() {
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
+  const [newGroup, setNewGroup] = useState("");
+  // 侧栏分类："" = 全部；"未分类" 或具体分类名
+  const [groupFilter, setGroupFilter] = useState("");
+  // 重命名 + 设置分类弹窗
+  const [renaming, setRenaming] = useState<AgentSummary | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [renameGroup, setRenameGroup] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -713,6 +723,7 @@ export function AgentListPage() {
           id: String(item.id ?? ""),
           name: String(item.name ?? ""),
           description: String(item.description ?? ""),
+          group: String(item.group ?? ""),
           revision: Number(item.revision) || 1,
           tool_count: Number(item.tool_count) || 0,
           skill_count: Number(item.skill_count) || 0,
@@ -735,6 +746,23 @@ export function AgentListPage() {
     useAgentTabs.getState().setActive("");
   }, []);
 
+  // 分类清单由数据实时推导（不落独立配置）：空 group 归入「未分类」
+  const groups = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of agents) {
+      const g = a.group.trim() || "未分类";
+      counts.set(g, (counts.get(g) || 0) + 1);
+    }
+    return [...counts.entries()].sort((x, y) => y[1] - x[1]);
+  }, [agents]);
+
+  const shown = useMemo(
+    () => (groupFilter
+      ? agents.filter((a) => (a.group.trim() || "未分类") === groupFilter)
+      : agents),
+    [agents, groupFilter],
+  );
+
   async function submitCreate() {
     if (busy) return;
     setBusy(true);
@@ -742,9 +770,17 @@ export function AgentListPage() {
       const name = newName.trim() || "未命名 Agent";
       const r = await sendCommand("agent.create", { name });
       const agent = normalizeDoc(r.agent);
+      if (newGroup.trim()) {
+        await sendCommand("agent.save", {
+          agent: { ...agent, group: newGroup.trim() },
+          expected_revision: agent.revision,
+        });
+      }
       useAgentTabs.getState().ensure(agent.id, agent.name);
       toast.ok(`已创建 Agent「${agent.name}」`);
       setCreating(false);
+      setNewName("");
+      setNewGroup("");
       navigate(`/agents/${encodeURIComponent(agent.id)}`);
     } catch (e) {
       toast.err(`创建 Agent 失败：${errText(e)}`);
@@ -753,26 +789,35 @@ export function AgentListPage() {
     }
   }
 
-  async function renameAgent(item: AgentSummary) {
-    const name = await promptOpen(`重命名 Agent「${item.name || "未命名 Agent"}」`, item.name);
-    if (name === null) return;
-    const trimmed = name.trim();
-    if (!trimmed) {
+  function openRename(item: AgentSummary) {
+    setRenaming(item);
+    setRenameName(item.name);
+    setRenameGroup(item.group);
+  }
+
+  async function submitRename() {
+    if (!renaming || busy) return;
+    const name = renameName.trim();
+    if (!name) {
       toast.err("Agent 名称不能为空");
       return;
     }
+    setBusy(true);
     try {
-      const r = await sendCommand("agent.get", { id: item.id });
+      const r = await sendCommand("agent.get", { id: renaming.id });
       const doc = normalizeDoc(r.agent);
       await sendCommand("agent.save", {
-        agent: { ...doc, name: trimmed },
+        agent: { ...doc, name, group: renameGroup.trim() },
         expected_revision: doc.revision,
       });
-      toast.ok(`已重命名为「${trimmed}」`);
-      useAgentTabs.getState().rename(item.id, trimmed);
+      if (name !== renaming.name) useAgentTabs.getState().rename(renaming.id, name);
+      toast.ok(`已更新「${name}」`);
+      setRenaming(null);
       void load();
     } catch (e) {
-      toast.err(`重命名失败：${errText(e)}`);
+      toast.err(`保存失败：${errText(e)}`);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -822,58 +867,96 @@ export function AgentListPage() {
         <button className="wf-btn" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={14} className={loading ? "spin" : ""} /> 刷新
         </button>
-        <button className="wf-btn primary" onClick={() => { setNewName(""); setCreating(true); }}>
+        <button className="wf-btn primary" onClick={() => { setNewName(""); setNewGroup(""); setCreating(true); }}>
           <Plus size={14} /> 新建 Agent
         </button>
       </div>
 
-      <div className="wf-list">
-        {loading && agents.length === 0 ? (
-          <div className="wf-empty"><Loader2 size={16} className="spin" /> 加载 Agent 列表中…</div>
-        ) : error ? (
-          <div className="wf-empty">
-            <div>{error}</div>
-            <div className="wf-empty__hint">请确认桥接服务已启动</div>
-          </div>
-        ) : agents.length === 0 ? (
-          <div className="wf-empty">
-            <div>还没有 Agent</div>
-            <div className="wf-empty__hint">
-              点击右上角「新建 Agent」，定义系统提示词、工具、技能与知识库；工作流 Agent 节点可直接绑定复用
-            </div>
-          </div>
-        ) : agents.map((item) => (
-          <div className="wf-card" key={item.id}>
+      <div className="agents-list">
+        {agents.length > 0 ? (
+          <aside className="agents-list__side">
+            <div className="agents-list__navtitle">分类</div>
             <button
-              className="wf-card__main"
-              title="打开 Agent 详情"
-              onClick={() => openAgent(item)}
+              type="button"
+              className={"agents-list__item" + (groupFilter === "" ? " is-active" : "")}
+              onClick={() => setGroupFilter("")}
             >
-              <span className="wf-card__name">{item.name || "未命名 Agent"}</span>
-              <span className="wf-card__meta">
-                {item.description || "暂无描述"}
-              </span>
-              <span className="wf-card__meta">
-                {item.tool_count} 个工具 · {item.skill_count} 个技能 · {item.knowledge_count} 个知识库
-                {" · "}被 {item.usage_count} 个节点引用 · 更新于 {formatTime(item.updated_at)}
-              </span>
+              <span>全部 Agent</span>
+              <em>{agents.length}</em>
             </button>
-            <div className="wf-card__actions">
-              <button className="wf-btn" onClick={() => openAgent(item)}>
-                <Bot size={13} /> 打开
+            {groups.map(([g, n]) => (
+              <button
+                type="button"
+                key={g}
+                className={"agents-list__item" + (groupFilter === g ? " is-active" : "")}
+                onClick={() => setGroupFilter(g)}
+              >
+                <span title={g}>{g}</span>
+                <em>{n}</em>
               </button>
-              <button className="wf-btn" onClick={() => void renameAgent(item)}>
-                <Pencil size={13} /> 重命名
-              </button>
-              <button className="wf-btn" onClick={() => void duplicateAgent(item)}>
-                <Copy size={13} /> 复制
-              </button>
-              <button className="wf-btn danger" onClick={() => void deleteAgent(item)}>
-                <Trash2 size={13} /> 删除
-              </button>
+            ))}
+            <div className="agents-list__hint">
+              「重命名」可顺带设置分类；新建时也可直接填写分类
             </div>
-          </div>
-        ))}
+          </aside>
+        ) : null}
+
+        <div className="wf-list">
+          {loading && agents.length === 0 ? (
+            <div className="wf-empty"><Loader2 size={16} className="spin" /> 加载 Agent 列表中…</div>
+          ) : error ? (
+            <div className="wf-empty">
+              <div>{error}</div>
+              <div className="wf-empty__hint">请确认桥接服务已启动</div>
+            </div>
+          ) : agents.length === 0 ? (
+            <div className="wf-empty">
+              <div>还没有 Agent</div>
+              <div className="wf-empty__hint">
+                点击右上角「新建 Agent」，定义系统提示词、工具、技能与知识库；工作流 Agent 节点可直接绑定复用
+              </div>
+            </div>
+          ) : shown.length === 0 ? (
+            <div className="wf-empty">
+              <div>「{groupFilter}」下没有 Agent</div>
+              <div className="wf-empty__hint">点击左侧「全部 Agent」或为条目设置该分类</div>
+            </div>
+          ) : shown.map((item) => (
+            <div className="wf-card" key={item.id}>
+              <button
+                className="wf-card__main"
+                title="打开 Agent 详情"
+                onClick={() => openAgent(item)}
+              >
+                <span className="wf-card__name-row">
+                  <span className="wf-card__name">{item.name || "未命名 Agent"}</span>
+                  {item.group ? <span className="wf-card__group">{item.group}</span> : null}
+                </span>
+                <span className="wf-card__meta">
+                  {item.description || "暂无描述"}
+                </span>
+                <span className="wf-card__meta">
+                  {item.tool_count} 个工具 · {item.skill_count} 个技能 · {item.knowledge_count} 个知识库
+                  {" · "}被 {item.usage_count} 个节点引用 · 更新于 {formatTime(item.updated_at)}
+                </span>
+              </button>
+              <div className="wf-card__actions">
+                <button className="wf-btn" onClick={() => openAgent(item)}>
+                  <Bot size={13} /> 打开
+                </button>
+                <button className="wf-btn" onClick={() => openRename(item)}>
+                  <Pencil size={13} /> 重命名
+                </button>
+                <button className="wf-btn" onClick={() => void duplicateAgent(item)}>
+                  <Copy size={13} /> 复制
+                </button>
+                <button className="wf-btn danger" onClick={() => void deleteAgent(item)}>
+                  <Trash2 size={13} /> 删除
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
       {creating ? (
@@ -890,6 +973,13 @@ export function AgentListPage() {
               spellCheck={false}
               placeholder="Agent 名称"
               onChange={(e) => setNewName(e.target.value)}
+            />
+            <input
+              className="prompt-dialog__input"
+              value={newGroup}
+              spellCheck={false}
+              placeholder="分类（可选，留空归入未分类）"
+              onChange={(e) => setNewGroup(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void submitCreate(); }}
             />
             <div className="prompt-dialog__row">
@@ -897,6 +987,41 @@ export function AgentListPage() {
               <div className="prompt-dialog__btns">
                 <button className="prompt-dialog__btn" onClick={() => setCreating(false)}>取消</button>
                 <button className="prompt-dialog__btn primary" disabled={busy} onClick={() => void submitCreate()}>创建</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {renaming ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setRenaming(null); }}>
+          <div className="prompt-dialog" role="dialog" aria-modal="true">
+            <div className="prompt-dialog__title">
+              重命名 / 分类
+              <button className="prompt-dialog__close" title="取消" onClick={() => setRenaming(null)}><X size={14} /></button>
+            </div>
+            <input
+              className="prompt-dialog__input"
+              autoFocus
+              value={renameName}
+              spellCheck={false}
+              placeholder="Agent 名称"
+              onChange={(e) => setRenameName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitRename(); }}
+            />
+            <input
+              className="prompt-dialog__input"
+              value={renameGroup}
+              spellCheck={false}
+              placeholder="分类（可选，留空归入未分类）"
+              onChange={(e) => setRenameGroup(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitRename(); }}
+            />
+            <div className="prompt-dialog__row">
+              <span className="prompt-dialog__hint">保存后 Agent 列表左侧按分类分组</span>
+              <div className="prompt-dialog__btns">
+                <button className="prompt-dialog__btn" onClick={() => setRenaming(null)}>取消</button>
+                <button className="prompt-dialog__btn primary" disabled={busy} onClick={() => void submitRename()}>保存</button>
               </div>
             </div>
           </div>

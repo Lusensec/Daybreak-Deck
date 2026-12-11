@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.66"
+APP_VERSION = "3.1.67"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.67":
+"""
+知识库本地副本导入 + Agent 列表分类 + 侧边栏图片内联预览 + 工具超时抬升：
+1、知识库支持文件夹 / zip 导入（knowledge.import RPC + import_base）：仅复制可检索文本文件到 data/knowledge/<id>（跳过二进制与 node_modules 等目录），复制后检索与源文件解耦、源文件可删除；同名重复导入原子覆盖升级；删除本地库时 purge 一并清除副本（仅当路径确在 data/knowledge 内）；附知识库导入 106 行新单测
+2、Agent 档案新增自由文本分类 group：列表页侧栏按分类分组（空归「未分类」，按数量排序可筛选），新建 / 重命名弹窗均可设置分类
+3、Agent 侧边栏文件列表支持图片内联预览（workspace.read_image RPC 读 8 种图片格式为 data URL，≤20MB，越界校验与文本一致）
+4、内置工具超时抬升：run_command / http_request 默认与上限 30/60s → 300s，浏览器工具上限同步 300s（慢 API / 大请求不再中途掐断）
+""",
     "v3.1.66":
 """
 已挂载技能的安装目录纳入 Agent 内置工具可访问范围：

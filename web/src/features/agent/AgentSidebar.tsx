@@ -16,6 +16,11 @@ const TEXT_EXTENSIONS = new Set([
   "py", "css", "html", "xml", "sh", "cmd", "ini", "toml",
 ]);
 
+/** 可在侧边栏内联预览的图片扩展名 */
+const IMAGE_EXTENSIONS = new Set([
+  "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "avif",
+]);
+
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -30,6 +35,11 @@ function formatBytes(bytes: number): string {
 function isTextFile(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return TEXT_EXTENSIONS.has(ext);
+}
+
+function isImageFile(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return IMAGE_EXTENSIONS.has(ext);
 }
 
 interface TreeNode {
@@ -92,6 +102,8 @@ interface PreviewState {
   path: string;
   content: string;
   truncated: boolean;
+  /** 图片预览的 data URL；存在时渲染图片而不是文本 */
+  image?: string;
 }
 
 interface AgentSidebarProps {
@@ -286,10 +298,33 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
     }
   }
 
-  /** 点击条目：文本文件内联预览，其余（含二进制）交给系统打开 */
+  /** 点击条目：文本/图片内联预览，其余（含二进制）交给系统打开 */
   async function openEntry(entry: WorkspaceEntry) {
     if (entry.type !== "file" || !rootAbs) return;
     const absPath = `${rootAbs.replace(/[\\/]+$/, "")}/${entry.path}`;
+    if (isImageFile(entry.path)) {
+      const seq = ++previewSeqRef.current;
+      setPreviewLoading(entry.path);
+      try {
+        const r = await sendCommand("workspace.read_image", {
+          path: rootAbs,
+          file: entry.path,
+          max_bytes: 20 * 1024 * 1024,
+        });
+        if (seq !== previewSeqRef.current) return;
+        setPreview({
+          path: entry.path,
+          content: "",
+          truncated: false,
+          image: String(r.data_url ?? ""),
+        });
+      } catch (e) {
+        if (seq === previewSeqRef.current) toast.err(`读取图片失败：${errText(e)}`);
+      } finally {
+        if (seq === previewSeqRef.current) setPreviewLoading("");
+      }
+      return;
+    }
     if (!isTextFile(entry.path)) {
       try {
         await sendCommand("shell.open_folder", { path: absPath });
@@ -645,7 +680,13 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
                   {preview.truncated ? (
                     <div className="agent-sidebar__hint">内容超过 64KB，已截断</div>
                   ) : null}
-                  <pre className="agent-sidebar__preview-text">{preview.content}</pre>
+                  {preview.image ? (
+                    <div className="agent-sidebar__preview-image">
+                      <img src={preview.image} alt={preview.path} />
+                    </div>
+                  ) : (
+                    <pre className="agent-sidebar__preview-text">{preview.content}</pre>
+                  )}
                 </div>
               </>
             ) : null}
