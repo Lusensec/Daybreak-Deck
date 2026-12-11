@@ -712,8 +712,8 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 260px;
-  overflow: auto;
+  /* 不做内层 260px 定高滚动：行多时撑开，溢出交给模态内容区（.settings-content overflow:auto），
+     避免「数得到 6 条却只显示 5 条且滚不动」的截断 */
 }
 .tool-item__name { font-weight: 600; color: var(--text); flex: 0 0 auto; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool-item__meta { flex: 1 1 auto; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
