@@ -161,7 +161,6 @@ def list_workflows() -> list:
         out.append({
             "id": p.stem,
             "name": str(data.get("name") or ""),
-            "group": str(data.get("group") or ""),
             "node_count": len(nodes) if isinstance(nodes, list) else 0,
             "updated_at": str(data.get("updated_at") or ""),
         })
@@ -281,7 +280,7 @@ def _normalize_variables(raw, *, strict: bool) -> list:
     return out
 
 
-def create_workflow(name: str, group: str = "") -> dict:
+def create_workflow(name: str) -> dict:
     """新建工作流：uuid4 hex 文件名，默认仅含一个 start 节点（120,120）。"""
     name = (name or "").strip() or _DEFAULT_NAME
     wid = uuid.uuid4().hex
@@ -291,7 +290,6 @@ def create_workflow(name: str, group: str = "") -> dict:
         "revision": 1,
         "id": wid,
         "name": name,
-        "group": (group or "").strip(),
         "nodes": [
             {
                 "id": uuid.uuid4().hex[:8],
@@ -360,9 +358,6 @@ def save_workflow(workflow: dict, *, strict: bool = True,
         "revision": current_revision + 1,
         "id": wid,
         "name": str(workflow.get("name") or existing.get("name") or "").strip(),
-        # 分类：允许前端整档保存时带上；未带则沿用磁盘值（画布自动保存不会丢分类）
-        "group": str(workflow.get("group") if "group" in workflow
-                     else existing.get("group") or "").strip(),
         "nodes": nodes if isinstance(nodes, list) else [],
         "edges": edges if isinstance(edges, list) else [],
         "variables": _normalize_variables(workflow.get("variables"), strict=strict),
@@ -374,15 +369,13 @@ def save_workflow(workflow: dict, *, strict: bool = True,
     return out
 
 
-def rename_workflow(wid, name: str, group: str | None = None) -> dict:
-    """重命名工作流（名称非空）；group 为 None 时保留原分类。"""
+def rename_workflow(wid, name: str) -> dict:
+    """重命名工作流（名称非空）。"""
     wf = get_workflow(wid)
     name = (name or "").strip()
     if not name:
         raise WorkflowError("WORKFLOW_INVALID", "工作流名称不能为空")
     wf["name"] = name
-    if group is not None:
-        wf["group"] = (group or "").strip()
     wf["revision"] = _revision_of(wf) + 1
     wf["updated_at"] = _now()
     wf.setdefault("version", 1)

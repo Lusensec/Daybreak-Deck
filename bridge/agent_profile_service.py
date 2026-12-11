@@ -221,8 +221,6 @@ def _normalize(patch) -> dict:
         "knowledge_bases": _str_list(patch.get("knowledge_bases")),
         "skills": _str_list(patch.get("skills")),
         "workspace": _str(patch.get("workspace")),
-        # 分类（自由文本，空 = 未分类）；列表页按 group 分组展示
-        "group": _str(patch.get("group")),
     }
 
 
@@ -304,7 +302,6 @@ def list_agents() -> list:
             "id": path.stem,
             "name": _str(doc.get("name")) or _DEFAULT_NAME,
             "description": _str(doc.get("description")),
-            "group": _str(doc.get("group")),
             "revision": _revision_of(doc),
             "tool_count": len(_str_list(doc.get("tools"))),
             "skill_count": len(_str_list(doc.get("skills"))),

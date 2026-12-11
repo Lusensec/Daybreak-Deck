@@ -310,7 +310,7 @@ def _register_builtin_commands() -> None:
 
     async def _workflow_create(p, _ws) -> dict:
         wf = await asyncio.to_thread(_workflow_call, create_workflow,
-                                     str(p.get("name", "")), str(p.get("group", "")))
+                                     str(p.get("name", "")))
         await _bus.broadcast("workflow.changed", {
             "id": str(wf.get("id", "")),
             "revision": int(wf.get("revision") or 1),
@@ -343,8 +343,7 @@ def _register_builtin_commands() -> None:
 
     async def _workflow_rename(p, _ws) -> dict:
         wf = await asyncio.to_thread(_workflow_call, rename_workflow,
-                                     str(p.get("id", "")), str(p.get("name", "")),
-                                     p.get("group") if "group" in p else None)
+                                     str(p.get("id", "")), str(p.get("name", "")))
         await _bus.broadcast("workflow.changed", {
             "id": str(wf.get("id", "")),
             "revision": int(wf.get("revision") or 1),

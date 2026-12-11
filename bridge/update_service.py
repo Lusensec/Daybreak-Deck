@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.68"
+APP_VERSION = "3.1.69"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.69":
+"""
+移除 Agent / 工作流分类（group）功能，列表页恢复卡片布局：
+1、撤销 v3.1.67（Agent 分类）与 v3.1.68（工作流分类）引入的自由文本分类：agent_profile_service / workflow_service / RPC（workflow.create、workflow.rename）与前端 store 的 group 参数、分类侧栏（.entity-*）、卡片分类徽标与重命名双输入全部移除，Agent / 工作流列表恢复原有卡片列表与重命名单输入弹窗
+2、已存档数据不受影响：旧档案中的 group 字段保留在磁盘 JSON 里（不再读取/展示），重新保存即自动剔除；无需迁移
+""",
     "v3.1.68":
 """
 工作流列表分类（group）+ 双列表页共用分类侧栏：
