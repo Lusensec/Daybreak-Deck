@@ -23,6 +23,8 @@ interface BrowserState {
   activeId: string;   // "" 表示无激活标签
   returnTo: string;   // 打开第一个标签之前的应用内路径（用于关闭最后一个标签后返回）
   openTab: (menu: string, name: string, url: string, returnTo?: string) => BrowserTab;
+  /** 确保标签存在（不存在则创建），但不改变当前激活标签；供 Agent 专属标签后台使用 */
+  ensureTab: (menu: string, name: string, url: string) => BrowserTab;
   openUrlTab: (url: string) => BrowserTab;
   closeTab: (id: string) => { remaining: number; nextId: string };
   setActive: (id: string) => void;
@@ -99,6 +101,19 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
       nextReturnTo = returnTo ?? (fallback.startsWith("/browser") ? "/" : fallback);
     }
     set({ tabs: [...st.tabs, tab], activeId: id, returnTo: nextReturnTo });
+    return tab;
+  },
+
+  /** 确保标签存在但不改变激活态：Agent 专属标签只在后台同步页面，不抢占用户正在看的标签 */
+  ensureTab: (menu, name, url) => {
+    url = normalizeUrl(url);
+    if (!menu || !name || !url) throw new Error("浏览器标签缺少菜单、工具名或 URL");
+    const st = get();
+    const id = makeTabId(menu, name);
+    const existing = st.tabs.find((t) => t.id === id);
+    if (existing) return existing;
+    const tab: BrowserTab = { id, menu, name, url, history: [url], hIndex: 0 };
+    set({ tabs: [...st.tabs, tab] });
     return tab;
   },
 

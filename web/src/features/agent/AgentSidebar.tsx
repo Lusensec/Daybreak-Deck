@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { BridgeCommandError, sendCommand } from "../../services/ws";
 import { normalizeUrl, useBrowserStore } from "../browser/store";
+import { useDetachStore } from "../floating/detachStore";
 import { useToast } from "../../components/toast";
 import "./AgentSidebar.css";
 
@@ -331,11 +332,15 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
   const agentTabName = `Agent-${agentId.slice(0, 8)}`;
   const agentTabId = `浏览器::${agentTabName}`;
   const agentTab = tabs.find((t) => t.id === agentTabId);
-  const activeTab = tab === "browser" && agentTab
-    ? agentTab
-    : tabs.find((t) => t.id === activeId);
+  // 注意：不能回退到全局激活标签。首次切到「浏览器」时专属标签尚未创建，
+  // 若此时把全局标签（如用户正拖出为子窗口的 B 站）当作 activeTab，
+  // 下面的 browser.attach 会把它从浮窗 reparent 到主窗口，导致浮窗白屏。
+  const activeTab = tab === "browser" ? agentTab : tabs.find((t) => t.id === activeId);
   const activeTabId = activeTab?.id ?? "";
   const activeTabUrl = activeTab?.url ?? "";
+  // 专属标签已拖出为子窗口时不要在侧边栏再 attach（否则会把页面从浮窗抢回来）
+  const detachedKey = agentTabId ? `browser::${agentTabId}` : "";
+  const agentDetached = useDetachStore((s) => (detachedKey ? detachedKey in s.detached : false));
   const [nativeEnv, setNativeEnv] = useState<"unknown" | "yes" | "no">("unknown");
   const [nativeFailed, setNativeFailed] = useState(false);
   const nativeMode = nativeEnv === "yes" && !nativeFailed;
@@ -362,21 +367,22 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
     return () => { alive = false; };
   }, []);
 
-  // 切到「浏览器」子页签时始终把该 Agent 专属标签激活（不存在则创建为 about:blank），
-  // 避免带着全局激活标签（用户在内置浏览器里正看的页面）一起显示
+  // 切到「浏览器」子页签时确保该 Agent 专属标签存在（不存在则创建为 about:blank），
+  // 但**不改变全局 activeId** —— 否则用户返回「浏览器」时会默认落到 Agent 标签，
+  // 而不是他原本正在看的页面（如 B 站）。
   useEffect(() => {
     if (tab !== "browser") return;
     const st = useBrowserStore.getState();
     const existing = st.tabs.find((t) => t.id === agentTabId);
     const url = existing && existing.url !== "about:blank" ? existing.url : "about:blank";
-    st.openTab("浏览器", agentTabName, url);
+    st.ensureTab("浏览器", agentTabName, url);
   }, [tab, agentTabId, agentTabName]);
 
   // 切换标签或页面 URL 变化时同步地址栏（正在输入时不覆盖）
   useEffect(() => {
     if (addressFocused.current) return;
     setAddress(activeTabUrl);
-  }, [activeId, activeTabUrl]);
+  }, [activeTabId, activeTabUrl]);
 
   const readRect = useCallback(() => {
     const el = frameRef.current;
@@ -388,7 +394,7 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
 
   // 原生模式：激活当前标签并让 WebView2 子窗体覆盖占位区
   useEffect(() => {
-    if (tab !== "browser" || !nativeMode || !activeTab || suspended) return;
+    if (tab !== "browser" || !nativeMode || !activeTab || suspended || agentDetached) return;
     const rect = readRect();
     if (!rect) return;
     let cancelled = false;
@@ -405,11 +411,11 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
       toast.err(`原生浏览器不可用，已回退 iframe：${errText(e)}`);
     });
     return () => { cancelled = true; };
-  }, [tab, nativeMode, activeTab, activeTabId, activeTabUrl, suspended, readRect, toast]);
+  }, [tab, nativeMode, activeTab, activeTabId, activeTabUrl, suspended, agentDetached, readRect, toast]);
 
   // 布局变化时同步原生控件矩形（CSS 像素，DPI 由后端换算）
   useEffect(() => {
-    if (tab !== "browser" || !nativeMode || !activeTab || suspended) return;
+    if (tab !== "browser" || !nativeMode || !activeTab || suspended || agentDetached) return;
     const el = frameRef.current;
     if (!el) return;
     const sync = () => {
@@ -424,7 +430,7 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
       ro.disconnect();
       window.removeEventListener("resize", sync);
     };
-  }, [tab, nativeMode, activeTab, activeTabId, suspended, readRect]);
+  }, [tab, nativeMode, activeTab, activeTabId, suspended, agentDetached, readRect]);
 
   // 切到文件页签或浮层打开时隐藏原生控件；条件解除后由 attach 副作用重新显示
   useEffect(() => {
@@ -647,20 +653,7 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
         ) : !activeTab ? (
           <div className="agent-sidebar__empty">
             <Globe size={20} />
-            <div>内置浏览器没有打开的标签</div>
-            <button
-              type="button"
-              className="agent-sidebar__empty-btn"
-              onClick={() => {
-                // /browser 没有独立路由：优先打开 store 里的首个标签（首页常驻）
-                const first = tabs[0];
-                navigate(first
-                  ? `/browser/${encodeURIComponent(first.menu)}/${encodeURIComponent(first.name)}`
-                  : "/browser");
-              }}
-            >
-              前往浏览器
-            </button>
+            <div>正在准备该 Agent 的浏览器…</div>
           </div>
         ) : (
           <div className="agent-sidebar__pane">
@@ -729,7 +722,9 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
             </div>
 
             <div className="agent-sidebar__browser-view">
-              {nativeMode ? (
+              {agentDetached ? (
+                <div className="agent-sidebar__preparing">该标签已在子窗口中打开</div>
+              ) : nativeMode ? (
                 // 原生 WebView2 由 Python 覆盖在此矩形上；占位仅用于测量与兜底背景
                 <div className="agent-sidebar__native" ref={frameRef}>
                   <span className="agent-sidebar__native-hint">正在加载页面…</span>

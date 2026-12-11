@@ -979,7 +979,6 @@ export function AgentDetailPage() {
   // ---- / 选技能、@ 选工作区文件/文件夹（本条消息上下文，发送后清除） ----
   const [mention, setMention] = useState<MentionState | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
-  const [pickedSkills, setPickedSkills] = useState<Set<string>>(new Set());
   const [pickedFiles, setPickedFiles] = useState<string[]>([]);
   const [wsEntries, setWsEntries] = useState<WorkspaceEntry[]>([]);
   const [wsLoading, setWsLoading] = useState(false);
@@ -1158,15 +1157,20 @@ export function AgentDetailPage() {
     if (mention?.trigger !== "/") return [];
     const q = mention.query.toLowerCase();
     const mounted = new Set(doc?.skills ?? []);
+    // 输入里已嵌入的标记不算「待选」，避免重复插入
+    const usedNames = new Set(
+      (input.match(/【技能：([^】]+)】/g) ?? [])
+        .map((m) => m.slice(4, -1)),
+    );
     return skills
       .filter((s) => {
         if (!mounted.has(s.id)) return false;
-        if (pickedSkills.has(s.id)) return false;
+        if (usedNames.has(s.name)) return false;
         const hay = `${s.name} ${s.id} ${s.description} ${s.category} ${s.author}`.toLowerCase();
         return q ? hay.includes(q) : true;
       })
       .slice(0, 12);
-  }, [mention, skills, pickedSkills, doc]);
+  }, [mention, skills, input, doc]);
 
   const filteredFiles = useMemo(() => {
     if (mention?.trigger !== "@") return [];
@@ -1205,8 +1209,39 @@ export function AgentDetailPage() {
     return () => { alive = false; };
   }, [mentionOpenForFile, wsLoaded, doc?.workspace, id]);
 
-  /** 选中一个 / 或 @ 项：删除触发文本 + 记入选中集，关闭菜单 */
-  function pickMentionItem(kind: "skill" | "file", payload: { skillId?: string; filePath?: string }) {
+  /** 选中一个 / 或 @ 项：
+   *  - 技能：把「【技能：名称】」标记原地插入输入框（替换触发词），随文本自然嵌入对话
+   *  - 文件：删除触发文本 + 记入选中集（仍以输入框上方引用条展示） */
+  function pickMentionItem(kind: "skill" | "file", payload: { skillId?: string; skillName?: string; filePath?: string }) {
+    const cursorAt = () => {
+      const el = inputRef.current;
+      return el ? el.selectionStart : input.length;
+    };
+    if (kind === "skill" && payload.skillId) {
+      const name = payload.skillName || payload.skillId;
+      const token = `【技能：${name}】`;
+      if (mention) {
+        const before = input.slice(0, mention.start);
+        const after = input.slice(mention.end);
+        const caret = before.length + token.length;
+        setInput(before + token + after);
+        requestAnimationFrame(() => {
+          if (inputRef.current) inputRef.current.selectionStart = inputRef.current.selectionEnd = caret;
+        });
+      } else {
+        const c = cursorAt();
+        setInput(input.slice(0, c) + token + input.slice(c));
+        requestAnimationFrame(() => {
+          if (inputRef.current) {
+            const caret = c + token.length;
+            inputRef.current.selectionStart = inputRef.current.selectionEnd = caret;
+          }
+        });
+      }
+      setMention(null);
+      setMentionIndex(0);
+      return;
+    }
     if (mention) {
       const before = input.slice(0, mention.start);
       const after = input.slice(mention.end);
@@ -1217,13 +1252,7 @@ export function AgentDetailPage() {
     }
     setMention(null);
     setMentionIndex(0);
-    if (kind === "skill" && payload.skillId) {
-      setPickedSkills((cur) => {
-        const next = new Set(cur);
-        next.add(payload.skillId!);
-        return next;
-      });
-    } else if (kind === "file" && payload.filePath) {
+    if (kind === "file" && payload.filePath) {
       const p = payload.filePath;
       setPickedFiles((cur) => (cur.includes(p) ? cur : [...cur, p]));
     }
@@ -1657,10 +1686,10 @@ export function AgentDetailPage() {
     const ensureTab = (url?: string) => {
       const st = useBrowserStore.getState();
       if (url && url !== "about:blank" && !/chrome-error|error/i.test(url)) {
-        st.openTab("浏览器", agentTabName, url);   // 存在则激活、不存在则创建
+        // 后台创建/同步 Agent 专属标签，不抢全局 activeId：
+        // 顶栏「浏览器」入口跟随 activeId，不能被 Agent 页改写，否则用户回来会落到 Agent 标签
+        st.ensureTab("浏览器", agentTabName, url);
         st.syncTabUrl(agentTabId, url);
-      } else if (st.tabs.some((t) => t.id === agentTabId)) {
-        st.setActive(agentTabId);
       }
     };
 
@@ -1675,8 +1704,7 @@ export function AgentDetailPage() {
     const startPoll = () => {
       if (timer != null) return;
       timer = window.setInterval(async () => {
-        const st = useBrowserStore.getState();
-        if (stopped || st.activeId !== agentTabId) return;
+        if (stopped) return;
         try {
           const r = await sendCommand("browser.state", { tab_id: agentTabId }, 5000);
           if (stopped) return;
@@ -1689,7 +1717,7 @@ export function AgentDetailPage() {
       }, 1500);
     };
 
-    // 挂载时：覆盖"工作流驱动的运行已结束、用户才切到本页"的场景——若会话有 URL 就激活
+    // 挂载时：覆盖"工作流驱动的运行已结束、用户才切到本页"的场景——若会话有 URL 就后台补给标签
     void readState();
 
     const onStep = (p: Record<string, unknown>) => {
@@ -2045,9 +2073,21 @@ export function AgentDetailPage() {
     setModeOpen(false);
     setApprovals([]);
     const sentAttachments = attachments;
-    // 请求级 skills 通道保留：/ 菜单现只列已挂载技能，pickedSkills ⊆ doc.skills，
-    // 与后端挂载集合并去重后等价于挂载集（后端 _merge_skills 语义不变）
-    const sentSkills = [...pickedSkills];
+    // 技能引用已内嵌在文本里（【技能：名称】标记）：解析标记映射回 skill id，
+    // 走请求级 skills 通道（后端并入挂载集仅本轮生效）；标记本身随文本进入对话
+    const markerNames = [...content.matchAll(/【技能：([^】]+)】/g)].map((m) => m[1]);
+    const sentSkills = markerNames
+      .map((n) => skills.find((s) => s.name === n)?.id ?? "")
+      .filter(Boolean);
+    let finalContent = content;
+    if (markerNames.length > 0) {
+      // 同一技能多行重复引用时只保留首个标记，避免消息显得冗杂
+      const uniqNames: string[] = [];
+      for (const n of markerNames) if (!uniqNames.includes(n)) uniqNames.push(n);
+      finalContent = uniqNames.length === 1
+        ? content.replace(/【技能：[^】]+】/g, () => `【技能：${uniqNames[0]}】`)
+        : content;
+    }
     const sentFiles = pickedFiles;
     const requestId = genId();
     stopRidRef.current = requestId;
@@ -2058,7 +2098,7 @@ export function AgentDetailPage() {
     useLiveRun.getState().start({
       agent_id: id,
       request_id: requestId,
-      user_message: content,
+      user_message: finalContent,
       attachment_names: sentAttachments.length
         ? sentAttachments.map((a) => a.name)
         : undefined,
@@ -2078,7 +2118,7 @@ export function AgentDetailPage() {
     setMessages((cur) => [...cur, {
       id: `user-${requestId}`,
       role: "user",
-      content,
+      content: finalContent,
       sentAt: new Date().toISOString(),
       attachmentNames: sentAttachments.length
         ? sentAttachments.map((a) => a.name)
@@ -2231,7 +2271,7 @@ export function AgentDetailPage() {
             const url = normalizeUrl(args.url);
             // 与该 Agent 的 native 会话键保持一致（浏览器::Agent-<aid 前 8 位>），按 Agent 隔离
             const agentTabName = `Agent-${id.slice(0, 8)}`;
-            st.openTab("浏览器", agentTabName, url);
+            st.ensureTab("浏览器", agentTabName, url);
             st.syncTabUrl(`浏览器::${agentTabName}`, url);
           }
         } else if (event === "tool_end") {
@@ -2323,7 +2363,7 @@ export function AgentDetailPage() {
         id,
         request_id: requestId,
         session_id: sessionId,
-        message: content,
+        message: finalContent,
         options: {
           mode: chatMode,
           model: chatModel,
@@ -2380,7 +2420,6 @@ export function AgentDetailPage() {
         });
       }
       if (sentAttachments.length) setAttachments([]);
-      if (sentSkills.length) setPickedSkills(new Set());
       if (sentFiles.length) setPickedFiles([]);
     } catch (e) {
       timelineRef.current.forEach((item) => {
@@ -3445,30 +3484,8 @@ export function AgentDetailPage() {
                 ) : null}
               </div>
             ))}
-            {(pickedSkills.size > 0 || pickedFiles.length > 0) ? (
+            {pickedFiles.length > 0 ? (
               <div className="agents-chat__ctx">
-                {[...pickedSkills].map((sid) => {
-                  const sk = skills.find((s) => s.id === sid);
-                  return (
-                    <span className="agents-chat__ctx-chip" key={`sk-${sid}`}>
-                      <Sparkles size={11} />
-                      <span className="agents-chat__ctx-name" title={sid}>{sk?.name || sid}</span>
-                      <button
-                        type="button"
-                        className="agents-chat__ctx-del"
-                        title="移除技能"
-                        disabled={sending}
-                        onClick={() => setPickedSkills((cur) => {
-                          const n = new Set(cur);
-                          n.delete(sid);
-                          return n;
-                        })}
-                      >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  );
-                })}
                 {pickedFiles.map((fp) => (
                   <span className="agents-chat__ctx-chip" key={`fl-${fp}`}>
                     <FolderOpen size={11} />
@@ -3500,7 +3517,7 @@ export function AgentDetailPage() {
                           type="button"
                           className={"agents-chat__menu-item" + (i === mentionIndex ? " is-active" : "")}
                           onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => pickMentionItem("skill", { skillId: s.id })}
+                          onClick={() => pickMentionItem("skill", { skillId: s.id, skillName: s.name })}
                         >
                           <Sparkles size={13} />
                           <span className="agents-chat__menu-name">{s.name}</span>
@@ -3574,7 +3591,7 @@ export function AgentDetailPage() {
                       e.preventDefault();
                       if (mention.trigger === "/") {
                         const sel = filteredSkills[Math.min(mentionIndex, filteredSkills.length - 1)];
-                        if (sel) pickMentionItem("skill", { skillId: sel.id });
+                        if (sel) pickMentionItem("skill", { skillId: sel.id, skillName: sel.name });
                         else void send();
                       } else {
                         const sel = filteredFiles[Math.min(mentionIndex, filteredFiles.length - 1)];
