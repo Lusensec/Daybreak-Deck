@@ -205,6 +205,14 @@ def get_skill(skill_id) -> dict:
     return _read_skill(folder, detail=True)
 
 
+def skill_path(skill_id) -> Path:
+    """Skill 安装目录的绝对路径（供 Agent 挂载后访问脚本/资源）。"""
+    folder = _skill_dir(skill_id)
+    if not folder.is_dir():
+        raise SkillError("SKILL_NOT_FOUND", f"Skill 不存在：{skill_id}")
+    return folder.resolve()
+
+
 def read_skill_file(skill_id, rel_path) -> dict:
     """读取 Skill 目录内的文本资源文件（只读，禁止越出目录）。"""
     folder = _skill_dir(skill_id)

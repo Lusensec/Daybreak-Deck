@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.65"
+APP_VERSION = "3.1.66"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.66":
+"""
+已挂载技能的安装目录纳入 Agent 内置工具可访问范围：
+1、修复「技能已挂载但 Agent 只知道 zip 源路径、找不到技能安装目录导致无法运行技能脚本/写 .env」：run_agent 收集已挂载技能的安装目录（skill_service 新增 skill_path）作为额外根路径，read_file / write_file / list_files / run_command（cwd）的越界校验放行工作区 + 技能目录
+2、系统提示词「已启用技能」块每条技能下方给出安装目录绝对路径，并说明可直接读写/执行其中脚本资源（相对路径以技能目录为基准）；skill_load 返回值新增 dir 字段
+3、内置 4 个文件/命令工具的 description 同步更新（范围从「仅工作区」改为「工作区或已启用技能目录」）
+""",
     "v3.1.65":
 """
 Agent 对话消息里的技能引用渲染为胶囊：

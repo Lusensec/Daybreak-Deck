@@ -185,22 +185,22 @@ _BROWSER_TOOLS = {
 
 _BUILTIN_TOOLS = {
     "run_command": {
-        "description": "在 Agent 工作区内执行 shell 命令（Windows 使用 cmd.exe），"
+        "description": "在 Agent 工作区或已启用技能目录内执行 shell 命令（Windows 使用 cmd.exe），"
                        "返回 stdout、stderr、退出码与绝对工作目录",
         "properties": {
             "command": {"type": "string", "description": "要执行的命令"},
             "cwd": {"type": "string",
-                    "description": "相对工作区根的工作目录，默认工作区根目录"},
+                    "description": "工作区根或技能目录，默认工作区根目录"},
             "timeout": {"type": "number", "default": 60,
                         "description": "超时秒数，默认 60，受节点剩余时间限制"},
         },
         "required": ["command"],
     },
     "read_file": {
-        "description": "读取 Agent 工作区内的文本文件，可指定起始行与最大行数",
+        "description": "读取 Agent 工作区或已启用技能目录内的文本文件，可指定起始行与最大行数",
         "properties": {
             "path": {"type": "string",
-                     "description": "相对工作区根或工作区内绝对路径"},
+                     "description": "相对工作区根的路径，或工作区/技能目录内的绝对路径"},
             "start_line": {"type": "integer", "default": 1,
                            "description": "起始行号，从 1 开始"},
             "max_lines": {"type": "integer", "default": 200,
@@ -209,10 +209,10 @@ _BUILTIN_TOOLS = {
         "required": ["path"],
     },
     "write_file": {
-        "description": "向 Agent 工作区内的文本文件写入内容，自动创建父目录",
+        "description": "向 Agent 工作区或已启用技能目录内的文本文件写入内容，自动创建父目录",
         "properties": {
             "path": {"type": "string",
-                     "description": "相对工作区根或工作区内绝对路径"},
+                     "description": "相对工作区根的路径，或工作区/技能目录内的绝对路径"},
             "content": {"type": "string", "description": "要写入的文本内容"},
             "append": {"type": "boolean", "default": False,
                        "description": "是否追加；默认覆盖"},
@@ -220,7 +220,7 @@ _BUILTIN_TOOLS = {
         "required": ["path", "content"],
     },
     "list_files": {
-        "description": "列出 Agent 工作区内目录下的文件与子目录",
+        "description": "列出 Agent 工作区或已启用技能目录下的文件与子目录",
         "properties": {
             "path": {"type": "string",
                      "description": "相对工作区根的目录路径，默认根目录"},
@@ -477,15 +477,24 @@ def _skill_prompt(skill_ids) -> str:
         if len(description) > 200:
             description = description[:200] + "…"
         title = str(skill.get("name") or skill_id).strip()
+        try:
+            folder = skill_service.skill_path(skill_id)
+        except skill_service.SkillError:
+            folder = None
         line = f"- {title}（id: {skill_id}）"
         if description:
             line += f"：{description}"
+        if folder is not None:
+            line += f"\n  目录：{folder}"
         blocks.append(line)
     if not blocks:
         return ""
     return ("# 已启用技能\n\n"
             "以下技能按需加载：需要完整步骤时调用 skill_load 工具，"
-            "参数 id 使用括号中的标识；不要凭空假设技能内容或执行技能目录中的脚本。\n\n"
+            "参数 id 使用括号中的标识；不要凭空假设技能内容。\n"
+            "技能目录已加入可用路径范围：可直接用 read_file/list_files/run_command "
+            "读取或执行其中的脚本与资源（例如在技能目录内运行 python 脚本、写入 .env）。"
+            "相对路径请以该技能目录为基准，绝对路径直接使用每条技能下方「目录：」给出的路径。\n\n"
             + "\n".join(blocks))
 
 
@@ -529,10 +538,15 @@ def _run_skill_tool(entry: dict, args: dict) -> dict:
     if len(body) > _MAX_SKILL_CHARS:
         raise RuntimeError(
             f"技能 {skill_id} 正文超过 {_MAX_SKILL_CHARS} 字符限制")
+    try:
+        folder = skill_service.skill_path(skill_id)
+    except skill_service.SkillError:
+        folder = None
     return {
         "id": skill_id,
         "name": str(skill.get("name") or skill_id),
         "description": str(skill.get("description") or ""),
+        "dir": str(folder) if folder is not None else "",
         "files": skill.get("files") or [],
         "content": body,
     }
@@ -757,8 +771,9 @@ def _rel_path(path: Path, root: Path) -> str:
         return str(path)
 
 
-def _resolve_workspace_path(raw, root: Path, *, must_exist: bool = False) -> Path:
-    """相对路径按工作区根解析；拒绝越出工作区的路径。"""
+def _resolve_workspace_path(raw, root: Path, *, must_exist: bool = False,
+                            extra_roots=()) -> Path:
+    """相对路径按工作区根解析；允许挂载技能目录，拒绝其它越界路径。"""
     text = str(raw or "").strip()
     if not text:
         raise RuntimeError("缺少参数 path")
@@ -769,13 +784,20 @@ def _resolve_workspace_path(raw, root: Path, *, must_exist: bool = False) -> Pat
         resolved = candidate.resolve()
     except OSError as e:
         raise RuntimeError(f"路径解析失败：{e}") from None
-    try:
-        resolved.relative_to(root)
-    except ValueError:
-        raise RuntimeError(f"路径超出工作区范围：{text}") from None
+    allowed = (root, *extra_roots)
+    if not any(_is_within(resolved, base) for base in allowed):
+        raise RuntimeError(f"路径超出工作区/技能目录范围：{text}")
     if must_exist and not resolved.exists():
         raise RuntimeError(f"路径不存在：{text}")
     return resolved
+
+
+def _is_within(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+        return True
+    except ValueError:
+        return False
 
 
 def _agent_workspace(data: dict, workflow_id: str, node_id: str) -> Path:
@@ -889,10 +911,12 @@ def _run_shell(command: str, cwd: Path, timeout: float, cancel_event) -> dict:
     }
 
 
-def _builtin_run_command(args: dict, remaining: float, cancel_event, root: Path) -> dict:
+def _builtin_run_command(args: dict, remaining: float, cancel_event, root: Path,
+                         extra_roots=()) -> dict:
     command = _require_str(args, "command")
     cwd_raw = str(args.get("cwd") or "").strip()
-    cwd = _resolve_workspace_path(cwd_raw, root, must_exist=True) if cwd_raw else root
+    cwd = (_resolve_workspace_path(cwd_raw, root, must_exist=True, extra_roots=extra_roots)
+           if cwd_raw else root)
     if not cwd.is_dir():
         raise RuntimeError(f"工作目录不存在：{cwd_raw}")
     timeout = max(1.0, min(_float_or(args.get("timeout"), 60.0), remaining))
@@ -901,8 +925,9 @@ def _builtin_run_command(args: dict, remaining: float, cancel_event, root: Path)
     return result
 
 
-def _builtin_read_file(args: dict, root: Path) -> dict:
-    path = _resolve_workspace_path(_require_str(args, "path"), root, must_exist=True)
+def _builtin_read_file(args: dict, root: Path, extra_roots=()) -> dict:
+    path = _resolve_workspace_path(_require_str(args, "path"), root, must_exist=True,
+                                   extra_roots=extra_roots)
     if not path.is_file():
         raise RuntimeError("目标路径不是文件")
     raw = path.read_bytes()
@@ -923,11 +948,11 @@ def _builtin_read_file(args: dict, root: Path) -> dict:
     }
 
 
-def _builtin_write_file(args: dict, root: Path) -> dict:
+def _builtin_write_file(args: dict, root: Path, extra_roots=()) -> dict:
     content = str(args.get("content") or "")
     if len(content) > _WRITE_FILE_LIMIT:
         raise RuntimeError(f"写入内容过大（上限 {_WRITE_FILE_LIMIT} 字符）")
-    path = _resolve_workspace_path(_require_str(args, "path"), root)
+    path = _resolve_workspace_path(_require_str(args, "path"), root, extra_roots=extra_roots)
     if path.exists() and path.is_dir():
         raise RuntimeError("目标路径是目录")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -942,9 +967,10 @@ def _builtin_write_file(args: dict, root: Path) -> dict:
     }
 
 
-def _builtin_list_files(args: dict, root: Path) -> dict:
+def _builtin_list_files(args: dict, root: Path, extra_roots=()) -> dict:
     raw = str(args.get("path") or "").strip()
-    base = _resolve_workspace_path(raw, root, must_exist=True) if raw else root
+    base = (_resolve_workspace_path(raw, root, must_exist=True, extra_roots=extra_roots)
+            if raw else root)
     if not base.is_dir():
         raise RuntimeError("目标路径不是目录")
     pattern = str(args.get("pattern") or "").strip()
@@ -959,9 +985,9 @@ def _builtin_list_files(args: dict, root: Path) -> dict:
             break
         try:
             resolved = item.resolve()
-            relative = resolved.relative_to(root).as_posix()
+            relative = _rel_path(resolved, root)
             stat = resolved.stat()
-        except (OSError, ValueError):
+        except OSError:
             continue
         entries.append({
             "path": str(resolved),
@@ -1252,16 +1278,16 @@ def _builtin_save_memory(args: dict, data: dict) -> dict:
 
 
 def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, root: Path,
-                      data: dict | None = None):
+                      data: dict | None = None, extra_roots=()):
     name = entry["builtin"]
     if name == "run_command":
-        return _builtin_run_command(args, remaining, cancel_event, root)
+        return _builtin_run_command(args, remaining, cancel_event, root, extra_roots)
     if name == "read_file":
-        return _builtin_read_file(args, root)
+        return _builtin_read_file(args, root, extra_roots)
     if name == "write_file":
-        return _builtin_write_file(args, root)
+        return _builtin_write_file(args, root, extra_roots)
     if name == "list_files":
-        return _builtin_list_files(args, root)
+        return _builtin_list_files(args, root, extra_roots)
     if name == "http_request":
         return _builtin_http_request(args, remaining, cancel_event, root)
     if name == "save_memory":
@@ -1779,6 +1805,14 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         if owns_logger and logger is not None:
             logger.close()
         raise
+    # 已挂载技能的安装目录：加入内置文件/命令工具的可访问范围，
+    # 否则 Agent 只能看到工作区，无法运行技能目录里的脚本或写 .env。
+    skill_roots: list[Path] = []
+    for sid in _skill_ids(data.get("skills")):
+        try:
+            skill_roots.append(skill_service.skill_path(sid))
+        except skill_service.SkillError:
+            continue
     max_steps = _clamp_steps(data.get("max_steps"))
     model = str(data.get("model") or "")
     base_url = str(data.get("base_url") or "")
@@ -1870,13 +1904,16 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 "文件内容或执行结果。若某工具不可用或调用失败，请如实说明，"
                 "不要伪造其结果。")
         if any(entry["kind"] == "builtin" for entry in entries):
-            _append_system(
-                f"当前工作区根目录：{workspace}\n"
-                "内置文件工具的 path 参数可传相对该目录的路径，或该目录内的绝对路径；"
-                "禁止访问工作区外路径。\n"
-                "命令工具默认在该目录执行，可用工具返回的绝对路径操作工作区外文件"
-                "（如复制截图）。工具返回绝对路径时，直接使用该路径，"
-                "不要做全盘递归搜索。")
+            allowed_text = (f"当前工作区根目录：{workspace}\n"
+                            "内置文件工具的 path 参数可传相对该目录的路径，或该目录内的绝对路径；"
+                            "禁止访问工作区与已启用技能目录之外的路径。\n")
+            if skill_roots:
+                allowed_text += ("已启用技能的安装目录（可直接读取/写入/在其中执行命令）：\n"
+                                 + "\n".join(f"- {p}" for p in skill_roots) + "\n")
+            allowed_text += ("命令工具默认在工作区执行；操作技能目录时把 cwd 设为上面的技能目录，"
+                             "或用绝对路径。工具返回绝对路径时，直接使用该路径，"
+                             "不要做全盘递归搜索。")
+            _append_system(allowed_text)
 
         subagent_entries = [entry for entry in entries if entry["kind"] == "subagent"]
         if subagent_entries:
@@ -2192,7 +2229,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     if tool_runner is not None:
                         result = tool_runner(name, args, tool_timeout)
                     elif entry["kind"] == "builtin":
-                        result = _run_builtin_tool(entry, args, tool_timeout, cancel_event, workspace, data)
+                        result = _run_builtin_tool(entry, args, tool_timeout, cancel_event,
+                                                   workspace, data, skill_roots)
                     elif entry["kind"] == "plugin":
                         result = _run_plugin_tool(entry, args, tool_timeout, cancel_event)
                     elif entry["kind"] == "mcp":
