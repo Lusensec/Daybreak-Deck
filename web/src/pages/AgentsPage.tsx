@@ -1,6 +1,6 @@
 import {
   useCallback, useEffect, useMemo, useRef, useState,
-  type ChangeEvent, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent,
+  type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent,
   type UIEvent as ReactUIEvent,
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -18,6 +18,7 @@ import { PromptOptimizeDialog } from "../components/PromptOptimizeDialog";
 import { AgentHistoryPopover } from "../features/agent/AgentHistoryPopover";
 import { AgentUsagePopover } from "../features/agent/AgentUsagePopover";
 import { AgentSidebar } from "../features/agent/AgentSidebar";
+import { RichComposer, type RichComposerHandle } from "../features/agent/RichComposer";
 import { AgentTabBar } from "../features/agent/AgentTabBar";
 import { useAgentTabs } from "../features/agent/tabs";
 import { Markdown } from "../features/chat/Markdown";
@@ -975,10 +976,12 @@ export function AgentDetailPage() {
   const [attachError, setAttachError] = useState("");
   const fileRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const inputRef = useRef<RichComposerHandle | null>(null);
   // ---- / 选技能、@ 选工作区文件/文件夹（本条消息上下文，发送后清除） ----
   const [mention, setMention] = useState<MentionState | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
+  // 输入框里已嵌入的技能胶囊（发送时走请求级 skills 通道）
+  const [pickedSkillIds, setPickedSkillIds] = useState<Set<string>>(new Set());
   const [pickedFiles, setPickedFiles] = useState<string[]>([]);
   const [wsEntries, setWsEntries] = useState<WorkspaceEntry[]>([]);
   const [wsLoading, setWsLoading] = useState(false);
@@ -1157,20 +1160,15 @@ export function AgentDetailPage() {
     if (mention?.trigger !== "/") return [];
     const q = mention.query.toLowerCase();
     const mounted = new Set(doc?.skills ?? []);
-    // 输入里已嵌入的标记不算「待选」，避免重复插入
-    const usedNames = new Set(
-      (input.match(/【技能：([^】]+)】/g) ?? [])
-        .map((m) => m.slice(4, -1)),
-    );
     return skills
       .filter((s) => {
         if (!mounted.has(s.id)) return false;
-        if (usedNames.has(s.name)) return false;
+        if (pickedSkillIds.has(s.id)) return false;
         const hay = `${s.name} ${s.id} ${s.description} ${s.category} ${s.author}`.toLowerCase();
         return q ? hay.includes(q) : true;
       })
       .slice(0, 12);
-  }, [mention, skills, input, doc]);
+  }, [mention, skills, pickedSkillIds, doc]);
 
   const filteredFiles = useMemo(() => {
     if (mention?.trigger !== "@") return [];
@@ -1210,45 +1208,17 @@ export function AgentDetailPage() {
   }, [mentionOpenForFile, wsLoaded, doc?.workspace, id]);
 
   /** 选中一个 / 或 @ 项：
-   *  - 技能：把「【技能：名称】」标记原地插入输入框（替换触发词），随文本自然嵌入对话
-   *  - 文件：删除触发文本 + 记入选中集（仍以输入框上方引用条展示） */
+   *  - 技能：用胶囊替换输入框里的 /query 触发词，随文本自然嵌入
+   *  - 文件：删除触发词 + 记入选中集（仍以输入框上方引用条展示） */
   function pickMentionItem(kind: "skill" | "file", payload: { skillId?: string; skillName?: string; filePath?: string }) {
-    const cursorAt = () => {
-      const el = inputRef.current;
-      return el ? el.selectionStart : input.length;
-    };
-    if (kind === "skill" && payload.skillId) {
-      const name = payload.skillName || payload.skillId;
-      const token = `【技能：${name}】`;
-      if (mention) {
-        const before = input.slice(0, mention.start);
-        const after = input.slice(mention.end);
-        const caret = before.length + token.length;
-        setInput(before + token + after);
-        requestAnimationFrame(() => {
-          if (inputRef.current) inputRef.current.selectionStart = inputRef.current.selectionEnd = caret;
-        });
-      } else {
-        const c = cursorAt();
-        setInput(input.slice(0, c) + token + input.slice(c));
-        requestAnimationFrame(() => {
-          if (inputRef.current) {
-            const caret = c + token.length;
-            inputRef.current.selectionStart = inputRef.current.selectionEnd = caret;
-          }
-        });
-      }
-      setMention(null);
-      setMentionIndex(0);
-      return;
-    }
-    if (mention) {
-      const before = input.slice(0, mention.start);
-      const after = input.slice(mention.end);
-      setInput(before + after);
-      requestAnimationFrame(() => {
-        if (inputRef.current) inputRef.current.selectionStart = inputRef.current.selectionEnd = before.length;
-      });
+    if (kind === "skill" && payload.skillId && mention) {
+      inputRef.current?.insertSkill(
+        { id: payload.skillId, name: payload.skillName || payload.skillId },
+        mention.start,
+        mention.end,
+      );
+    } else if (mention) {
+      inputRef.current?.deleteRange(mention.start, mention.end);
     }
     setMention(null);
     setMentionIndex(0);
@@ -1269,7 +1239,7 @@ export function AgentDetailPage() {
     if (!mention) return;
     function onDown(e: MouseEvent) {
       if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
-      if (inputRef.current && inputRef.current.contains(e.target as Node)) return;
+      if (inputRef.current?.contains(e.target as Node)) return;
       closeMention();
     }
     document.addEventListener("mousedown", onDown);
@@ -1995,7 +1965,7 @@ export function AgentDetailPage() {
 
   // 粘贴图片：剪贴板里的图片文件走与「附件」按钮相同的校验/上传链路；
   // 普通文本粘贴不受影响（只有剪贴板含文件项时才拦截默认行为）
-  function onPasteFiles(e: ReactClipboardEvent<HTMLTextAreaElement>) {
+  function onPasteFiles(e: ReactClipboardEvent<HTMLDivElement>) {
     const items = e.clipboardData?.items;
     if (!items) return;
     const files: File[] = [];
@@ -2073,21 +2043,9 @@ export function AgentDetailPage() {
     setModeOpen(false);
     setApprovals([]);
     const sentAttachments = attachments;
-    // 技能引用已内嵌在文本里（【技能：名称】标记）：解析标记映射回 skill id，
-    // 走请求级 skills 通道（后端并入挂载集仅本轮生效）；标记本身随文本进入对话
-    const markerNames = [...content.matchAll(/【技能：([^】]+)】/g)].map((m) => m[1]);
-    const sentSkills = markerNames
-      .map((n) => skills.find((s) => s.name === n)?.id ?? "")
-      .filter(Boolean);
-    let finalContent = content;
-    if (markerNames.length > 0) {
-      // 同一技能多行重复引用时只保留首个标记，避免消息显得冗杂
-      const uniqNames: string[] = [];
-      for (const n of markerNames) if (!uniqNames.includes(n)) uniqNames.push(n);
-      finalContent = uniqNames.length === 1
-        ? content.replace(/【技能：[^】]+】/g, () => `【技能：${uniqNames[0]}】`)
-        : content;
-    }
+    // 技能胶囊已在输入框里，发送时把其 id 走请求级 skills 通道（后端仅本轮并入挂载集）；
+    // 正文里的「【技能：名称】」由 RichComposer 序列化而来，随消息进入对话
+    const sentSkills = [...pickedSkillIds];
     const sentFiles = pickedFiles;
     const requestId = genId();
     stopRidRef.current = requestId;
@@ -2098,7 +2056,7 @@ export function AgentDetailPage() {
     useLiveRun.getState().start({
       agent_id: id,
       request_id: requestId,
-      user_message: finalContent,
+      user_message: content,
       attachment_names: sentAttachments.length
         ? sentAttachments.map((a) => a.name)
         : undefined,
@@ -2111,6 +2069,7 @@ export function AgentDetailPage() {
     timelineExpandedRef.current = {};
     streamMsgIdRef.current = assistantId;
     setInput("");
+    setPickedSkillIds(new Set());
     setMention(null);
     setMentionIndex(0);
     setChatError("");
@@ -2118,7 +2077,7 @@ export function AgentDetailPage() {
     setMessages((cur) => [...cur, {
       id: `user-${requestId}`,
       role: "user",
-      content: finalContent,
+      content: content,
       sentAt: new Date().toISOString(),
       attachmentNames: sentAttachments.length
         ? sentAttachments.map((a) => a.name)
@@ -2363,7 +2322,7 @@ export function AgentDetailPage() {
         id,
         request_id: requestId,
         session_id: sessionId,
-        message: finalContent,
+        message: content,
         options: {
           mode: chatMode,
           model: chatModel,
@@ -2557,7 +2516,11 @@ export function AgentDetailPage() {
           original={input}
           context={{ ...agentPromptContext(doc, model), paired_system_prompt: doc.system_prompt }}
           onClose={() => setTaskOptimizeOpen(false)}
-          onApply={(text) => setInput(text)}
+          onApply={(text) => {
+            // 外部回填会重写整个输入框，技能胶囊随之消失，同步清空待发送技能
+            setInput(text);
+            setPickedSkillIds(new Set());
+          }}
         />
       ) : null}
       {descOptimizeOpen ? (
@@ -3551,23 +3514,20 @@ export function AgentDetailPage() {
                   </div>
                 </div>
               ) : null}
-              <textarea
-                className="agents-chat__input"
+              <RichComposer
                 ref={inputRef}
-                rows={2}
                 value={input}
-                spellCheck={false}
                 disabled={isFloatWindow}
                 placeholder={isFloatWindow
                   ? "子窗口为只读视图（避免并发写入同一会话），请在主窗口对话"
                   : "给 Agent 发消息…（/ 选技能，@ 选文件，Enter 发送，Shift + Enter 换行）"}
-                onChange={(e: ChangeEvent<HTMLTextAreaElement>) => {
-                  const v = e.target.value;
-                  setInput(v);
-                  setMention(detectMention(v, e.target.selectionStart));
+                onChange={(text, picked, caret) => {
+                  setInput(text);
+                  setPickedSkillIds(new Set(picked.map((s) => s.id)));
+                  setMention(detectMention(text, caret));
                   setMentionIndex(0);
                 }}
-                onPaste={onPasteFiles}
+                onPasteFiles={onPasteFiles}
                 onKeyDown={(e) => {
                   if (mention) {
                     if (e.key === "ArrowDown") {
@@ -3601,9 +3561,11 @@ export function AgentDetailPage() {
                       return;
                     }
                   }
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (e.key === "Enter") {
+                    if (e.nativeEvent.isComposing) return;
                     e.preventDefault();
-                    void send();
+                    if (e.shiftKey) inputRef.current?.insertLineBreak();
+                    else void send();
                   }
                 }}
               />

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.61"
+APP_VERSION = "3.1.62"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.62":
+"""
+Agent 输入框升级为富文本编辑（技能胶囊）+ 换行/输入法修正：
+1、新增 RichComposer 富文本输入组件替代原 textarea：「/ 选技能」结果以可点击的技能胶囊嵌入输入框（序列化仍为「【技能：名称】」，随消息进入对话；发送时按胶囊集合走请求级 skills 通道）；粘贴图片、附件校验链路不变；AI 优化回填时同步清空待发送技能
+2、换行与输入法修正：Enter 在输入法组合态（isComposing）不再误触发发送；Shift + Enter 插入换行
+3、技能候选列表改按已嵌入胶囊集合（pickedSkillIds）过滤，避免重复插入
+""",
     "v3.1.61":
 """
 Agent 技能引用内嵌化 + Agent 浏览器标签后台化（修复浮窗白屏与激活态抢占）：
