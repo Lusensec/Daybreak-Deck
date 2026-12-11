@@ -71,9 +71,9 @@ _LIST_FILES_LIMIT = 200
 _TOOL_NAME_RE = re.compile(r"[^A-Za-z0-9_-]")
 _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9_-]")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
-_HTTP_TIMEOUT_DEFAULT = 30.0
-_HTTP_TIMEOUT_MAX = 60.0
-_BROWSER_TOOL_TIMEOUT_MAX = 30.0
+_HTTP_TIMEOUT_DEFAULT = 300.0
+_HTTP_TIMEOUT_MAX = 300.0
+_BROWSER_TOOL_TIMEOUT_MAX = 300.0
 # 子 Agent 单次执行超时上限：避免一次调用占满父级全部预算（如 50 分钟空转）
 _SUBAGENT_TIMEOUT_MAX = 600.0
 # 无进展检测：相同工具+参数在窗口内重复次数上限
@@ -191,8 +191,8 @@ _BUILTIN_TOOLS = {
             "command": {"type": "string", "description": "要执行的命令"},
             "cwd": {"type": "string",
                     "description": "工作区根或技能目录，默认工作区根目录"},
-            "timeout": {"type": "number", "default": 60,
-                        "description": "超时秒数，默认 60，受节点剩余时间限制"},
+            "timeout": {"type": "number", "default": 300,
+                        "description": "超时秒数，默认 300，受节点剩余时间限制"},
         },
         "required": ["command"],
     },
@@ -249,8 +249,8 @@ _BUILTIN_TOOLS = {
             },
             "body": {"type": "string",
                      "description": "请求体文本；GET/HEAD 不允许携带"},
-            "timeout": {"type": "number", "default": 30,
-                        "description": "超时秒数，默认 30，最大 60，受节点剩余时间限制"},
+            "timeout": {"type": "number", "default": 300,
+                        "description": "超时秒数，默认 300，最大 300，受节点剩余时间限制"},
         },
         "required": ["url"],
     },
@@ -919,7 +919,7 @@ def _builtin_run_command(args: dict, remaining: float, cancel_event, root: Path,
            if cwd_raw else root)
     if not cwd.is_dir():
         raise RuntimeError(f"工作目录不存在：{cwd_raw}")
-    timeout = max(1.0, min(_float_or(args.get("timeout"), 60.0), remaining))
+    timeout = max(1.0, min(_float_or(args.get("timeout"), 300.0), remaining))
     result = _run_shell(command, cwd, timeout, cancel_event)
     result["cwd"] = str(cwd)
     return result

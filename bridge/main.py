@@ -996,9 +996,27 @@ def _register_builtin_commands() -> None:
         await _bus.broadcast("knowledge.changed", {})
         return {"ok": True, "base": base}
 
+    async def _knowledge_import(p, _ws) -> dict:
+        """导入文件/文件夹/zip：仅复制可检索文本文件到 data/knowledge，源文件可删除"""
+        result = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.import_base,
+            str(p.get("name", "")), str(p.get("source", "")),
+            str(p.get("description", "")))
+        await _bus.broadcast("knowledge.changed", {})
+        return result
+
+    async def _knowledge_create(p, _ws) -> dict:
+        """新建空知识库：在 data/knowledge 下建本地副本目录"""
+        result = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.create_base,
+            str(p.get("name", "")), str(p.get("description", "")))
+        await _bus.broadcast("knowledge.changed", {})
+        return result
+
     async def _knowledge_delete(p, _ws) -> dict:
         result = await asyncio.to_thread(
-            _knowledge_call, knowledge_service.delete_base, str(p.get("id", "")))
+            _knowledge_call, knowledge_service.delete_base,
+            str(p.get("id", "")), bool(p.get("purge")))
         await _bus.broadcast("knowledge.changed", {})
         return result
 
@@ -1016,6 +1034,8 @@ def _register_builtin_commands() -> None:
 
     _bus.register("knowledge.list", _knowledge_list)
     _bus.register("knowledge.save", _knowledge_save)
+    _bus.register("knowledge.create", _knowledge_create)
+    _bus.register("knowledge.import", _knowledge_import)
     _bus.register("knowledge.delete", _knowledge_delete)
     _bus.register("knowledge.files", _knowledge_files)
     _bus.register("knowledge.read_file", _knowledge_read_file)

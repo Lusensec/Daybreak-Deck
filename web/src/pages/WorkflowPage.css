@@ -3195,6 +3195,13 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-pluginlib__import:hover { border-color: var(--accent); color: var(--accent); }
 .wf-pluginlib__import:disabled { opacity: 0.55; cursor: default; }
+/* 知识库本地副本导入（文本文件 / 文件夹 → data/knowledge） */
+.wf-kbimport {
+  display: flex; flex-direction: column; gap: 4px;
+  margin-top: 2px; padding: 8px;
+  border: 1px dashed var(--border); border-radius: 8px;
+}
+.wf-kbimport .wf-pluginlib__import { justify-content: flex-start; }
 .wf-pluginlib__navtitle {
   margin: 8px 4px 2px;
   font-size: 10px; color: var(--muted);

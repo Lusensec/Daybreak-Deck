@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.66"
+APP_VERSION = "3.1.73"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.73":
+"""
+知识库本地副本：新建 + 导入（基于 3.1.66，版本号跳过已回滚的 68–72 发行记录）：
+1、新建空知识库：管理弹窗「新建知识库」在 data/knowledge 下建本地副本目录并登记条目（knowledge.create RPC + create_base，重名自动加序号；后续往目录放文本即可检索；删除带 purge 同清副本）；附 34 行新单测
+2、本地副本导入简化为「文本文件 / 文件夹」两种（knowledge.import RPC + import_base：仅复制可检索文本，源文件可删；导入名称默认取目录/文件名；zip 导入与名称输入框移除）；store 新增 create / importFrom 两个动作
+3、内置工具超时抬升：run_command / http_request 默认与上限 30/60s → 300s（慢 API / 长命令不再中途掐断）
+""",
     "v3.1.66":
 """
 已挂载技能的安装目录纳入 Agent 内置工具可访问范围：
