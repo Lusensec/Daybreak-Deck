@@ -235,12 +235,60 @@ def delete_server(server_id) -> dict:
 
 # ============================ stdio 传输 ============================
 
+def _fallback_path_dirs() -> list:
+    """兜底 PATH 目录：注册表（机器 + 用户）与常见安装位置现读现拼。
+
+    桥接进程的 PATH 在启动时固定；用户之后安装 Node.js / 更新 PATH 后，
+    旧进程仍找不到 npx 等命令。Windows 注册表中的机器/用户 PATH 是当前值，
+    据此补查一次，避免误判「命令不存在」。"""
+    if os.name != "nt":
+        return []
+    import winreg
+    dirs: list = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Control\Environment") as k:
+            val, _ = winreg.QueryValueEx(k, "Path")
+            dirs.extend(str(val).split(os.pathsep))
+    except OSError:
+        pass
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            val, _ = winreg.QueryValueEx(k, "Path")
+            dirs.extend(str(val).split(os.pathsep))
+    except OSError:
+        pass
+    local = os.environ.get("LOCALAPPDATA") or ""
+    appdata = os.environ.get("APPDATA") or ""
+    dirs += [
+        r"C:\Program Files\nodejs",
+        os.path.join(local, "Programs", "npm") if local else "",
+        os.path.join(appdata, "npm") if appdata else "",
+        os.path.join(local, "pnpm") if local else "",
+    ]
+    seen: set = set()
+    out: list = []
+    for d in dirs:
+        d = d.strip()
+        if d and d.lower() not in seen:
+            seen.add(d.lower())
+            out.append(d)
+    return out
+
+
 def _build_command(command: str, args: list) -> list:
     """解析命令；Windows 下 .cmd/.bat（如 npx.cmd）需要经 cmd /c 启动。"""
     raw = str(command or "").strip()
     if not raw:
         raise McpError("MCP_INVALID", "stdio 服务缺少启动命令")
-    resolved = shutil.which(raw) or raw
+    # 进程环境 PATH 可能过期（应用启动早于 Node 安装 / PATH 更新）：
+    # 找不到时回退用注册表新鲜 PATH + 常见安装位置再查一次
+    resolved = shutil.which(raw)
+    if not resolved:
+        fallback = os.pathsep.join(_fallback_path_dirs())
+        if fallback:
+            resolved = shutil.which(raw, path=fallback)
+    resolved = resolved or raw
     if os.name == "nt":
         suffix = Path(resolved).suffix.lower()
         if suffix in (".cmd", ".bat"):
@@ -278,7 +326,10 @@ class _StdioTransport:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 shell=False)
         except OSError as e:
-            raise McpError("MCP_CONNECT_FAILED", f"启动 MCP 服务失败：{e}") from None
+            extra = ""
+            if "WinError 2" in str(e) or "ENOENT" in str(e):
+                extra = "；命令未找到，请安装 Node.js（含 npx）或改用命令的绝对路径"
+            raise McpError("MCP_CONNECT_FAILED", f"启动 MCP 服务失败：{e}{extra}") from None
         self._reader = threading.Thread(target=self._read_stdout, daemon=True)
         self._reader.start()
         self._err_reader = threading.Thread(target=self._read_stderr, daemon=True)

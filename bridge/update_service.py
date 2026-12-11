@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.54"
+APP_VERSION = "3.1.55"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.55":
+"""
+MCP stdio 命令解析 PATH 兜底 + 启动失败提示优化：
+1、修复应用启动早于 Node.js 安装 / PATH 更新后，stdio MCP 服务（npx 等）因进程环境 PATH 过期而误判「命令不存在」：找不到时用 Windows 注册表（机器 + 用户 PATH）+ 常见安装位置（Program Files\\nodejs、%LOCALAPPDATA%\\Programs\\npm、%APPDATA%\\npm 等）现读现拼再查一次
+2、stdio 服务启动失败报 WinError 2 / ENOENT 时，错误信息追加提示「请安装 Node.js（含 npx）或改用命令的绝对路径」；附 2 组新单测；config/mcp_servers.json 加入 .gitignore（内含服务 env 明文凭证，严禁随仓库分发）
+""",
     "v3.1.54":
 """
 MCP 管理支持 JSON 导入 / 导出（兼容 Claude Desktop 的 mcpServers 格式）：

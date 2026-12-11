@@ -20,6 +20,8 @@ config/ssh_hosts.json
 config/shortcuts.json
 # 工作台运行偏好（个人开关；缺省文件由 settings_service 用内置默认重建）
 config/settings.json
+# 外部 MCP 服务表（config/mcp_servers.json 内含各服务的 env 明文凭证如 NOTION_TOKEN，严禁随仓库分发）
+config/mcp_servers.json
 
 # Agnes 工作目录（含用户个人上传/截图，不随仓库分发）
 .agnes/

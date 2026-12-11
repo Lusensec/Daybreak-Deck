@@ -135,6 +135,33 @@ def test_stdio_command_missing():
         client.close()
 
 
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows PATH 兜底")
+def test_build_command_fallback_path(monkeypatch):
+    """进程 PATH 里没有 npx（应用启动早于 Node 安装）时，注册表/常见位置兜底可解析。"""
+    import os
+    import shutil
+    if os.name != "nt" or not shutil.which("npx"):
+        pytest.skip("本机无 npx，无法验证兜底")
+    real_which = shutil.which
+    def fake_which(name, path=None):
+        # 模拟进程环境 PATH 中查不到；带 path 参数的兜底查询正常执行
+        if path is None:
+            return None
+        return real_which(name, path=path)
+    monkeypatch.setattr(shutil, "which", fake_which)
+    cmd = mcp_client._build_command("npx", ["-y", "pkg"])
+    assert cmd[0] != "npx", "应从兜底 PATH 解析出实际路径（或经 cmd 转发）"
+
+
+@pytest.mark.skipif(__import__("os").name != "nt", reason="Windows PATH 兜底")
+def test_fallback_path_dirs_contains_node(monkeypatch):
+    import os
+    if os.name != "nt":
+        pytest.skip()
+    dirs = mcp_client._fallback_path_dirs()
+    assert any("nodejs" in d for d in dirs), dirs
+
+
 # ============================ HTTP ============================
 
 class _McpHandler(BaseHTTPRequestHandler):
