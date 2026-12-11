@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-  Check, ChevronDown, ChevronRight, Download, FileArchive, FileText, FolderOpen,
+  Braces, Check, ChevronDown, ChevronRight, Copy, Download, FileArchive, FileText, FolderOpen,
   Loader2, Package, Plus, Puzzle, Search, Settings, Sparkles, Trash2, Wrench, X,
 } from "lucide-react";
 import { useToast } from "../../components/toast";
@@ -1376,6 +1376,9 @@ export function McpManagerModal({
   const [testMsg, setTestMsg] = useState("");
   const [testTools, setTestTools] = useState<string[]>([]);
   const [defaultsTarget, setDefaultsTarget] = useState<McpServer | null>(null);
+  // 粘贴 JSON 配置（Claude Desktop 的 mcpServers 风格）快速填入表单
+  const [jsonText, setJsonText] = useState("");
+  const [jsonErr, setJsonErr] = useState("");
 
   // 模态框可拖拽：标题栏作为把手（项目统一使用 useDraggable）
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -1432,6 +1435,84 @@ export function McpManagerModal({
   }
 
   const patch = (value: Partial<Draft>) => setDraft((cur) => (cur ? { ...cur, ...value } : cur));
+
+  /** 解析粘贴的 JSON：兼容 {mcpServers: {名称: 配置}}（Claude Desktop 风格）、
+      单服务配置 {command/args/env}、{url/headers}；多个服务时取第一个并提示 */
+  function fillFromJson() {
+    if (!draft) return;
+    setJsonErr("");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(jsonText || "");
+    } catch (e) {
+      setJsonErr(`JSON 解析失败：${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    let root = parsed;
+    let pickedKey = "";
+    if (root && typeof root === "object" && !Array.isArray(root) && (root as { mcpServers?: unknown }).mcpServers) {
+      root = (root as { mcpServers: unknown }).mcpServers;
+    }
+    if (!root || typeof root !== "object" || Array.isArray(root)) {
+      setJsonErr('请粘贴 {"mcpServers": {"名称": {command/args/env 或 url/headers}}} 或单个服务配置 JSON');
+      return;
+    }
+    const entries = Object.entries(root as Record<string, unknown>);
+    if (!entries.length) {
+      setJsonErr("JSON 中没有任何服务配置");
+      return;
+    }
+    pickedKey = entries[0][0];
+    const cfg = entries[0][1];
+    if (!cfg || typeof cfg !== "object") {
+      setJsonErr(`服务「${pickedKey}」的配置必须是对象`);
+      return;
+    }
+    const c = cfg as Record<string, unknown>;
+    const transport: Draft["transport"] =
+      (c.transport === "http" || c.type === "http" || c.type === "sse" || c.type === "streamable_http" || c.url != null)
+        ? "http" : "stdio";
+    const args = Array.isArray(c.args)
+      ? c.args.map((x) => String(x)).join("\n")
+      : typeof c.args === "string" ? c.args : "";
+    const envLines = c.env && typeof c.env === "object" && !Array.isArray(c.env)
+      ? Object.entries(c.env as Record<string, unknown>).map(([k, v]) => `${k}=${String(v)}`).join("\n")
+      : "";
+    const headLines = c.headers && typeof c.headers === "object" && !Array.isArray(c.headers)
+      ? Object.entries(c.headers as Record<string, unknown>).map(([k, v]) => `${k}=${String(v)}`).join("\n")
+      : "";
+    const name = (typeof c.name === "string" && c.name.trim()) ? c.name.trim() : pickedKey;
+    patch({
+      id: !editing
+        ? (String(c.id ?? pickedKey).trim().replace(/\s+/g, "-").toLowerCase())
+        : draft.id,
+      name,
+      transport,
+      description: typeof c.description === "string" ? c.description : draft.description,
+      command: typeof c.command === "string" ? c.command : "",
+      argsText: args,
+      envText: envLines,
+      url: typeof c.url === "string" ? c.url : "",
+      headersText: headLines,
+    });
+    setJsonErr(entries.length > 1 ? `已填入第一个服务「${pickedKey}」（共 ${entries.length} 个，请逐个复制粘贴）` : `已填入服务「${pickedKey}」，核对后点「保存」`);
+  }
+
+  /** 当前表单导出为 Claude Desktop 风格 JSON，便于复制到外部工具 */
+  async function copyJson() {
+    if (!draft) return;
+    const cfg: Record<string, unknown> = draft.transport === "stdio"
+      ? { command: draft.command.trim(), args: parseLines(draft.argsText), ...(draft.envText.trim() ? { env: parseMap(draft.envText) } : {}) }
+      : { url: draft.url.trim(), ...(draft.headersText.trim() ? { headers: parseMap(draft.headersText) } : {}) };
+    const json = JSON.stringify({ mcpServers: { [draft.id.trim() || draft.name.trim() || "server"]: cfg } }, null, 2);
+    try {
+      await navigator.clipboard.writeText(json);
+      setJsonErr("");
+      toast.ok("已复制当前配置的 JSON（mcpServers 格式）");
+    } catch {
+      setJsonErr("复制失败，请手动选择文本复制");
+    }
+  }
 
   async function save() {
     if (!draft) return;
@@ -1536,6 +1617,23 @@ export function McpManagerModal({
               <div className="wf-pluginlib__empty">选择左侧服务进行编辑，或点击「新增服务」。</div>
             ) : (
               <div className="wf-mcpform">
+                <div className="wf-mcpform__json">
+                  <div className="wf-mcpform__json-head">
+                    <Braces size={13} />
+                    <span>粘贴 JSON 配置（支持 Claude Desktop 的 mcpServers 格式，自动填入下方表单）</span>
+                    <button className="wf-mcpform__json-copy" type="button" title="把当前表单导出为 mcpServers 风格 JSON 并复制"
+                      onClick={() => { void copyJson(); }}>
+                      <Copy size={12} /> 复制当前 JSON
+                    </button>
+                  </div>
+                  <textarea className="wf-input" rows={4} spellCheck={false} value={jsonText}
+                    placeholder='{"mcpServers": {"notion": {"command": "npx", "args": ["-y", "@notionhq/mcp-server-notion"], "env": {"NOTION_TOKEN": "..."}}}}'
+                    onChange={(e) => { setJsonText(e.target.value); setJsonErr(""); }} />
+                  <div className="wf-mcpform__actions">
+                    <button className="wf-btn" onClick={() => fillFromJson()}>填入表单</button>
+                  </div>
+                  {jsonErr ? <div className={"wf-mcpform__result" + (jsonErr.startsWith("已") ? "" : " is-err")}>{jsonErr}</div> : null}
+                </div>
                 <div className="wf-mcpform__grid">
                   <label>
                     <span>服务 ID</span>

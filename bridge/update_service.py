@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.53"
+APP_VERSION = "3.1.54"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.54":
+"""
+MCP 管理支持 JSON 导入 / 导出（兼容 Claude Desktop 的 mcpServers 格式）：
+1、MCP 管理弹窗新增「粘贴 JSON 配置」区：支持 mcpServers 整体配置（{"mcpServers": {"名称": {command/args/env} 或 {url/headers}}}）与单服务配置；自动识别 stdio / http 传输并填入表单（args/env/headers 列表转行编辑），多服务时取第一个并提示逐个粘贴
+2、新增「复制当前 JSON」：把当前表单导出为 mcpServers 风格 JSON 到剪贴板，便于粘贴到 Claude Desktop 等外部工具
+""",
     "v3.1.53":
 """
 修复模型「支持图片输入」勾选不即时生效 + 模型配置表单美化：

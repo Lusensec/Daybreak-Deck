@@ -2887,6 +2887,25 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   color: var(--muted);
 }
 
+/* 粘贴 JSON 导入区（Claude Desktop 的 mcpServers 格式）：标题行 + 输入区 + 结果提示 */
+.wf-mcpform__json { display: flex; flex-direction: column; gap: 6px; }
+.wf-mcpform__json-head {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11.5px; color: var(--muted); min-width: 0;
+}
+.wf-mcpform__json-head svg { color: var(--muted); flex: none; }
+.wf-mcpform__json-head > span { flex: 1; min-width: 0; }
+.wf-mcpform__json-copy {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; flex: none;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: transparent; color: var(--muted);
+  font-size: 10.5px; font-family: var(--font-ui); cursor: pointer;
+  transition: border-color 0.12s, color 0.12s;
+}
+.wf-mcpform__json-copy:hover { border-color: var(--accent); color: var(--accent); }
+.wf-mcpform__result.is-err { color: #d23b3b; background: rgba(210, 59, 59, 0.08); }
+
 /* ---- 定时执行弹窗 ---- */
 .wf-schedule-dialog { width: min(520px, calc(100vw - 40px)); }
 /* 定时弹窗内容较多（含运行日志）：高度受限时内容区内部滚动，保证底部按钮可达 */
