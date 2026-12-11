@@ -1,5 +1,5 @@
 import {
-  forwardRef, useEffect, useImperativeHandle, useRef,
+  forwardRef, useEffect, useImperativeHandle, useRef, useState,
 } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ClipboardEvent as ReactClipboardEvent } from "react";
 
@@ -268,6 +268,8 @@ export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichC
 ) {
   const editorRef = useRef<HTMLDivElement | null>(null);
   const composing = useRef(false);
+  // 组合输入态需要参与渲染：否则占位符会与拼音预编辑文本重叠
+  const [isComposing, setIsComposing] = useState(false);
   // 最近一次由编辑器自身产生的文本，用于区分"内部输入"与"外部改写"
   const emitted = useRef(value);
   const onChangeRef = useRef(onChange);
@@ -338,7 +340,7 @@ export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichC
 
   return (
     <div className="agents-chat__rich">
-      {!value ? (
+      {!value && !isComposing ? (
         <div className="agents-chat__rich-placeholder">{placeholder}</div>
       ) : null}
       <div
@@ -358,9 +360,13 @@ export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichC
         onMouseUp={() => {
           if (!composing.current) emit();
         }}
-        onCompositionStart={() => { composing.current = true; }}
+        onCompositionStart={() => {
+          composing.current = true;
+          setIsComposing(true);
+        }}
         onCompositionEnd={() => {
           composing.current = false;
+          setIsComposing(false);
           emit();
         }}
         onKeyDown={onKeyDown}

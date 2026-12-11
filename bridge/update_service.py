@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.73"
+APP_VERSION = "3.1.74"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.74":
+"""
+Agent 输入框输入法预编辑文本与占位符重叠修复：
+1、RichComposer 新增 isComposing 渲染态：中文输入法组合输入（拼音预编辑）期间隐藏占位提示，避免占位文字与输入区预编辑文本叠在一起；组合结束自动恢复
+""",
     "v3.1.73":
 """
 知识库本地副本：新建 + 导入（基于 3.1.66，版本号跳过已回滚的 68–72 发行记录）：
