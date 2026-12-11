@@ -245,8 +245,8 @@ export function KnowledgeManagerModal({
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
-  // 本地副本导入（文件夹 / zip）：仅复制可检索文本文件到 data/knowledge
-  const [importing, setImporting] = useState<null | "zip" | "folder">(null);
+  // 本地副本导入（文件 / 文件夹 / zip）：仅复制可检索文本文件到 data/knowledge
+  const [importing, setImporting] = useState<null | "zip" | "folder" | "file">(null);
   const [importName, setImportName] = useState("");
   // 同步防重入：busy 是状态（渲染后才生效），快速连点会在同帧多次进入 save
   const savingRef = useRef(false);
@@ -323,18 +323,18 @@ export function KnowledgeManagerModal({
     }
   }
 
-  async function doImport(kind: "zip" | "folder") {
+  async function doImport(kind: "zip" | "folder" | "file") {
     setImporting(kind);
     try {
       // 原生对话框停留时长由用户决定 → 10 分钟超时，避免选完才报 timeout
       const picked = await sendCommand(
-        kind === "zip" ? "dialog.pick_file" : "dialog.pick_folder",
-        { title: kind === "zip" ? "选择知识库 zip 包" : "选择知识库文件夹" }, 600000);
+        kind === "folder" ? "dialog.pick_folder" : "dialog.pick_file",
+        { title: kind === "zip" ? "选择知识库 zip 包" : kind === "file" ? "选择知识库文件" : "选择知识库文件夹" }, 600000);
       const source = str(picked.path);
       if (!source) return;
       // 名称缺省取源目录/文件名（去扩展名）
       const baseName = source.split(/[\\/]/).filter(Boolean).pop() || "";
-      const name = importName.trim() || baseName.replace(/\.(zip)$/i, "");
+      const name = importName.trim() || baseName.replace(/\.[^.]+$/, "");
       const r = await sendCommand("knowledge.import", { name, source });
       const saved = (r.base && typeof r.base === "object") ? r.base as KnowledgeBase : null;
       toast.ok(
@@ -397,29 +397,33 @@ export function KnowledgeManagerModal({
             </button>
             <div className="wf-kbimport">
               <input
-                className="wf-input wf-input--sm"
+                className="wf-kbimport__name"
                 value={importName}
                 placeholder="导入名称（默认取目录/文件名）"
+                spellCheck={false}
                 onChange={(e) => setImportName(e.target.value)}
               />
-              <div className="wf-kbimport__btns">
-                <button
-                  type="button" className="wf-btn wf-btn--sm"
-                  disabled={busy || importing !== null}
-                  onClick={() => void doImport("folder")}
-                >
-                  {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />}
-                  导入文件夹
-                </button>
-                <button
-                  type="button" className="wf-btn wf-btn--sm"
-                  disabled={busy || importing !== null}
-                  onClick={() => void doImport("zip")}
-                >
-                  {importing === "zip" ? <Loader2 size={13} className="spin" /> : <FileArchive size={13} />}
-                  导入 zip
-                </button>
-              </div>
+              <button
+                type="button" className="wf-pluginlib__import"
+                disabled={busy || importing !== null}
+                onClick={() => void doImport("file")}
+              >
+                {importing === "file" ? <Loader2 size={13} className="spin" /> : <FileText size={13} />} 导入文件
+              </button>
+              <button
+                type="button" className="wf-pluginlib__import"
+                disabled={busy || importing !== null}
+                onClick={() => void doImport("folder")}
+              >
+                {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />} 导入文件夹
+              </button>
+              <button
+                type="button" className="wf-pluginlib__import"
+                disabled={busy || importing !== null}
+                onClick={() => void doImport("zip")}
+              >
+                {importing === "zip" ? <Loader2 size={13} className="spin" /> : <FileArchive size={13} />} 导入 zip
+              </button>
             </div>
             <div className="wf-pluginlib__navtitle">已配置</div>
             {bases.length === 0 ? (

@@ -386,7 +386,7 @@ def _copy_text_files(src_dir: Path, dest_dir: Path) -> int:
 
 
 def import_base(name, source, description: str = "") -> dict:
-    """导入知识库（文件夹或 zip）：仅复制可检索的文本文件到 data/knowledge/<id>。
+    """导入知识库（文件 / 文件夹 / zip）：仅复制可检索的文本文件到 data/knowledge/<id>。
 
     复制完成后检索与源文件解耦；源文件删除不影响使用。
     同名知识库重复导入 = 原子覆盖升级。
@@ -432,8 +432,22 @@ def import_base(name, source, description: str = "") -> dict:
                                      f"zip 包无效：{e.message}") from None
             count = _copy_text_files(raw, work)
         else:
-            raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
-                                 "仅支持文件夹或 .zip 知识库包")
+            if src.is_file():
+                # 单文件导入：校验为可检索文本且不超过大小上限
+                if src.suffix.lower() not in _TEXT_EXTENSIONS:
+                    raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                                         f"不支持的文本格式：{src.suffix}")
+                try:
+                    if src.stat().st_size > _MAX_FILE_BYTES:
+                        raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                                             f"文件超过 {_MAX_FILE_BYTES // 1024 // 1024}MB 上限，无法导入")
+                except OSError:
+                    pass
+                shutil.copy2(src, work / src.name)
+                count = 1
+            else:
+                raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                                     "仅支持文件、文件夹或 .zip 知识库包")
         if count == 0:
             raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
                                  "源内没有可检索的文本文件"

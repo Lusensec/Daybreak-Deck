@@ -186,11 +186,12 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 16px;
-  min-height: 32px;
+  padding: 8px 14px;
   flex: 0 0 auto;
-  background: var(--heading-bg);
-  border-bottom: 1px solid var(--border);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 10px 22px -14px rgba(0, 0, 0, 0.4);
   overflow-x: auto;           /* 单行横向，滚轮驱动（SSH 下拉 sticky 常驻左侧） */
   overflow-y: hidden;
   scrollbar-width: none;
@@ -355,15 +356,11 @@
 }
 /* 主壳层：侧栏右边框交给内容列各行绘制，避免与内容区左边框叠加成 2px 双线 */
 .app-body > .side-nav { border-right: 0; }
-/* 内容区圆角容器：顶栏/导航行的下边框交给内容区边框承担，避免圆角处出现双线 */
-.content-col > .menu-bar {
-  border-bottom: 0;
-  border-left: 1px solid var(--border);
-}
-.content-col > .nav-bar-row {
-  border-top: 1px solid var(--border);
-  border-left: 1px solid var(--border);
-  border-bottom: 0;
+/* 主视图导航行与浏览器页导航行同为圆角悬浮条；左侧分隔线交给各自边框，避免与内容区左边框叠加成双线 */
+.content-col > .nav-bar-row,
+.content-col > .content--flush > .nav-bar-row {
+  border: 1px solid var(--border);
+  border-radius: 10px;
   background: var(--panel);
 }
 

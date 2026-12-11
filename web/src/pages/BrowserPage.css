@@ -16,7 +16,7 @@
   padding: 0;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--heading-bg);
+  background: var(--panel);
   overflow: hidden;
   flex: 0 0 auto;
   transition: border-color 0.15s, box-shadow 0.15s;

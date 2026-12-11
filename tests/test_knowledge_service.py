@@ -195,6 +195,33 @@ def test_import_base_zip(tmp_path, monkeypatch):
     assert not (target / "img.png").exists()
 
 
+def test_import_base_single_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    file_path = tmp_path / "single.md"
+    file_path.write_text("单文件 缓存 淘汰", encoding="utf-8")
+
+    result = ks.import_base("单文件库", str(file_path))
+    assert result["files"] == 1
+    base = result["base"]
+    assert base["local"] is True
+    target = Path(base["path"])
+    assert target.relative_to(tmp_path / "data" / "knowledge")
+    assert (target / "single.md").is_file()
+    # 检索走本地副本，删掉源文件后仍然可用
+    assert ks.search([target.as_posix()], "单文件 缓存", top_k=3)["results"]
+    file_path.unlink()
+    assert not file_path.exists()
+
+
+def test_import_base_single_file_bad_ext_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    file_path = tmp_path / "image.png"
+    file_path.write_bytes(b"\x89PNG")
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.import_base("坏后缀", str(file_path))
+    assert exc.value.code == "KNOWLEDGE_IMPORT_FAILED"
+
+
 def test_import_base_no_text_files_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
     src = tmp_path / "src"

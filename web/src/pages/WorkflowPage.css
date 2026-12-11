@@ -10,18 +10,20 @@
   color: var(--text);
 }
 
-/* ---- 顶部工作流标签栏（与主应用顶部菜单/导航栏严格同高同边框） ---- */
+/* ---- 顶部标签栏（Agent / 工作流）：圆角悬浮条，与用户菜单工具栏同色（--panel）+ 圆角 + 轻投影 ---- */
 .wf-tabs {
   display: flex;
   align-items: center;
   gap: 4px;
   flex: 0 0 auto;
-  min-height: 32px;
-  padding: 2px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--heading-bg);
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 10px 22px -14px rgba(0, 0, 0, 0.4);
   overflow-x: auto;
   overflow-y: hidden;
+  scrollbar-width: none;
 }
 .wf-tabs::-webkit-scrollbar { height: 0; }
 .wf-tab {
@@ -40,7 +42,7 @@
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
-.wf-tab:hover { color: var(--text); background: var(--heading-active); }
+.wf-tab:hover { color: var(--text); background: var(--heading-bg); }
 .wf-tab.is-active {
   background: var(--accent-lo);
   color: var(--accent);
@@ -69,7 +71,7 @@
   color: var(--muted);
   cursor: pointer;
 }
-.wf-tab__close:hover { background: var(--heading-active); color: var(--text); }
+.wf-tab__close:hover { background: var(--heading-bg); color: var(--text); }
 .wf-tab__add {
   display: inline-flex;
   align-items: center;
@@ -3195,14 +3197,16 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-pluginlib__import:hover { border-color: var(--accent); color: var(--accent); }
 .wf-pluginlib__import:disabled { opacity: 0.55; cursor: default; }
-/* 知识库本地副本导入（文件夹 / zip → data/knowledge） */
-.wf-kbimport {
-  display: flex; flex-direction: column; gap: 4px;
-  margin-top: 2px; padding: 8px;
-  border: 1px dashed var(--border); border-radius: 8px;
+/* 知识库本地副本导入（文件 / 文件夹 / zip → data/knowledge），与 Skill 库左侧按钮同风格 */
+.wf-kbimport { display: flex; flex-direction: column; gap: 6px; }
+.wf-kbimport__name {
+  height: 30px; padding: 0 9px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel); color: var(--text);
+  font-size: 11.5px; font-family: var(--font-ui); outline: none;
 }
-.wf-kbimport__btns { display: flex; flex-direction: column; gap: 4px; }
-.wf-kbimport__btns .wf-btn { justify-content: flex-start; }
+.wf-kbimport__name::placeholder { color: var(--muted); }
+.wf-kbimport__name:focus { border-color: var(--accent); }
 .wf-pluginlib__navtitle {
   margin: 8px 4px 2px;
   font-size: 10px; color: var(--muted);

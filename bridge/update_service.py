@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.69"
+APP_VERSION = "3.1.70"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.70":
+"""
+知识库导入支持单文件 + 顶部标签栏圆角悬浮条风格：
+1、知识库本地副本导入扩展支持单个文本文件（此前仅文件夹 / zip）：校验可检索后缀与大小上限后复制到 data/knowledge，导入名称默认取文件名（去扩展名）；管理弹窗新增「导入文件」按钮（与 Skill 库左侧按钮同风格）；附 2 组新单测
+2、顶部标签栏视觉统一：主应用菜单条 / 导航行与 Agent / 工作流标签栏改为圆角悬浮条（--panel 同色 + 圆角 + 轻投影），浏览器页标签条配色同步；知识库导入区样式与 Skill 库按钮组对齐
+""",
     "v3.1.69":
 """
 移除 Agent / 工作流分类（group）功能，列表页恢复卡片布局：

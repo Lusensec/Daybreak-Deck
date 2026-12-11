@@ -998,7 +998,7 @@ def _register_builtin_commands() -> None:
         return {"ok": True, "base": base}
 
     async def _knowledge_import(p, _ws) -> dict:
-        """导入文件夹/zip：仅复制可检索文本文件到 data/knowledge，源文件可删除"""
+        """导入文件/文件夹/zip：仅复制可检索文本文件到 data/knowledge，源文件可删除"""
         result = await asyncio.to_thread(
             _knowledge_call, knowledge_service.import_base,
             str(p.get("name", "")), str(p.get("source", "")),
