@@ -907,6 +907,9 @@ export function AgentListPage() {
 }
 
 /** ============================ Agent 详情页 ============================ */
+/** 输入草稿按 Agent 隔离：切换 Agent 会重建详情页，草稿存这里避免互相覆盖或丢失 */
+const agentDrafts = new Map<string, string>();
+
 export function AgentDetailPage() {
   const { id = "" } = useParams();
   const location = useLocation();
@@ -951,7 +954,8 @@ export function AgentDetailPage() {
   const [modelDisplay, setModelDisplay] = useState("");
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState("");
+  // 输入框初值取该 Agent 自己的草稿（切换 Agent 时不串、也不覆盖别人的输入）
+  const [input, setInput] = useState(() => (id ? agentDrafts.get(id) ?? "" : ""));
   const [sending, setSending] = useState(false);
   // 已发出停止请求、等后端收尾：按钮立刻转圈，避免"点了没反应"的错觉
   const [stopping, setStopping] = useState(false);
@@ -971,7 +975,8 @@ export function AgentDetailPage() {
   const [modelOpen, setModelOpen] = useState(false);
   const modelWrapRef = useRef<HTMLDivElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
-  // Agent 标签切换时 id 变化但组件不重挂：档案数据到位后由 loadAgent 的 useEffect 同步
+  // Agent 标签切换时路由按 id 重新挂载（见 App.tsx 的 AgentDetailRoute），此处的同步逻辑
+  // 用于同一实例内的数据刷新（如会话切换后重新载入档案）
   const approvalTimersRef = useRef<number[]>([]);
   const [attachments, setAttachments] = useState<AgentUploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -993,6 +998,12 @@ export function AgentDetailPage() {
   // 是否仍挂载：离开页面时不要把应用级快照删掉（任务仍在跑，回来还要靠它还原）
   const mountedRef = useRef(true);
   useEffect(() => () => { mountedRef.current = false; }, []);
+  // 草稿按 Agent 落盘到内存：发送清空后同步删除，切回该 Agent 时还原各自内容
+  useEffect(() => {
+    if (!id) return;
+    if (input) agentDrafts.set(id, input);
+    else agentDrafts.delete(id);
+  }, [id, input]);
   const streamBufferRef = useRef("");
   const streamMsgIdRef = useRef("");
   // 当前进行中页面发送的 request_id；「停止」按钮据此调 agent.chat.cancel
