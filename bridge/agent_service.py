@@ -74,6 +74,10 @@ _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 _HTTP_TIMEOUT_DEFAULT = 300.0
 _HTTP_TIMEOUT_MAX = 300.0
 _BROWSER_TOOL_TIMEOUT_MAX = 300.0
+# browser_wait 工具：模型可指定的等待时长（秒）——默认 30 / 上限 120，
+# 等不到就快速失败，让模型换选择器/截图观察页面状态，而不是空转烧掉 Agent 剩余预算
+_BROWSER_WAIT_TIMEOUT_DEFAULT = 30.0
+_BROWSER_WAIT_TIMEOUT_MAX = 120.0
 # 子 Agent 单次执行超时上限：避免一次调用占满父级全部预算（如 50 分钟空转）
 _SUBAGENT_TIMEOUT_MAX = 600.0
 # 无进展检测：相同工具+参数在窗口内重复次数上限
@@ -129,11 +133,16 @@ _BROWSER_TOOLS = {
         "required": ["url"],
     },
     "browser_wait": {
-        "description": "等待页面元素出现",
+        "description": "等待页面元素出现并可见；到 timeout 仍不满足则失败（ELEMENT_TIMEOUT）。"
+                       "失败后请勿原样重试：先 browser_screenshot 观察页面状态，"
+                       "再更换选择器或缩短等待时间",
         "properties": {
             "selector": {"type": "string", "description": "CSS 选择器"},
             "visible": {"type": "boolean", "description": "是否要求元素可见",
                         "default": True},
+            "timeout": {"type": "number",
+                        "description": "最长等待秒数（默认 30，上限 120；超上限按 120 计）",
+                        "default": 30.0},
         },
         "required": ["selector"],
     },
@@ -1363,12 +1372,19 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         selector = _require_str(args, "selector")
         visible = args.get("visible")
         visible = True if visible is None else bool(visible)
-        # 单工具超时：与 browser_extract 一致，避免非匹配选择器空轮询占满 Agent 全部剩余时间
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        # 模型可指定等待时长：默认 30s / 上限 120s，再按 Agent 剩余时间钳位；
+        # 等不到就快速失败（ELEMENT_TIMEOUT），让模型换策略而非空转烧预算
+        raw_wait = args.get("timeout")
+        try:
+            wait_limit = float(raw_wait) if raw_wait not in (None, "") else _BROWSER_WAIT_TIMEOUT_DEFAULT
+        except (TypeError, ValueError):
+            wait_limit = _BROWSER_WAIT_TIMEOUT_DEFAULT
+        wait_limit = max(1.0, min(wait_limit, _BROWSER_WAIT_TIMEOUT_MAX))
+        timeout = min(remaining, wait_limit)
         browser_automation.wait_element(
             tab_id, selector, timeout=timeout, visible=visible,
             cancel_event=cancel_event)
-        return {"found": True, "selector": selector}
+        return {"found": True, "selector": selector, "timeout": timeout}
     if browser_name == "browser_click":
         selector = _require_str(args, "selector")
         # 单工具超时：避免非匹配选择器在剩余全部时间内空轮询挂起

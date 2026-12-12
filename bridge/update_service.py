@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.81"
+APP_VERSION = "3.1.82"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.82":
+"""
+browser_wait 工具支持模型指定等待时长（默认 30s / 上限 120s，快速失败引导换策略）：
+1、工具 schema 新增可选 timeout 参数（默认 30s，上限 120s，超上限按 120 计；非法值回落默认），再按 Agent 剩余预算钳位；替代原先一律钳到 300s 的写法——等不到就快速失败，避免空转烧掉 Agent 剩余预算
+2、工具描述与 ELEMENT_TIMEOUT 报错文案增强：失败后提示勿原样重试，先 browser_screenshot 观察页面实际状态（登录墙 / 加载中 / 列表未渲染），再更换选择器、缩短 timeout 或调整操作路径；返回体附带实际生效的 timeout
+3、附新单测覆盖默认 / 显式 / 超上限 / 非法值 / 剩余预算钳位五种分支
+""",
     "v3.1.81":
 """
 原生浏览器控件与全局浮层的挂起/恢复统一（新增 useNativeBrowserSuspend hook）：

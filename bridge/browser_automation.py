@@ -519,7 +519,9 @@ def wait_element(
         time.sleep(interval)
     raise BrowserAutomationError(
         "ELEMENT_TIMEOUT",
-        f"等待元素超时 (tab={tab_id}, selector={selector}, {timeout}s)",
+        f"等待元素超时 (tab={tab_id}, selector={selector}, {timeout}s)。"
+        "请勿用相同选择器原样重试：先 browser_screenshot 观察页面实际状态"
+        "（登录墙 / 加载中 / 列表未渲染），再更换选择器、缩短 timeout 或调整操作路径。",
     )
 
 
