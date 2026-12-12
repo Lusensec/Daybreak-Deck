@@ -74,9 +74,10 @@ _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 _HTTP_TIMEOUT_DEFAULT = 300.0
 _HTTP_TIMEOUT_MAX = 300.0
 _BROWSER_TOOL_TIMEOUT_MAX = 300.0
-# browser_wait 工具：模型可指定的等待时长（秒）——默认 30 / 上限 120，
-# 等不到就快速失败，让模型换选择器/截图观察页面状态，而不是空转烧掉 Agent 剩余预算
-_BROWSER_WAIT_TIMEOUT_DEFAULT = 30.0
+# browser_wait 工具：模型可指定的等待时长（秒）——默认 10 / 上限 120。
+# 默认取短值当"探测"：选择器失配/登录墙等高频故障 10s 内即失败，快速进入
+# 「截图观察 → 换选择器/显式加大 timeout」循环；确属慢加载页面时由模型显式传长值。
+_BROWSER_WAIT_TIMEOUT_DEFAULT = 10.0
 _BROWSER_WAIT_TIMEOUT_MAX = 120.0
 # 子 Agent 单次执行超时上限：避免一次调用占满父级全部预算（如 50 分钟空转）
 _SUBAGENT_TIMEOUT_MAX = 600.0
@@ -141,8 +142,10 @@ _BROWSER_TOOLS = {
             "visible": {"type": "boolean", "description": "是否要求元素可见",
                         "default": True},
             "timeout": {"type": "number",
-                        "description": "最长等待秒数（默认 30，上限 120；超上限按 120 计）",
-                        "default": 30.0},
+                        "description": "最长等待秒数（默认 10，上限 120；超上限按 120 计）。"
+                                       "判断是慢加载页面（首屏接口/懒加载耗时长）时，"
+                                       "重试请显式加大到 30~120，不要原样重试",
+                        "default": 10.0},
         },
         "required": ["selector"],
     },

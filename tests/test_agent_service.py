@@ -942,7 +942,7 @@ def test_agent_browser_extract_caps_tool_timeout(iso_root, monkeypatch):
 
 
 def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
-    """browser_wait 等待时长：模型可传 timeout（默认 30s / 上限 120s），再按剩余时间钳位。"""
+    """browser_wait 等待时长：模型可传 timeout（默认 10s / 上限 120s），再按剩余时间钳位。"""
     captured = {}
 
     def _fake_wait(tab_id, selector, timeout=30, visible=True, **_kw):
@@ -952,11 +952,11 @@ def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
     monkeypatch.setattr(agent_service.browser_automation, "wait_element", _fake_wait)
     ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
 
-    # 缺省 timeout → 默认 30s（不再钳到 300s 烧满 Agent 预算）
+    # 缺省 timeout → 默认 10s（快探测语义；不再钳到 300s 烧满 Agent 预算）
     out = agent_service._run_browser_tool(
         "browser_wait", {"selector": "#a"}, 30000, None, "tab-1", ctx)
-    assert out == {"found": True, "selector": "#a", "timeout": 30.0}
-    assert captured["timeout"] == 30.0
+    assert out == {"found": True, "selector": "#a", "timeout": 10.0}
+    assert captured["timeout"] == 10.0
 
     # 显式 timeout：正常值 / 超上限按 120 计 / 非法值回落默认
     agent_service._run_browser_tool(
@@ -967,7 +967,7 @@ def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
     assert captured["timeout"] == 120.0
     agent_service._run_browser_tool(
         "browser_wait", {"selector": "#a", "timeout": "bad"}, 30000, None, "tab-1", ctx)
-    assert captured["timeout"] == 30.0
+    assert captured["timeout"] == 10.0
 
     # 剩余时间比等待时长短 → 按剩余时间钳位（快速失败）
     agent_service._run_browser_tool(
