@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.82"
+APP_VERSION = "3.1.83"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.83":
+"""
+v3.1.82 补充改动随版（browser_wait 默认 10s 快探测语义首次进入发行版）：
+1、v3.1.82 发行版构建之后追加的 browser_wait 默认等待时长 10s（快探测）改动在本版首次包含进安装包 / 便携包；默认 / 上限 120s 与钳位逻辑不变
+2、版本号与更新记录同步（本版本无其它功能变更）
+""",
     "v3.1.82":
 """
 browser_wait 工具支持模型指定等待时长（默认 10s / 上限 120s，快速失败引导换策略）：
