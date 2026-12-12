@@ -1583,7 +1583,14 @@ export function AgentDetailPage() {
       const wfOk = wf && (wf.session_id ? wf.session_id === sessionId : sessionId === "main")
         ? wf : undefined;
       const r = pageRun ?? wfOk;
-      if (!r) return; // 无进行中任务
+      if (!r) {
+        // 当前 Agent 没有运行时快照：清掉可能残留的发送/停止/审批状态，
+        // 否则另一个 Agent 的运行会让本页误显示「正在调用工具并生成回复…」
+        setSending(false);
+        setStopping(false);
+        setApprovals([]);
+        return;
+      }
       const isWf = r.source === "workflow";
       const rid = r.request_id;
       if (r.ended) {

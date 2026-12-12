@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route } from "react-router";
+import { Routes, Route, useParams } from "react-router";
 import AppShell from "./components/AppShell";
 import FloatShell from "./features/floating/FloatShell";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
@@ -21,6 +21,13 @@ const AgentDetailPage = lazy(() => import("./pages/AgentsPage").then((m) => ({ d
 /** 懒块加载中的占位（本地 127.0.0.1 毫秒级；用已有样式类，不引入额外 CSS） */
 function PageLoader() {
   return <div className="tool-canvas__empty" style={{ padding: 24 }}>加载页面中…</div>;
+}
+
+/** 按 Agent id 给详情页加 key：切换 Agent 时重建组件，
+ *  避免 sending / 停止态 / 审批卡片 / 输入草稿等页面级状态串到另一个 Agent */
+function AgentDetailRoute() {
+  const { id = "" } = useParams();
+  return <AgentDetailPage key={id} />;
 }
 
 /** 原生浮动子窗口（bridge/float_service.py 创建）加载同一 SPA，用 ?float=1 区分渲染分支 */
@@ -47,7 +54,7 @@ export default function App() {
           <Route path="browser/:menu/:name" element={<BrowserPage />} />
           {/* 全局 Agent：定义库 + 详情对话（数据在 data/agents） */}
           <Route path="agents" element={<AgentListPage />} />
-          <Route path="agents/:id" element={<AgentDetailPage />} />
+          <Route path="agents/:id" element={<AgentDetailRoute />} />
           {/* 工作流：列表 + 节点画布编辑（数据在 data/workflows，不进 config.json） */}
           <Route path="workflows" element={<WorkflowListPage />} />
           <Route path="workflows/:id" element={<WorkflowEditorPage />} />

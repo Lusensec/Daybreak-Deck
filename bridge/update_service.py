@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.76"
+APP_VERSION = "3.1.77"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.77":
+"""
+Agent 详情页切换串态修复（发送/停止/审批状态不再串到另一个 Agent）：
+1、Agent 详情路由改为按 id 加 key（AgentDetailRoute）：切换 Agent 时重建页面组件，sending / 停止态 / 审批卡片 / 输入草稿等页面级状态随旧 Agent 一并销毁
+2、运行快照对不上时（当前 Agent 无进行中任务）主动清掉残留的 sending / stopping / approvals，不再误显示「正在调用工具并生成回复…」
+""",
     "v3.1.76":
 """
 Agent 对话超时/中止全链路修复 + 截图归档隔离（+72 行新单测）：
