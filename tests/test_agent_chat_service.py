@@ -1078,3 +1078,30 @@ def test_chat_cancel_persists_partial(profile, monkeypatch):
     assert "cancelled" in events
     with agent_chat_service._inflight_lock:
         assert "r-cancel" not in agent_chat_service._inflight
+
+
+def test_chat_error_persists_round(profile, monkeypatch):
+    """非取消类异常（超时 / 模型失败）：本轮须落盘，避免切换菜单后记录丢失。"""
+    events: list = []
+
+    def fake(data, **kwargs):
+        if kwargs.get("event_fn") is not None:
+            kwargs["event_fn"]({"event": "model_delta", "round": 1, "text": "部分正文"})
+        raise agent_service.AgentError("NODE_TIMEOUT", "Agent 节点执行超时")
+
+    monkeypatch.setattr(agent_service, "run_agent", fake)
+
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service.chat(profile["id"], "你好",
+                                request_id="r-err",
+                                event_sink=lambda e, p: events.append(e))
+    assert ei.value.code == "NODE_TIMEOUT"
+    assert "error" in events
+    # 报错轮已落盘：用户消息 + 带错误标记的助手消息
+    session = agent_chat_service.get_session(profile["id"])
+    assert session["messages"][-2]["role"] == "user"
+    assert session["messages"][-2]["content"] == "你好"
+    assert session["messages"][-1]["role"] == "assistant"
+    assert "Agent 节点执行超时" in session["messages"][-1]["content"]
+    with agent_chat_service._inflight_lock:
+        assert "r-err" not in agent_chat_service._inflight

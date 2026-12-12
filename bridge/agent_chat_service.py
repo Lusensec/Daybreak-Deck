@@ -990,6 +990,11 @@ def chat(agent_id: str, message: str, session_id: str = "",
 
     _emit("start", session_id=sid)
     cancelled = False
+    # 报错轮标记：非取消类异常（超时 / 模型失败等）先走统一落盘路径保存本轮，
+    # 再在保存后冒泡，避免「报错对话记录」在切换菜单 / 重载会话后丢失
+    errored = False
+    error_code = ""
+    error_msg = ""
     try:
         result = agent_service.run_agent(
             data,
@@ -1018,12 +1023,16 @@ def chat(agent_id: str, message: str, session_id: str = "",
             result = {"content": "", "model": "", "usage": {},
                      "truncated": False, "warnings": ["对话已停止"]}
         else:
-            _msg = e.message or str(e)
+            error_code = e.code or "AGENT_CHAT_FAILED"
+            error_msg = e.message or str(e)
             # 图片附件 + 模型侧报错时补一句定位提示（模型可能不支持图片输入）
-            if has_image_att and "image" in _msg.lower():
-                _msg = f"{_msg}（提示：当前模型可能不支持图片输入，可在 设置→AI 模型设置 勾选「支持图片输入」）"
-            _emit("error", code=e.code or "AGENT_CHAT_FAILED", message=_msg)
-            raise AgentChatError(e.code or "AGENT_CHAT_FAILED", _msg) from None
+            if has_image_att and "image" in error_msg.lower():
+                error_msg = f"{error_msg}（提示：当前模型可能不支持图片输入，可在 设置→AI 模型设置 勾选「支持图片输入」）"
+            _emit("error", code=error_code, message=error_msg)
+            # 不在此处直接冒泡：先落到下方统一会话落盘路径保存本轮，保存后再 raise
+            errored = True
+            result = {"content": "", "model": "", "usage": {},
+                     "truncated": False, "warnings": [error_msg]}
     finally:
         with _inflight_lock:
             _inflight.pop(rid, None)
@@ -1032,7 +1041,11 @@ def chat(agent_id: str, message: str, session_id: str = "",
     reply = str(result.get("content") or "").strip()
     if not reply:
         reply = "（模型没有返回内容，请重试）"
-    if cancelled:
+    if errored:
+        # 报错收尾：已流出的正文 + 错误标记落盘；未流出任何正文时只留标记
+        partial = "".join(streamed_text_parts).strip()
+        reply = f"{partial}\n\n（{error_msg}）" if partial else f"（{error_msg}）"
+    elif cancelled:
         # 取消收尾：已流出的正文 + 「（已停止）」标记落盘；未流出任何正文时只留标记
         partial = "".join(streamed_text_parts).strip()
         reply = f"{partial}\n\n（已停止）" if partial else "（已停止）"
@@ -1068,6 +1081,11 @@ def chat(agent_id: str, message: str, session_id: str = "",
     session["summary"] = summary
     session["updated_at"] = _now()
     _save_session(aid, session)
+
+    # 报错轮：本轮已落盘（用户消息 + 错误标记），随后按原语义冒泡，
+    # 调用方（RPC / 工作流）仍拿到错误码与消息；不进入记忆沉淀与 done 事件
+    if errored:
+        raise AgentChatError(error_code, error_msg) from None
 
     # 记忆自动沉淀（档案开关 auto_memory，缺省开）：轮末用模型把本轮对话中
     # 值得长期记住的信息并入该 Agent 专属记忆；只读模式与「已停止」轮次停用，失败静默跳过

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.79"
+APP_VERSION = "3.1.80"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.80":
+"""
+Agent 对话报错轮落盘（报错/超时的聊天记录不再切换菜单后丢失）：
+1、非取消类异常（超时 / 模型失败等）改为先走统一会话落盘路径保存本轮（用户消息 + 已流出正文 + 错误标记），再按原语义冒泡错误码；不进入记忆沉淀与 done 事件；报错轮收尾与取消轮对齐（已流出的正文保留，避免丢已生成的部分回复）；附新单测 test_chat_error_persists_round
+""",
     "v3.1.79":
 """
 Agent 默认超时下调（300s → 60s，档案内仍可按 Agent 自行调大）：
