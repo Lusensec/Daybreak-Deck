@@ -996,6 +996,8 @@ def chat(agent_id: str, message: str, session_id: str = "",
             timeout=timeout,
             workflow_id="",
             node_id="",
+            agent_id=aid,
+            request_id=rid,
             # 浏览器会话并入该 Agent 专属的全局浏览器标签（按 agentId 隔离）：首次调用
             # 浏览器工具时惰性创建，工作区「浏览器」面板可实时看到 Agent 的浏览，跨轮次保留
             # 页面状态；各 Agent 独立页面，互不串扰

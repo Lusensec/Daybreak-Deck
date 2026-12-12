@@ -124,11 +124,15 @@ def test_delete_agent_removes_sessions(iso_root):
     session_dir = agent_profile_service.sessions_dir(doc["id"])
     session_dir.mkdir(parents=True, exist_ok=True)
     (session_dir / "main.json").write_text("{}", encoding="utf-8")
+    shots_dir = agent_profile_service.agents_dir() / "screenshots" / doc["id"]
+    (shots_dir / "req-1").mkdir(parents=True)
+    (shots_dir / "req-1" / "agent-1.png").write_bytes(b"\x89PNG")
 
     agent_profile_service.delete_agent(doc["id"])
     with pytest.raises(agent_profile_service.AgentProfileError):
         agent_profile_service.get_agent(doc["id"])
     assert not session_dir.exists()
+    assert not shots_dir.exists()
 
 
 def test_usage_scans_workflow_nodes(iso_root):

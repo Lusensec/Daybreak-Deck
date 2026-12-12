@@ -1408,10 +1408,23 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
             }
         return {"result": value}
     if browser_name == "browser_screenshot":
-        rel = (Path("data") / "workflows" / "screenshots"
-               / _safe_segment(ctx.get("workflow_id"))
-               / _safe_segment(ctx.get("run_id"))
-               / f"agent-{int(ctx.get('step_no') or 1)}.png")
+        if ctx.get("workflow_id"):
+            rel = (Path("data") / "workflows" / "screenshots"
+                   / _safe_segment(ctx.get("workflow_id"))
+                   / _safe_segment(ctx.get("run_id"))
+                   / f"agent-{int(ctx.get('step_no') or 1)}.png")
+        elif ctx.get("agent_id"):
+            # 全局 Agent（聊天）截图：按 agent id + 请求 id 归档到独立目录，
+            # 不污染工作流截图树；request 缺失时兜底 unknown
+            rel = (Path("data") / "agents" / "screenshots"
+                   / _safe_segment(ctx.get("agent_id"))
+                   / _safe_segment(ctx.get("request_id"))
+                   / f"agent-{int(ctx.get('step_no') or 1)}.png")
+        else:
+            # 无任何身份上下文时保留旧路径（兼容既有 unknown/unknown 约定）
+            rel = (Path("data") / "workflows" / "screenshots" / "unknown"
+                   / "unknown"
+                   / f"agent-{int(ctx.get('step_no') or 1)}.png")
         target = workflow_service.project_root() / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         # 单工具超时：截图（CDP 捕获）不再占用 Agent 全部剩余时间
@@ -1736,7 +1749,8 @@ def read_workspace_file(root_path: str, relative_path: str,
 
 def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
               cancel_event=None, tab_id: str = "", workflow_id: str = "",
-              run_id: str = "", node_id: str = "", chat_fn=None, tool_runner=None,
+              run_id: str = "", node_id: str = "", agent_id: str = "",
+              request_id: str = "", chat_fn=None, tool_runner=None,
               mcp_factory=None, depth: int = 0, stack: tuple = (),
               subagent_runner=None, log_path=None, event_fn=None,
               logger=None, history=None, return_messages: bool = False,
@@ -2029,6 +2043,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     workflow_id=workflow_id,
                     run_id=run_id,
                     node_id=node_id,
+                    agent_id=agent_id,
+                    request_id=request_id,
                     chat_fn=chat_fn,
                     mcp_factory=mcp_factory,
                     depth=child_depth,
@@ -2062,7 +2078,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         content = ""
         final_model = model
         truncated = False
-        ctx = {"workflow_id": workflow_id, "run_id": run_id}
+        ctx = {"workflow_id": workflow_id, "run_id": run_id,
+               "agent_id": agent_id, "request_id": request_id}
         recent_sigs: list = []
         browser_streak = 0
 

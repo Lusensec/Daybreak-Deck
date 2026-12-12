@@ -3214,6 +3214,23 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   font-size: 11.5px; font-family: var(--font-ui); cursor: pointer;
 }
 .wf-pluginlib__nav em { font-style: normal; font-size: 10px; opacity: 0.75; }
+/* 名称过长时单行省略，避免撑宽行高把右侧徽标与下一行挤在一起 */
+.wf-pluginlib__nav > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 徽标固定宽度不被挤压，自身过长同样省略 */
+.wf-pluginlib__nav > em {
+  flex: 0 0 auto;
+  margin-left: 8px;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .wf-pluginlib__nav:hover { background: var(--panel); color: var(--text); }
 .wf-pluginlib__nav.is-active { background: var(--accent-lo); color: var(--accent); }
 .wf-pluginlib__main {

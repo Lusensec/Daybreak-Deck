@@ -10,7 +10,7 @@ import {
   History, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings,
   ShieldCheck, Sparkles, Square, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
-import { sendCommand, subscribeEvent, uploadAgentFile, genId, apiUrl, bridgeToken, type AgentUploadFile } from "../services/ws";
+import { BridgeCommandError, sendCommand, subscribeEvent, uploadAgentFile, genId, apiUrl, bridgeToken, type AgentUploadFile } from "../services/ws";
 import { useToast } from "../components/toast";
 import { confirmOpen } from "../components/ConfirmDialog";
 import { promptOpen } from "../components/PromptDialog";
@@ -953,6 +953,8 @@ export function AgentDetailPage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  // 已发出停止请求、等后端收尾：按钮立刻转圈，避免"点了没反应"的错觉
+  const [stopping, setStopping] = useState(false);
   const [chatError, setChatError] = useState("");
   const [chatMode, setChatMode] = useState<ChatMode>("manual");
   const [modeOpen, setModeOpen] = useState(false);
@@ -1589,6 +1591,7 @@ export function AgentDetailPage() {
         if (finishedRid === rid) return;
         finishedRid = rid;
         if (!isWf) setSending(false);
+        setStopping(false);
         void Promise.resolve(loadAgentRef.current())
           .finally(() => useLiveRun.getState().remove(rid));
         return;
@@ -2402,9 +2405,11 @@ export function AgentDetailPage() {
       flushStream();
       patchStream({ streaming: false });
       const msg = errText(e);
-      if (msg === "cmd agent.chat timeout") {
-        // 前端已放弃等待：主动中止后台线程，避免"界面已结束、后台仍在跑"的僵尸任务
-        void sendCommand("agent.chat.cancel", { id, request_id: requestId }, 8000).catch(() => {});
+      const errCode = e instanceof BridgeCommandError ? e.code : "";
+      // 任何异常（前端超时 / 桥接兜底超时 / 其他中断）都补发一次取消，
+      // 避免"界面已结束、后台仍在跑"的僵尸任务
+      void sendCommand("agent.chat.cancel", { id, request_id: requestId }, 8000).catch(() => {});
+      if (msg === "cmd agent.chat timeout" || errCode === "COMMAND_TIMEOUT") {
         setChatError(
           `等待 Agent 响应超时（已等待约 ${Math.round(rpcTimeoutMs / 1000)} 秒），已请求中止本轮任务。`,
         );
@@ -2427,6 +2432,7 @@ export function AgentDetailPage() {
         streamRafRef.current = null;
       }
       setSending(false);
+      setStopping(false);
       sendingLockRef.current = false;
       stopRidRef.current = "";
       // 任务结束（成功/异常）即清除应用级 in-flight 标记；离开期间结束的会由 AppShell 兜底清除
@@ -2438,13 +2444,18 @@ export function AgentDetailPage() {
   }
 
   // 「停止」进行中的对话：让后端置位取消；模型收尾后以（已停止）落盘
+  // agent.chat.cancel 只是置位取消标记，真正停下要等当前工具/模型调用返回，
+  // 所以点击后立刻切到「正在停止…」态，否则按钮看起来毫无反应。
   async function stopRun() {
+    if (stopping) return;
     const rid = stopRidRef.current || useLiveRun.getState().byAgent(id)?.request_id;
     if (!rid) return;
+    setStopping(true);
     try {
       await sendCommand("agent.chat.cancel", { id, request_id: rid }, 8000);
     } catch {
       // 请求可能刚好已结束（如点击瞬间后端刚收尾）：静默忽略
+      setStopping(false);
     }
   }
 
@@ -3665,12 +3676,16 @@ export function AgentDetailPage() {
                   {uploading ? <Loader2 size={14} className="spin" /> : <Paperclip size={15} />}
                 </button>
                 <button
-                  className="agents-chat__send"
+                  className={"agents-chat__send" + (sending && stopping ? " is-stopping" : "")}
                   onClick={() => (sending ? void stopRun() : void send())}
-                  disabled={!sending && (uploading || !input.trim() || isFloatWindow)}
-                  title={sending ? "停止" : "发送"}
+                  disabled={sending ? stopping : (uploading || !input.trim() || isFloatWindow)}
+                  title={sending ? (stopping ? "正在停止…" : "停止") : "发送"}
                 >
-                  {sending ? <Square size={14} fill="currentColor" /> : <ArrowUp size={16} />}
+                  {sending
+                    ? (stopping
+                      ? <Loader2 size={14} className="spin" />
+                      : <Square size={14} fill="currentColor" />)
+                    : <ArrowUp size={16} />}
                 </button>
               </div>
               {modeOpen ? (

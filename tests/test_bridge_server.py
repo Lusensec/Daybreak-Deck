@@ -76,6 +76,43 @@ def test_bus_broadcast_reaches_subscribers():
     assert q.qsize() == 0  # 退订后不再收到
 
 
+def test_bus_timeout_returns_command_timeout_and_fires_hook():
+    """桥接兜底超时：Python 3.10 的 concurrent.futures.TimeoutError 也必须被捕获。"""
+    import asyncio
+
+    bus = BridgeBus()
+    fired: list[dict] = []
+
+    async def slow(payload, _ws):
+        await asyncio.sleep(5)
+        return {}
+
+    bus.register("t.slow", slow)
+    bus.set_timeout_hook("t.slow", lambda p: fired.append(dict(p)))
+
+    with pytest.raises(BridgeError) as ei:
+        bus.call("t.slow", {"x": 1}, timeout=0.1)
+    assert ei.value.code == "COMMAND_TIMEOUT"
+    assert ei.value.message  # 非空，前端可读
+    assert fired == [{"x": 1}]  # 业务侧收到超时通知（用于真正中止后台任务）
+
+
+def test_http_rpc_internal_message_never_empty(server: str):
+    """空 str 的异常（如 TimeoutError()）也必须回可读 message，不能只回 INTERNAL。"""
+    import concurrent.futures
+
+    bus = _server_bus[0]
+
+    async def blank(_p, _ws):
+        raise concurrent.futures.TimeoutError()
+
+    bus.register("t.blank", blank)
+    status, body = _rpc(server, "t.blank", {})
+    assert status == 200
+    assert body["payload"]["code"] == "INTERNAL"
+    assert body["payload"]["message"] == "TimeoutError"
+
+
 # --------------------------------------------------------------------------- http
 
 @pytest.fixture()

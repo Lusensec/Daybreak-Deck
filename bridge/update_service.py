@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.75"
+APP_VERSION = "3.1.76"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.76":
+"""
+Agent 对话超时/中止全链路修复 + 截图归档隔离（+72 行新单测）：
+1、桥接层（server.py）：agent.chat / workflow.agent.chat 兜底超时单独放宽到 3600s（原来 600s 会先于前端预算切掉进行中的对话）；超时改为 COMMAND_TIMEOUT 可读错误码，并通过新增的 set_timeout_hook 机制通知业务侧真正中止后台任务（agent_chat_service.cancel / workflow_agent_service.cancel，避免界面已结束、后台仍在操作浏览器）；修复 Python 3.10 下 concurrent.futures.TimeoutError 漏捕导致的空消息 INTERNAL（同时记 warning traceback，空异常回类名兜底）
+2、browser_screenshot 归档隔离：全局 Agent 聊天截图改按 agent_id + request_id 存 data/agents/screenshots/（不再塞进工作流截图树），工作流路径优先、无身份兜底 unknown；删除 Agent 时一并清理其截图目录
+3、前端：Agent 对话「停止」请求发出后发送按钮进入 is-stopping 态（转圈 + 半透明）；Skill 库导航项悬停显示名称与分类/来源
+""",
     "v3.1.75":
 """
 首页「加入首页」引用卡片排序误报修复 + 富输入框多行粘贴行序颠倒修复：

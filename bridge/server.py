@@ -23,7 +23,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
+import logging
 import queue
 import re
 import threading
@@ -36,7 +38,15 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 MAX_BODY_BYTES = 8 * 1024 * 1024  # 请求体上限（工具网格/菜单树等大对象留足余量）
 CALL_TIMEOUT_S = 600.0            # 单条命令兜底超时（前端另有自己的预算，这里只防线程永久挂住）
+# 长耗时命令单独放宽：只为防线程永久挂住，必须大于「Agent 自身预算 + 审批等待」与前端等待上限，
+# 否则桥接会先于前端切断，表现为对话跑到一半被中断
+COMMAND_TIMEOUTS = {
+    "agent.chat": 3600.0,
+    "workflow.agent.chat": 3600.0,
+}
 SSE_HEARTBEAT_S = 15.0            # SSE 心跳（防中间层/浏览器判定空闲断连）
+
+_log = logging.getLogger("daybreak.bridge")
 
 # 工具图标文件名白名单：uuid + 图片扩展名（只允许裸文件名，防目录穿越）
 _ICON_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.(?:png|jpe?g|webp|gif|bmp|ico)$", re.IGNORECASE)
@@ -47,6 +57,7 @@ E_FRAME_TOO_LARGE = "FRAME_TOO_LARGE"
 E_INTERNAL = "INTERNAL"
 E_NOT_FOUND = "NOT_FOUND"
 E_BUSY = "BRIDGE_BUSY"
+E_TIMEOUT = "COMMAND_TIMEOUT"
 
 # 高频/长事务窗口几何命令：不参与串行锁（顶栏拖拽 60fps 连发，排队会让拖动变卡；
 # 浮动窗口创建/拖动会阻塞到用户松手，绝不能占住全局写锁）
@@ -89,11 +100,26 @@ class BridgeBus:
         # 写操作（菜单/设置/快捷键）串行化：旧架构靠「单连接 FIFO」天然串行，
         # 换 HTTP 后每请求独立线程，必须显式加锁否则 config.json 并发写会互相覆盖。
         self._serial = threading.RLock()
+        # 超时回调：命令在桥接层触发兜底超时时，通知业务侧真正中止后台任务
+        self._timeout_hooks: Dict[str, Callable] = {}
 
     # ---- 注册 / 生命周期 ----
     def register(self, type_name: str, handler: Callable) -> None:
         """handler(payload, _ws) -> dict（async）。第二参数为兼容旧签名保留，恒为 None。"""
         self._handlers[type_name] = handler
+
+    def set_timeout_hook(self, type_name: str, fn: Callable) -> None:
+        """注册命令超时回调：fn(payload)，在 HTTP 线程同步执行，内部异常被忽略。"""
+        self._timeout_hooks[type_name] = fn
+
+    def _fire_timeout_hook(self, type_name: str, payload: dict) -> None:
+        fn = self._timeout_hooks.get(type_name)
+        if fn is None:
+            return
+        try:
+            fn(payload or {})
+        except Exception:  # noqa: BLE001 —— 超时收尾失败不能盖住原始超时错误
+            pass
 
     def has(self, type_name: str) -> bool:
         return type_name in self._handlers
@@ -114,24 +140,32 @@ class BridgeBus:
         self._loop_thread = t
 
     # ---- 请求-响应（同步，供 HTTP 线程调用）----
-    def call(self, type_name: str, payload: dict, timeout: float = CALL_TIMEOUT_S) -> dict:
+    def call(self, type_name: str, payload: dict,
+             timeout: Optional[float] = None) -> dict:
         handler = self._handlers.get(type_name)
         if handler is None:
             raise BridgeError(E_NOT_FOUND, f"unknown type {type_name}")
         self.start_loop()
         coro = handler(payload if isinstance(payload, dict) else {}, None)
+        if timeout is None:
+            timeout = COMMAND_TIMEOUTS.get(type_name, CALL_TIMEOUT_S)
         if type_name in UNTETHERED_COMMANDS:
-            return self._await(coro, timeout)
+            return self._await(coro, timeout, type_name, payload)
         with self._serial:
-            return self._await(coro, timeout)
+            return self._await(coro, timeout, type_name, payload)
 
-    def _await(self, coro, timeout: float) -> dict:
+    def _await(self, coro, timeout: float, type_name: str = "",
+               payload: Optional[dict] = None) -> dict:
         fut = asyncio.run_coroutine_threadsafe(coro, self._loop)  # type: ignore[arg-type]
         try:
             result = fut.result(timeout)
-        except TimeoutError:
+        # Python 3.10 的 concurrent.futures.TimeoutError 与内建 TimeoutError 不是同一个类，
+        # 只写 TimeoutError 会漏捕并冒泡成空消息的 INTERNAL（前端只显示「INTERNAL」）
+        except (TimeoutError, concurrent.futures.TimeoutError):
             fut.cancel()
-            raise BridgeError(E_INTERNAL, f"command timeout after {timeout:.0f}s")
+            self._fire_timeout_hook(type_name, payload or {})
+            raise BridgeError(
+                E_TIMEOUT, f"命令执行超时：等待 {timeout:.0f} 秒仍未完成") from None
         return result if isinstance(result, dict) else {}
 
     # ---- 事件广播（SSE）----
@@ -254,8 +288,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"v": 1, "id": req_id, "type": "err",
                              "payload": {"code": e.code, "message": e.message}})
         except Exception as e:  # noqa: BLE001 —— 任何 handler 异常都回结构化错误
+            # 记录 traceback：此前静默吞掉会让「空消息 INTERNAL」无法定位
+            _log.warning("RPC %s 处理失败", mtype, exc_info=True)
             self._send_json({"v": 1, "id": req_id, "type": "err",
-                             "payload": {"code": E_INTERNAL, "message": str(e)}})
+                             "payload": {"code": E_INTERNAL,
+                                         # 异常 str 可能为空（如 TimeoutError()），兜底类名
+                                         "message": str(e) or e.__class__.__name__}})
 
     # ---- 画布 Agent 附件上传 ----
     def _serve_agent_upload(self) -> None:

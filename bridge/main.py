@@ -502,6 +502,16 @@ def _register_builtin_commands() -> None:
 
     _bus.register("workflow.agent.cancel", _workflow_agent_cancel)
     _bus.register("workflow.agent.chat", _workflow_agent_chat)
+
+    def _workflow_agent_chat_timeout(p: dict) -> None:
+        # 桥接层兜底超时：真正置位取消事件，避免界面已结束、后台仍在操作浏览器
+        try:
+            workflow_agent_service.cancel(
+                str(p.get("request_id", "")), str(p.get("id", "")))
+        except Exception:  # noqa: BLE001 —— 超时收尾失败不影响错误返回
+            pass
+
+    _bus.set_timeout_hook("workflow.agent.chat", _workflow_agent_chat_timeout)
     _bus.register("workflow.agent.config", _workflow_agent_config)
     _bus.register("workflow.agent.apply", _workflow_agent_apply)
     _bus.register("workflow.agent.undo", _workflow_agent_undo)
@@ -637,6 +647,16 @@ def _register_builtin_commands() -> None:
     _bus.register("agent.usage", _agent_usage)
     _bus.register("agent.usage.stats", _agent_usage_stats)
     _bus.register("agent.chat", _agent_chat)
+
+    def _agent_chat_timeout(p: dict) -> None:
+        # 桥接层兜底超时：真正置位取消事件，避免界面已结束、后台仍在操作浏览器
+        try:
+            agent_chat_service.cancel(
+                str(p.get("request_id", "")), str(p.get("id", "")))
+        except Exception:  # noqa: BLE001 —— 超时收尾失败不影响错误返回
+            pass
+
+    _bus.set_timeout_hook("agent.chat", _agent_chat_timeout)
     _bus.register("agent.session", _agent_session)
     _bus.register("agent.sessions.list", _agent_sessions_list)
     _bus.register("agent.session.reset", _agent_session_reset)

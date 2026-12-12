@@ -1606,6 +1606,12 @@ body.agents-resizing {
   cursor: default;
 }
 
+/* 停止请求已发出、等后端收尾：转圈 + 半透明，明确"已点到、正在停" */
+.agents-chat__send.is-stopping {
+  opacity: 0.8;
+  cursor: progress;
+}
+
 /* 聊天输入栏「AI 优化」按钮：优化这条要发送的消息提示词 */
 .agents-chat__optimize {
   display: inline-flex;

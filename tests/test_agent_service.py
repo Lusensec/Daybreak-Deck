@@ -885,6 +885,41 @@ def test_agent_browser_screenshot_returns_absolute_path(iso_root, monkeypatch):
     assert "无需搜索" in out["note"]
 
 
+def test_agent_browser_screenshot_global_agent_path(iso_root, monkeypatch):
+    """全局 Agent（无 workflow 上下文）截图按 agent_id + request_id 归档。"""
+    def _shot(tab_id, path, timeout=30, full_page=False, cancel_event=None):
+        Path(path).write_bytes(b"\x89PNG")
+        return {"path": path}
+
+    monkeypatch.setattr(agent_service.browser_automation, "screenshot", _shot)
+    ctx = {"workflow_id": "", "run_id": "", "agent_id": "ag-1",
+           "request_id": "req-9", "step_no": 2}
+    out = agent_service._run_browser_tool(
+        "browser_screenshot", {}, 10, None, "tab-1", ctx)
+    assert Path(out["path"]).is_file()
+    assert out["relative_path"] == "data/agents/screenshots/ag-1/req-9/agent-2.png"
+
+    # workflow_id 优先：同时存在时仍走工作流路径
+    ctx.update(workflow_id="wf-x", run_id="run-x")
+    out = agent_service._run_browser_tool(
+        "browser_screenshot", {}, 10, None, "tab-1", ctx)
+    assert out["relative_path"] == (
+        "data/workflows/screenshots/wf-x/run-x/agent-2.png")
+
+
+def test_agent_browser_screenshot_no_identity_falls_back_unknown(iso_root, monkeypatch):
+    """完全无身份上下文时保留旧路径 workflows/screenshots/unknown/unknown。"""
+    def _shot(tab_id, path, timeout=30, full_page=False, cancel_event=None):
+        Path(path).write_bytes(b"\x89PNG")
+        return {"path": path}
+
+    monkeypatch.setattr(agent_service.browser_automation, "screenshot", _shot)
+    out = agent_service._run_browser_tool(
+        "browser_screenshot", {}, 10, None, "tab-1", {"step_no": 1})
+    assert out["relative_path"] == (
+        "data/workflows/screenshots/unknown/unknown/agent-1.png")
+
+
 def test_agent_browser_extract_caps_tool_timeout(iso_root, monkeypatch):
     """browser_extract 的单工具超时：remaining 大于上限时钳到 _BROWSER_TOOL_TIMEOUT_MAX。"""
     captured = {}

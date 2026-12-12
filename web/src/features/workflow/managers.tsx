@@ -755,6 +755,7 @@ export function SkillLibraryModal({
                   <button
                     key={skill.id}
                     className={`wf-pluginlib__nav${!draft?.create && draft?.id === skill.id ? " is-active" : ""}`}
+                    title={`${skill.name}${skill.market ? "（社区）" : skill.category ? `（${skill.category}）` : ""}`}
                     onClick={() => void selectSkill(skill)}
                   >
                     <span>{skill.name}</span>

@@ -46,6 +46,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -369,6 +370,8 @@ def delete_agent(agent_id: str) -> dict:
     if not path.is_file():
         raise AgentProfileError("AGENT_NOT_FOUND", f"Agent 不存在：{aid}")
     path.unlink()
+    # 全局 Agent 聊天的 browser_screenshot 归档在 data/agents/screenshots/<aid>，一并清理
+    shutil.rmtree(agents_dir() / "screenshots" / aid, ignore_errors=True)
     folder = sessions_dir(aid)
     if folder.is_dir():
         for item in folder.glob("*.json"):
