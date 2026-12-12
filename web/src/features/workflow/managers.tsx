@@ -976,6 +976,7 @@ export const AGENT_BROWSER_TOOLS: { name: string; label: string }[] = [
   { name: "browser_extract", label: "提取内容" },
   { name: "browser_js", label: "执行 JS" },
   { name: "browser_screenshot", label: "页面截图" },
+  { name: "browser_pick", label: "选取元素" },
 ];
 
 /** 插件工具选择器：搜索 + 按插件分组的可多选弹层，避免把所有插件铺在表单里 */

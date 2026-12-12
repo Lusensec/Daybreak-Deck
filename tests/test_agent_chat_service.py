@@ -14,6 +14,7 @@ import json
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 import pytest
@@ -1105,3 +1106,131 @@ def test_chat_error_persists_round(profile, monkeypatch):
     assert "Agent 节点执行超时" in session["messages"][-1]["content"]
     with agent_chat_service._inflight_lock:
         assert "r-err" not in agent_chat_service._inflight
+
+
+# ============================ 排队发送 / 插入发送 ============================
+
+def _fake_turn(monkeypatch, calls: list, replies=None):
+    def fake(agent_id, message, session_id="", options=None, attachments=None,
+             context=None, skills=None, context_files=None, request_id="",
+             event_sink=None):
+        calls.append({"message": message, "request_id": request_id})
+        return {"reply": (replies or {}).get(message, "ok"), "session_id": session_id or "main"}
+    monkeypatch.setattr(agent_chat_service, "_chat_turn", fake)
+
+
+def test_chat_rejects_concurrent_when_busy(profile):
+    """同会话已有运行中任务时，裸 chat() 报 SESSION_BUSY（并发必须走 enqueue）。"""
+    aid = profile["id"]
+    key = agent_chat_service._session_key(aid, "main")
+    with agent_chat_service._queue_lock:
+        agent_chat_service._busy_sessions[key] = "r-running"
+    try:
+        with pytest.raises(agent_chat_service.AgentChatError) as ei:
+            agent_chat_service.chat(aid, "第二条")
+        assert ei.value.code == "AGENT_CHAT_SESSION_BUSY"
+    finally:
+        with agent_chat_service._queue_lock:
+            agent_chat_service._busy_sessions.pop(key, None)
+
+
+def test_enqueue_queues_front_and_position_while_busy(profile, monkeypatch):
+    """busy 期间 enqueue 入队：FIFO + front 插队 + queue_list/queue_remove。"""
+    calls: list = []
+    _fake_turn(monkeypatch, calls)
+    aid = profile["id"]
+    key = agent_chat_service._session_key(aid, "main")
+    with agent_chat_service._queue_lock:
+        agent_chat_service._busy_sessions[key] = "r-running"
+    try:
+        r1 = agent_chat_service.enqueue(aid, "A")
+        r2 = agent_chat_service.enqueue(aid, "B")
+        r3 = agent_chat_service.enqueue(aid, "C", front=True)
+        assert [r1["position"], r2["position"], r3["position"]] == [1, 2, 1]
+        assert not any(r["auto_started"] for r in (r1, r2, r3))
+
+        st = agent_chat_service.queue_list(aid)
+        assert st["running_request_id"] == "r-running"
+        assert [it["preview"] for it in st["queue"]] == ["C", "A", "B"]
+
+        # 移除中间项 A
+        agent_chat_service.queue_remove(aid, r1["request_id"])
+        assert [it["preview"] for it in
+                agent_chat_service.queue_list(aid)["queue"]] == ["C", "B"]
+
+        # 移除不存在的 → QUEUE_NOT_FOUND
+        with pytest.raises(agent_chat_service.AgentChatError) as ei:
+            agent_chat_service.queue_remove(aid, "ghost")
+        assert ei.value.code == "AGENT_CHAT_QUEUE_NOT_FOUND"
+
+        # 接力顺序：C → B（A 已被移除）
+        agent_chat_service._relay_queue(key, None)
+        assert [c["message"] for c in calls] == ["C", "B"]
+        assert agent_chat_service._session_queues.get(key) is None or \
+            len(agent_chat_service._session_queues.get(key) or []) == 0
+    finally:
+        with agent_chat_service._queue_lock:
+            agent_chat_service._busy_sessions.pop(key, None)
+            agent_chat_service._session_queues.pop(key, None)
+
+
+class _InlineThread:
+    """enqueue 自动启动线程改为同步内联执行（测试确定性）。"""
+    def __init__(self, target=None, args=(), daemon=False, name=None):
+        self._fire = lambda: target(*args)
+
+    def start(self):
+        self._fire()
+
+
+def test_enqueue_auto_starts_when_idle(profile, monkeypatch):
+    """空闲会话 enqueue → 自动启动执行并清理 busy 标记。"""
+    calls: list = []
+    _fake_turn(monkeypatch, calls)
+    monkeypatch.setattr(agent_chat_service.threading, "Thread", _InlineThread)
+
+    r1 = agent_chat_service.enqueue(profile["id"], "第一条")
+    assert r1["auto_started"] is True and r1["position"] == 1
+    # 内联执行完：_chat_turn 已被调用、busy 已清理、队列空
+    assert [c["message"] for c in calls] == ["第一条"]
+    key = agent_chat_service._session_key(profile["id"], "main")
+    with agent_chat_service._queue_lock:
+        assert key not in agent_chat_service._busy_sessions
+
+
+def test_relay_continues_after_item_error(profile, monkeypatch):
+    """接力队列：单项失败（异常）不阻塞后续队列项。"""
+    aid = profile["id"]
+    key = agent_chat_service._session_key(aid, "main")
+    done: list = []
+
+    def flaky(agent_id, message, *args, **_kw):
+        if message == "坏":
+            raise agent_chat_service.AgentChatError("AGENT_CHAT_FAILED", "炸了")
+        done.append(message)
+        return {"reply": "ok", "session_id": "main"}
+
+    monkeypatch.setattr(agent_chat_service, "_chat_turn", flaky)
+    with agent_chat_service._queue_lock:
+        agent_chat_service._busy_sessions[key] = "r-running"
+        agent_chat_service._session_queues[key] = deque(
+            [
+                {"request_id": "q1", "agent_id": aid, "message": "坏",
+                 "session_id": "main"},
+                {"request_id": "q2", "agent_id": aid, "message": "好",
+                 "session_id": "main"},
+            ])
+    try:
+        agent_chat_service._relay_queue(key, None)
+    finally:
+        with agent_chat_service._queue_lock:
+            agent_chat_service._busy_sessions.pop(key, None)
+            agent_chat_service._session_queues.pop(key, None)
+    assert done == ["好"]
+
+
+def test_enqueue_rejects_empty_message(profile):
+    """入队前置校验：空消息 / 超长在进入队列前报错。"""
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service.enqueue(profile["id"], "   ")
+    assert ei.value.code == "AGENT_CHAT_MESSAGE_EMPTY"

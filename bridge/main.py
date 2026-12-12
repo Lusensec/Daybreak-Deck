@@ -612,6 +612,43 @@ def _register_builtin_commands() -> None:
                 agent_chat_service.AgentChatError) as e:
             raise BridgeError(e.code, e.message) from None
 
+    def _chat_sink(event: str, payload: dict) -> None:
+        """agent.chat.* 事件广播（排队任务的自动接力/自动启动也走同一事件流）。"""
+        _bus.emit(f"agent.chat.{event}", payload)
+
+    async def _agent_chat_enqueue(p, _ws) -> dict:
+        # 入队即返回（不阻塞 RPC）；会话空闲时后台线程自动启动该任务并接力队列
+        try:
+            return await asyncio.to_thread(
+                agent_chat_service.enqueue,
+                str(p.get("id", "")),
+                str(p.get("message", "")),
+                str(p.get("session_id", "")),
+                p.get("options"),
+                p.get("attachments"),
+                p.get("context"),
+                p.get("skills"),
+                p.get("context_files"),
+                str(p.get("request_id") or uuid.uuid4().hex),
+                bool(p.get("front", False)),
+                _chat_sink,
+            )
+        except (agent_profile_service.AgentProfileError,
+                agent_chat_service.AgentChatError) as e:
+            raise BridgeError(e.code, e.message) from None
+
+    async def _agent_chat_queue_list(p, _ws) -> dict:
+        return {"queue": await asyncio.to_thread(
+            _agent_call, agent_chat_service.queue_list,
+            str(p.get("id", "")), str(p.get("session_id", "")),
+            p.get("context"))}
+
+    async def _agent_chat_queue_remove(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _agent_call, agent_chat_service.queue_remove,
+            str(p.get("id", "")), str(p.get("request_id", "")),
+            str(p.get("session_id", "")), p.get("context"))
+
     async def _agent_session(p, _ws) -> dict:
         return await asyncio.to_thread(
             _agent_call, agent_chat_service.get_session,
@@ -647,6 +684,9 @@ def _register_builtin_commands() -> None:
     _bus.register("agent.usage", _agent_usage)
     _bus.register("agent.usage.stats", _agent_usage_stats)
     _bus.register("agent.chat", _agent_chat)
+    _bus.register("agent.chat.enqueue", _agent_chat_enqueue)
+    _bus.register("agent.chat.queue.list", _agent_chat_queue_list)
+    _bus.register("agent.chat.queue.remove", _agent_chat_queue_remove)
 
     def _agent_chat_timeout(p: dict) -> None:
         # 桥接层兜底超时：真正置位取消事件，避免界面已结束、后台仍在操作浏览器

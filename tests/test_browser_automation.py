@@ -349,3 +349,118 @@ def test_wait_element_cancel_event_raises_immediately(monkeypatch):
         ba.wait_element("t1", "#a", timeout=5, cancel_event=cancel_event)
     assert e.value.code == "NODE_CANCELLED"
     assert "t1" in e.value.message
+
+
+# ============================ 选择器诊断 / 坐标点击 / iframe 提取 ============================
+
+def test_wait_element_timeout_includes_diagnostics(monkeypatch):
+    """ELEMENT_TIMEOUT 报错附带页面诊断（readyState / iframe 数 / 候选节点）。"""
+    calls = {"poll": 0}
+
+    def _fake_eval(tab_id, script, timeout=30):
+        if "readyState" in script:  # 诊断脚本
+            return {
+                "ready": "complete",
+                "iframes": 2,
+                "hits": 5,
+                "candidates": [{
+                    "tag": "img", "cls": "item-thumb", "w": 96, "h": 96,
+                    "inViewport": False,
+                }],
+            }
+        calls["poll"] += 1
+        return None  # 轮询始终未命中 → 走超时
+
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    monkeypatch.setattr(ba, "eval_js", _fake_eval)
+    with pytest.raises(ba.BrowserAutomationError) as ei:
+        ba.wait_element("t1", ".img-container", timeout=1, interval=0.1)
+    msg = ei.value.message
+    assert ei.value.code == "ELEMENT_TIMEOUT"
+    assert "诊断" in msg
+    assert "iframe" in msg          # iframe 数提示
+    assert "item-thumb" in msg     # 候选节点
+    assert "视口外" in msg or "零尺寸" in msg  # 候选不可见的定性提示
+
+
+def test_wait_element_timeout_distinguishes_invisible(monkeypatch):
+    """命中但不可见 → 超时提示「已找到但不可见」而非「未找到」。"""
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    # 轮询脚本（含 getComputedStyle）返回命中但不可见；诊断脚本返回 None（静默）
+    monkeypatch.setattr(
+        ba, "eval_js",
+        lambda *_a, **_kw: (
+            {"found": True, "visible": False}
+            if "getComputedStyle" in _a[1] else None))
+    with pytest.raises(ba.BrowserAutomationError) as ei:
+        ba.wait_element("t1", "#ghost", timeout=1, interval=0.1)
+    assert "已找到但不可见" in ei.value.message
+
+
+def test_click_xy_dispatches_cdp_at_coordinates(monkeypatch):
+    """xy 坐标点击：不发选择器查询，直接 CDP 鼠标事件打坐标。"""
+    captured = []
+
+    def _fake_cdp(tab_id, method, params=None, timeout=30, **_kw):
+        captured.append((method, params))
+        return {}
+
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    monkeypatch.setattr(ba, "call_cdp", _fake_cdp)
+
+    out = ba.click("t1", "", xy=(10.0, 20.5))
+    assert out == {"clicked": True, "mode": "cdp", "x": 10.0, "y": 20.5}
+    assert [m for m, _ in captured] == [
+        "Input.dispatchMouseEvent", "Input.dispatchMouseEvent"]
+    assert all(p["type"] in ("mousePressed", "mouseReleased") for _, p in captured)
+    assert all(p["x"] == 10.0 and p["y"] == 20.5 for _, p in captured)
+
+
+def test_extract_returns_rect_and_supports_iframes(monkeypatch):
+    """extract 返回包围盒 rect；in_iframes=True 时脚本带 iframe 回退查找。"""
+    scripts = []
+
+    def _fake_eval(tab_id, script, timeout=30):
+        scripts.append(script)
+        if "getBoundingClientRect" in script:  # 包围盒脚本
+            return {"x": 5, "y": 6, "width": 100, "height": 40}
+        return "hello"  # 值提取脚本
+
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    monkeypatch.setattr(ba, "wait_element", lambda *_a, **_kw: {"found": True})
+    monkeypatch.setattr(ba, "eval_js", _fake_eval)
+
+    out = ba.extract("t1", "#a", in_iframes=True)
+    assert out["value"] == "hello"
+    assert out["rect"] == {"x": 5, "y": 6, "width": 100, "height": 40}
+    # 顶层未命中 → 进入 iframe 查找的脚本确实被执行过
+    assert any("contentDocument" in s for s in scripts)
+
+    scripts.clear()
+    out2 = ba.extract("t1", "#a")
+    assert not any("contentDocument" in s for s in scripts)  # 默认不开 iframe
+    assert out2["value"] == "hello"
+
+
+def test_pick_elements_returns_viewport_items(monkeypatch):
+    """pick_elements：视口内可点击元素编号清单；query/limit 透传进脚本。"""
+    scripts = []
+
+    def _fake_eval(tab_id, script, timeout=30):
+        scripts.append(script)
+        return [
+            {"i": 1, "tag": "a", "text": "图文", "cls": "tab-item",
+             "x": 100, "y": 200, "w": 40, "h": 24},
+        ]
+
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    monkeypatch.setattr(ba, "eval_js", _fake_eval)
+    out = ba.pick_elements("t1", "图文", limit=30)
+    assert out[0]["i"] == 1 and out[0]["x"] == 100
+    # query 与 limit 确实进入脚本（过滤与上限生效）
+    assert "图文" in scripts[0]
+    assert "30" in scripts[0]
+    # 返回非 list 时兜底为空
+    monkeypatch.setattr(ba, "eval_js", lambda *_a, **_kw: None)
+    assert ba.pick_elements("t1") == []
+

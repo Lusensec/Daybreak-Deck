@@ -134,9 +134,9 @@ _BROWSER_TOOLS = {
         "required": ["url"],
     },
     "browser_wait": {
-        "description": "等待页面元素出现并可见；到 timeout 仍不满足则失败（ELEMENT_TIMEOUT）。"
-                       "失败后请勿原样重试：先 browser_screenshot 观察页面状态，"
-                       "再更换选择器或缩短等待时间",
+        "description": "等待页面元素出现并可见；到 timeout 仍不满足则失败（ELEMENT_TIMEOUT），"
+                       "报错附带页面诊断（加载状态 / iframe 数 / 相似候选节点），据此换策略，"
+                       "勿原样重试",
         "properties": {
             "selector": {"type": "string", "description": "CSS 选择器"},
             "visible": {"type": "boolean", "description": "是否要求元素可见",
@@ -150,13 +150,18 @@ _BROWSER_TOOLS = {
         "required": ["selector"],
     },
     "browser_click": {
-        "description": "点击页面元素",
+        "description": "点击页面元素；选择器不可靠时可用 x/y 按视口坐标直接点击"
+                       "（坐标可取自 browser_extract 返回的 rect）",
         "properties": {
-            "selector": {"type": "string", "description": "CSS 选择器"},
+            "selector": {"type": "string", "description": "CSS 选择器（指定 x/y 时不使用）"},
             "use_cdp": {"type": "boolean", "description": "是否使用真实鼠标事件",
                         "default": False},
+            "x": {"type": "number",
+                  "description": "点击 X 坐标（视口 CSS 像素，与 browser_extract 的 rect 同基准；"
+                                 "页面滚动后坐标失效，需点击前即时提取）；与 y 同时提供时直接坐标点击"},
+            "y": {"type": "number", "description": "点击 Y 坐标（视口 CSS 像素）"},
         },
-        "required": ["selector"],
+        "required": [],
     },
     "browser_input": {
         "description": "聚焦并清空元素后输入文本",
@@ -167,12 +172,18 @@ _BROWSER_TOOLS = {
         "required": ["selector", "text"],
     },
     "browser_extract": {
-        "description": "提取元素文本 / 属性 / 内部 HTML",
+        "description": "提取元素文本 / 属性 / 内部 HTML，并返回包围盒 rect（视口坐标，"
+                       "可直接用于 browser_click 的 x/y 坐标点击）；"
+                       "in_iframes=true 时顶层未命中会继续在同源 iframe 内查找",
         "properties": {
             "selector": {"type": "string", "description": "CSS 选择器"},
             "mode": {"type": "string", "enum": ["text", "attr", "html"],
                      "description": "提取模式，默认 text"},
             "attr": {"type": "string", "description": "mode=attr 时的属性名"},
+            "in_iframes": {"type": "boolean",
+                           "description": "顶层文档未命中时继续在各同源 iframe 内查找"
+                                          "（跨源 iframe 无法访问，自动跳过）",
+                           "default": False},
         },
         "required": ["selector"],
     },
@@ -182,6 +193,17 @@ _BROWSER_TOOLS = {
             "script": {"type": "string", "description": "要执行的 JavaScript"},
         },
         "required": ["script"],
+    },
+    "browser_pick": {
+        "description": "枚举当前视口内可点击元素（编号 + 文本/类名 + 中心坐标 x/y）。"
+                       "选中的编号可用其 x/y 传给 browser_click 完成点击；"
+                       "选择器写不出来（动态列表、hash 类名）时用它定位目标",
+        "properties": {
+            "query": {"type": "string",
+                      "description": "可选关键词：按 文本/alt/aria-label/标题/类名 过滤候选"
+                                     "（不区分大小写）；留空返回视口内前 50 个可点击元素"},
+        },
+        "required": [],
     },
     "browser_screenshot": {
         "description": "对当前页面截图并保存为 PNG，返回绝对路径 path；"
@@ -1356,6 +1378,59 @@ def _clamp_subagent_timeout(tool_timeout: float, configured) -> float:
     return min(float(tool_timeout), value, _SUBAGENT_TIMEOUT_MAX)
 
 
+def _screenshot_image_part(path, max_width: int = 1024, max_kb: int = 256):
+    """把截图压成小体积 JPEG data-url（供视觉模型看页面，控制 token 成本）。
+
+    宽度 ≤max_width、质量 80/60/45 逐级降档，45 仍超限再降到 768 宽；
+    任何异常（Pillow 缺失 / 文件不可读）返回 None，调用方回退为纯路径语义。"""
+    import base64
+    import io
+    try:
+        from PIL import Image
+        img = Image.open(Path(path)).convert("RGB")
+        if img.width > max_width:
+            ratio = max_width / img.width
+            img = img.resize((max_width, max(1, int(img.height * ratio))),
+                             Image.LANCZOS)
+        data = b""
+        for quality in (80, 60, 45):
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=quality)
+            data = buf.getvalue()
+            if len(data) <= max_kb * 1024:
+                break
+        if len(data) > max_kb * 1024:
+            small_w = min(768, img.width)
+            buf = io.BytesIO()
+            img.resize((small_w, max(1, int(img.height * small_w / img.width))),
+                       Image.LANCZOS).save(buf, format="JPEG", quality=45)
+            data = buf.getvalue()
+        return f"data:image/jpeg;base64,{base64.b64encode(data).decode('ascii')}"
+    except Exception:  # noqa: BLE001 —— 视觉回传失败不得影响截图工具本身
+        return None
+
+
+def _tool_observation_content(entry: dict, result, observation: str,
+                              vision_enabled: bool) -> "str | list":
+    """tool observation 的 messages content：
+
+    视觉模型 + 截图工具 → 文本 + 压缩图像 part（列表 content），让模型"看见"页面；
+    其余（非视觉模型 / 图像压缩失败）保持纯文本 observation。
+    端点不支持 tool 消息带图时该轮模型调用会失败并中止本轮，下一轮由模型能力
+    开关（vision）决定重试，无需 run 内降级状态。"""
+    if (vision_enabled
+            and entry.get("kind") == "browser"
+            and entry.get("browser") == "browser_screenshot"
+            and isinstance(result, dict) and str(result.get("path") or "")):
+        part_url = _screenshot_image_part(result["path"])
+        if part_url:
+            return [
+                {"type": "text", "text": observation},
+                {"type": "image_url", "image_url": {"url": part_url}},
+            ]
+    return observation
+
+
 def _run_browser_tool(browser_name: str, args: dict, remaining: float,
                       cancel_event, tab_id: str, ctx: dict):
     """执行浏览器工具；错误抛异常，由上层转成 error observation。"""
@@ -1375,7 +1450,7 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         selector = _require_str(args, "selector")
         visible = args.get("visible")
         visible = True if visible is None else bool(visible)
-        # 模型可指定等待时长：默认 30s / 上限 120s，再按 Agent 剩余时间钳位；
+        # 模型可指定等待时长：默认 10s / 上限 120s，再按 Agent 剩余时间钳位；
         # 等不到就快速失败（ELEMENT_TIMEOUT），让模型换策略而非空转烧预算
         raw_wait = args.get("timeout")
         try:
@@ -1389,9 +1464,22 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
             cancel_event=cancel_event)
         return {"found": True, "selector": selector, "timeout": timeout}
     if browser_name == "browser_click":
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        # 坐标模式：x/y 同时提供时走 CDP 视口坐标点击，绕过（可能不可靠的）选择器
+        xy = None
+        raw_x, raw_y = args.get("x"), args.get("y")
+        if raw_x not in (None, "") and raw_y not in (None, ""):
+            try:
+                xy = (float(raw_x), float(raw_y))
+            except (TypeError, ValueError):
+                xy = None
+        if xy is not None:
+            browser_automation.click(
+                tab_id, "", use_cdp=True, timeout=timeout,
+                cancel_event=cancel_event, xy=xy)
+            return {"ok": True, "x": xy[0], "y": xy[1], "mode": "cdp"}
         selector = _require_str(args, "selector")
         # 单工具超时：避免非匹配选择器在剩余全部时间内空轮询挂起
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
         browser_automation.click(
             tab_id, selector, use_cdp=bool(args.get("use_cdp", False)),
             timeout=timeout, cancel_event=cancel_event)
@@ -1408,12 +1496,19 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         selector = _require_str(args, "selector")
         mode = str(args.get("mode") or "text").strip().lower()
         attr = str(args.get("attr") or "").strip()
+        in_iframes = bool(args.get("in_iframes", False))
         # 单工具超时：读取型 extract 不占用 Agent 全部剩余时间，避免非匹配选择器长时间挂起
         timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
         result = browser_automation.extract(
-            tab_id, selector, mode=mode, attr=attr, timeout=timeout)
+            tab_id, selector, mode=mode, attr=attr, timeout=timeout,
+            in_iframes=in_iframes)
         value = result.get("value") if isinstance(result, dict) else result
-        return {"value": value}
+        out = {"value": value}
+        if isinstance(result, dict) and result.get("rect"):
+            out["rect"] = result["rect"]
+            out["note"] = ("rect 为视口 CSS 像素包围盒；可用其中心点作为 browser_click "
+                           "的 x/y 坐标点击入参（页面滚动后需重新提取）")
+        return out
     if browser_name == "browser_js":
         script = _require_str(args, "script")
         timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
@@ -1457,6 +1552,17 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
             "relative_path": rel.as_posix(),
             "filename": target.name,
             "note": "截图已保存到绝对路径，可直接使用，无需搜索文件",
+        }
+    if browser_name == "browser_pick":
+        query = str(args.get("query") or "").strip()
+        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        items = browser_automation.pick_elements(tab_id, query, timeout=timeout)
+        return {
+            "count": len(items),
+            "items": items,
+            "note": ("i 为编号，x/y 为元素中心点（视口 CSS 像素）："
+                     "用 browser_click 传对应 x/y 即可点击；"
+                     "query 未命中时换关键词或留空查看视口内全部可点击元素"),
         }
     raise RuntimeError(f"未知浏览器工具：{browser_name}")
 
@@ -2101,6 +2207,9 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                "agent_id": agent_id, "request_id": request_id}
         recent_sigs: list = []
         browser_streak = 0
+        # 视觉回传（P2）：仅视觉模型开启（data["vision"]，如全局 Agent 对话）；
+        # 截图工具结果附带压缩图像 part，让模型"看见"页面状态
+        vision_feedback = bool(data.get("vision"))
 
         def _abort_no_progress(code: str, message: str) -> None:
             _emit_terminal("agent_error", code=code, message=message)
@@ -2339,7 +2448,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     "duration_ms": tool_duration,
                 })
                 messages.append({"role": "tool", "tool_call_id": call_id,
-                                 "content": observation})
+                                 "content": _tool_observation_content(
+                                     entry, result, observation, vision_feedback)})
         else:
             # 到达 max_steps 仍有工具调用请求：标记截断
             truncated = True

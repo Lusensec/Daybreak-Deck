@@ -924,7 +924,7 @@ def test_agent_browser_extract_caps_tool_timeout(iso_root, monkeypatch):
     """browser_extract 的单工具超时：remaining 大于上限时钳到 _BROWSER_TOOL_TIMEOUT_MAX。"""
     captured = {}
 
-    def _fake_extract(tab_id, selector, mode="text", attr="", timeout=30):
+    def _fake_extract(tab_id, selector, mode="text", attr="", timeout=30, **_kw):
         captured["timeout"] = timeout
         return {"value": "ok"}
 
@@ -973,6 +973,105 @@ def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
     agent_service._run_browser_tool(
         "browser_wait", {"selector": "#a", "timeout": 90}, 5, None, "tab-1", ctx)
     assert captured["timeout"] == 5
+
+
+def test_agent_browser_click_xy_branch(iso_root, monkeypatch):
+    """browser_click 支持 x/y 坐标点击（CDP，绕过选择器）；无坐标时走选择器分支。"""
+    captured: dict = {}
+
+    def _fake_click(tab_id, selector, use_cdp=False, timeout=30, cancel_event=None,
+                    xy=None):
+        captured.update(selector=selector, use_cdp=use_cdp, xy=xy)
+        return {"clicked": True, "mode": "cdp"}
+
+    monkeypatch.setattr(agent_service.browser_automation, "click", _fake_click)
+    ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
+
+    out = agent_service._run_browser_tool(
+        "browser_click", {"selector": "", "x": 3, "y": 4}, 30000, None, "tab-1", ctx)
+    assert out == {"ok": True, "x": 3.0, "y": 4.0, "mode": "cdp"}
+    assert captured["xy"] == (3.0, 4.0) and captured["use_cdp"] is True
+
+    out2 = agent_service._run_browser_tool(
+        "browser_click", {"selector": "#a"}, 30000, None, "tab-1", ctx)
+    assert out2 == {"ok": True}
+    assert captured["xy"] is None and captured["selector"] == "#a"
+
+
+def test_agent_browser_extract_in_iframes_and_rect(iso_root, monkeypatch):
+    """browser_extract 透传 in_iframes，并把包围盒 rect（供坐标点击）回传模型。"""
+    captured: dict = {}
+
+    def _fake_extract(tab_id, selector, mode="text", attr="", timeout=30,
+                      in_iframes=False):
+        captured["in_iframes"] = in_iframes
+        return {"value": "v", "rect": {"x": 1, "y": 2, "width": 3, "height": 4}}
+
+    monkeypatch.setattr(agent_service.browser_automation, "extract", _fake_extract)
+    ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
+
+    out = agent_service._run_browser_tool(
+        "browser_extract", {"selector": "#a", "in_iframes": True},
+        30000, None, "tab-1", ctx)
+    assert captured["in_iframes"] is True
+    assert out["value"] == "v"
+    assert out["rect"] == {"x": 1, "y": 2, "width": 3, "height": 4}
+    assert "browser_click" in out["note"]
+
+
+def test_agent_browser_pick_branch(iso_root, monkeypatch):
+    """browser_pick：Agent 工具分支透传 query，回传编号清单 + 坐标点击指引。"""
+    captured: dict = {}
+
+    def _fake_pick(tab_id, query="", limit=50, timeout=30):
+        captured["query"] = query
+        return [{"i": 1, "tag": "a", "text": "图文", "x": 10, "y": 20, "w": 4, "h": 5}]
+
+    monkeypatch.setattr(agent_service.browser_automation, "pick_elements", _fake_pick)
+    ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
+    out = agent_service._run_browser_tool(
+        "browser_pick", {"query": "图文"}, 30000, None, "tab-1", ctx)
+    assert captured["query"] == "图文"
+    assert out["count"] == 1
+    assert out["items"][0]["i"] == 1
+    assert "browser_click" in out["note"]
+
+
+def test_screenshot_image_part_compresses_or_none(iso_root, monkeypatch):
+    """_screenshot_image_part：真实 PNG → 压缩 JPEG data-url；文件缺失 → None。"""
+    from PIL import Image
+
+    shot = Path(iso_root) / "shot.png"
+    Image.new("RGB", (1600, 900), (120, 60, 30)).save(shot)
+    data_url = agent_service._screenshot_image_part(shot)
+    assert isinstance(data_url, str)
+    assert data_url.startswith("data:image/jpeg;base64,")
+    # 1024 宽封顶 + JPEG 压缩后控制在数百 KB 内
+    assert len(data_url) < 300 * 1024
+    assert agent_service._screenshot_image_part(Path(iso_root) / "missing.png") is None
+
+
+def test_tool_observation_content_vision_gating(iso_root, monkeypatch):
+    """视觉模型下截图 observation 附带图像 part；非视觉 / 非截图工具保持纯文本。"""
+    monkeypatch.setattr(
+        agent_service, "_screenshot_image_part",
+        lambda p: "data:image/jpeg;base64,AA==" if p else None)
+    entry = {"kind": "browser", "browser": "browser_screenshot"}
+    result = {"path": "C:\\shots\\a.png", "note": "ok"}
+
+    content = agent_service._tool_observation_content(
+        entry, result, '{"path": "..."}', True)
+    assert isinstance(content, list)
+    assert content[1]["image_url"]["url"].startswith("data:image/jpeg")
+
+    content2 = agent_service._tool_observation_content(
+        entry, result, '{"path": "..."}', False)
+    assert content2 == '{"path": "..."}'  # 非视觉模型：纯文本
+
+    # 非截图工具：即使视觉模型也不带图
+    entry2 = {"kind": "browser", "browser": "browser_click"}
+    assert agent_service._tool_observation_content(
+        entry2, {"ok": True}, "ok", True) == "ok"
 
 
 @pytest.mark.parametrize("tool,fn,arg", [

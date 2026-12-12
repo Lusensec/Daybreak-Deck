@@ -477,6 +477,68 @@ def navigate(tab_id: str, url: str, timeout: float = 30, cancel_event=None,
 
 # ---- 元素操作 ----
 
+# 选择器失配时的页面诊断脚本：模型看不见截图，readyState/iframe 数/相似候选节点
+# 是它「看见页面现状」的主要通道，据此决定换选择器 / 滚视口 / 进 iframe
+_DIAGNOSTIC_SCRIPT = (
+    "(() => { const sel = %s; "
+    "const m = sel.match(/[#.]([A-Za-z0-9_-]+)/g); "
+    "const key = m && m.length ? m[m.length - 1].slice(1) : ''; "
+    "const out = { ready: document.readyState, "
+    "iframes: document.querySelectorAll('iframe').length, hits: 0, candidates: [] }; "
+    "if (key) { let els = []; "
+    "try { els = Array.from(document.querySelectorAll('.' + key)); } "
+    "catch (e) { try { els = Array.from(document.querySelectorAll('[class*=' + JSON.stringify(key) + ']')); } catch (e2) { els = []; } } "
+    "let scanned = 0; "
+    "for (const el of els) { scanned++; "
+    "if (out.candidates.length < 3) { "
+    "const r = el.getBoundingClientRect(); "
+    "out.candidates.push({ tag: el.tagName.toLowerCase(), "
+    "cls: String(el.className || '').trim().split(/\\s+/).filter(Boolean).slice(0, 3).join('.'), "
+    "w: Math.round(r.width), h: Math.round(r.height), "
+    "inViewport: r.width > 0 && r.height > 0 && r.top < window.innerHeight && r.left < window.innerWidth }); } "
+    "if (scanned > 500) break; } out.hits = scanned; } "
+    "return out; })()"
+)
+
+
+def _diagnose_selector(tab_id: str, selector: str, last_seen: str) -> str:
+    """选择器等待超时时采集页面诊断（只读、5s 有界、失败静默）；返回可拼接进报错的提示段。"""
+    hints: list = []
+    try:
+        info = eval_js(tab_id, _DIAGNOSTIC_SCRIPT % _js_literal(selector), timeout=5)
+    except Exception:  # noqa: BLE001 —— 诊断失败不影响原始超时错误
+        info = None
+    if isinstance(info, dict):
+        if str(info.get("ready") or "") == "loading":
+            hints.append("页面仍在加载 (readyState=loading)")
+        try:
+            n_iframes = int(info.get("iframes") or 0)
+        except (TypeError, ValueError):
+            n_iframes = 0
+        if n_iframes:
+            hints.append(f"页面有 {n_iframes} 个 iframe：目标在 iframe 内时顶层选择器选不到，"
+                         "改用 browser_extract(in_iframes=true) 或先确认登录态")
+        candidates = [c for c in (info.get("candidates") or []) if isinstance(c, dict)][:3]
+        try:
+            hits = int(info.get("hits") or 0)
+        except (TypeError, ValueError):
+            hits = 0
+        if candidates:
+            parts = []
+            for c in candidates:
+                label = f"<{c.get('tag', '?')} {str(c.get('cls') or '').strip()}>".rstrip()
+                extra = "" if c.get("inViewport") else "，视口外/零尺寸"
+                parts.append(f"{label}（{c.get('w', 0)}×{c.get('h', 0)}{extra}）")
+            hints.append(f"按关键类名宽松匹配到 {hits} 个候选节点：{' / '.join(parts)}")
+        elif hits > 0:
+            hints.append(f"相似节点 {hits} 个但全部在视口外或零尺寸：先滚动到视口内再等待/点击")
+    if last_seen == "invisible":
+        hints.append("元素已找到但不可见（隐藏/零尺寸/offsetParent 为空）：先 scrollIntoView 或等待懒加载")
+    if not hints:
+        hints.append("未找到任何相似候选：选择器可能有误，或用 browser_js 枚举 document.body 实际 DOM 再定选择器")
+    return " 诊断：" + "；".join(hints[:3]) + "。"
+
+
 def wait_element(
     tab_id: str,
     selector: str,
@@ -485,7 +547,7 @@ def wait_element(
     interval: float = 0.2,
     cancel_event=None,
 ) -> dict:
-    """轮询等待选择器命中（可选要求可见）。超时抛 ELEMENT_TIMEOUT。"""
+    """轮询等待选择器命中（可选要求可见）。超时抛 ELEMENT_TIMEOUT（附带页面诊断）。"""
     _require_supported()
     if not selector or not str(selector).strip():
         raise BrowserAutomationError("BAD_SELECTOR", f"选择器为空 (tab={tab_id})")
@@ -501,6 +563,7 @@ def wait_element(
         "return {found: true, visible: vis}; })()" % sel
     )
     deadline = time.monotonic() + float(timeout)
+    last_seen = "absent"  # absent：未命中；invisible：命中但不可见（超时提示用）
     while True:
         _cancelled(cancel_event, tab_id)
         result = None
@@ -514,14 +577,15 @@ def wait_element(
         if isinstance(result, dict) and result.get("found"):
             if not visible or result.get("visible"):
                 return {"found": True, "visible": bool(result.get("visible"))}
+            last_seen = "invisible"
         if time.monotonic() >= deadline:
             break
         time.sleep(interval)
     raise BrowserAutomationError(
         "ELEMENT_TIMEOUT",
         f"等待元素超时 (tab={tab_id}, selector={selector}, {timeout}s)。"
-        "请勿用相同选择器原样重试：先 browser_screenshot 观察页面实际状态"
-        "（登录墙 / 加载中 / 列表未渲染），再更换选择器、缩短 timeout 或调整操作路径。",
+        "请勿用相同选择器原样重试：结合下方诊断更换选择器、调整 timeout 或调整操作路径。"
+        + _diagnose_selector(tab_id, selector, last_seen),
     )
 
 
@@ -531,14 +595,35 @@ def click(
     use_cdp: bool = False,
     timeout: float = 30,
     cancel_event=None,
+    xy: tuple | None = None,
 ) -> dict:
-    """点击元素：默认 JS element.click()；use_cdp=True 用真实鼠标事件。"""
+    """点击元素：默认 JS element.click()；use_cdp=True 用真实鼠标事件；
+    xy=(x, y) 时按视口 CSS 像素坐标直接 CDP 点击（绕过选择器，适合动态 UI）。"""
     _require_supported()
     _ms(timeout)
     deadline = time.monotonic() + float(timeout)
 
     def _left() -> float:
         return max(0.2, deadline - time.monotonic())
+
+    if xy is not None:
+        x, y = float(xy[0]), float(xy[1])
+        _cancelled(cancel_event, tab_id)
+        for event_type in ("mousePressed", "mouseReleased"):
+            call_cdp(
+                tab_id,
+                "Input.dispatchMouseEvent",
+                {
+                    "type": event_type,
+                    "x": x,
+                    "y": y,
+                    "button": "left",
+                    "clickCount": 1,
+                },
+                timeout=_left(),
+            )
+        _cancelled(cancel_event, tab_id)
+        return {"clicked": True, "mode": "cdp", "x": x, "y": y}
 
     wait_element(tab_id, selector, timeout=timeout, visible=True,
                  cancel_event=cancel_event)
@@ -627,9 +712,13 @@ def type_text(
 
 
 def extract(
-    tab_id: str, selector: str, mode: str = "text", attr: str = "", timeout: float = 30
+    tab_id: str, selector: str, mode: str = "text", attr: str = "", timeout: float = 30,
+    in_iframes: bool = False,
 ) -> dict:
-    """提取元素文本 / 属性 / 内部 HTML，返回 {"value": ...}。"""
+    """提取元素文本 / 属性 / 内部 HTML 与包围盒，返回 {"value", "rect"}。
+
+    in_iframes=True 时顶层未命中会继续在各同源 iframe 内查找（跨源 iframe 跳过）；
+    rect 为视口 CSS 像素包围盒，可直接作为 browser_click 的 x/y 坐标点击入参。"""
     _require_supported()
     selector = _validate_selector(selector, tab_id)
     if mode not in ("text", "attr", "html"):
@@ -646,18 +735,85 @@ def extract(
     wait_element(tab_id, selector, timeout=min(float(timeout), _EXTRACT_WAIT_CAP),
                  visible=False)
     sel = _js_literal(selector)
-    if mode == "html":
-        expr = "el.innerHTML"
-    elif mode == "attr":
-        expr = "el.getAttribute(%s)" % _js_literal(attr)
+    attr_lit = _js_literal(attr)
+
+    def _expr(var: str) -> str:
+        if mode == "html":
+            return f"{var}.innerHTML"
+        if mode == "attr":
+            return f"{var}.getAttribute({attr_lit})"
+        return f"{var}.textContent"
+
+    if in_iframes:
+        script = (
+            "(() => { const el = document.querySelector(%s); "
+            "if (el) return %s; "
+            "for (const f of Array.from(document.querySelectorAll('iframe'))) { "
+            "try { const d = f.contentDocument; if (!d) continue; "
+            "const fEl = d.querySelector(%s); if (fEl) return %s; } catch (err) { /* 跨源跳过 */ } } "
+            "return null; })()"
+            % (sel, _expr("el"), sel, _expr("fEl"))
+        )
     else:
-        expr = "el.textContent"
-    script = (
-        "(() => { const el = document.querySelector(%s); if (!el) return null; "
-        "return %s; })()" % (sel, expr)
-    )
-    return {"value": eval_js(
+        script = (
+            "(() => { const el = document.querySelector(%s); if (!el) return null; "
+            "return %s; })()" % (sel, _expr("el"))
+        )
+    result = {"value": eval_js(
         tab_id, script, timeout=max(0.2, deadline - time.monotonic()))}
+    # 包围盒（视口坐标）：模型拿到后可直接 browser_click(x, y) 坐标点击；
+    # 页面滚动后视口坐标会失效，建议点击前即时提取
+    rect_script = (
+        "(() => { const el = document.querySelector(%s); if (!el) return null; "
+        "const r = el.getBoundingClientRect(); "
+        "return {x: Math.round(r.left), y: Math.round(r.top), "
+        "width: Math.round(r.width), height: Math.round(r.height)}; })()" % sel)
+    rect = eval_js(tab_id, rect_script,
+                   timeout=max(0.2, deadline - time.monotonic()))
+    if isinstance(rect, dict) and rect:
+        result["rect"] = rect
+    return result
+
+
+def pick_elements(tab_id: str, query: str = "", limit: int = 50,
+                  timeout: float = 30) -> list:
+    """枚举当前视口内可点击元素（编号 + 文本/类名 + 中心坐标），供"按编号选、按坐标点"。
+
+    query：可选关键词，按 文本/alt/aria-label/title/类名 过滤（不区分大小写）；
+    留空返回视口内前 limit 个可点击元素。x/y 为元素中心（视口 CSS 像素），
+    可直接作为 click(xy) / Agent 工具 browser_click 的 x/y。不含跨源 iframe。
+    """
+    _require_supported()
+    _ms(timeout)
+    limit = max(1, min(int(limit), 200))
+    selector = ("a, button, input, img, [role='button'], [role='link'], "
+                "[onclick], [tabindex='0']")
+    script = (
+        "(() => { const q = %s; const ql = q.trim().toLowerCase(); "
+        "const nodes = Array.from(document.querySelectorAll(%s)); "
+        "const out = []; const seen = new Set(); "
+        "for (const el of nodes) { if (out.length >= %d) break; "
+        "const r = el.getBoundingClientRect(); "
+        "if (r.width < 4 || r.height < 4) continue; "
+        "if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) continue; "
+        "const sig = el.tagName + '|' + Math.round(r.left) + '|' + Math.round(r.top); "
+        "if (seen.has(sig)) continue; seen.add(sig); "
+        "const text = (el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 40); "
+        "const alt = el.getAttribute('alt') || ''; "
+        "const label = el.getAttribute('aria-label') || el.getAttribute('title') || ''; "
+        "const cls = String(el.className && el.className.baseVal !== undefined "
+        "? el.className.baseVal : (el.className || '')).split(/\\s+/).filter(Boolean).slice(0, 2).join('.'); "
+        "const blob = (el.tagName + ' ' + text + ' ' + alt + ' ' + label + ' ' + cls).toLowerCase(); "
+        "if (ql && blob.indexOf(ql) < 0) continue; "
+        "out.push({i: out.length + 1, tag: el.tagName.toLowerCase(), "
+        "text: text || alt || label, cls: cls, "
+        "x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), "
+        "w: Math.round(r.width), h: Math.round(r.height)}); } "
+        "return out; })()"
+    ) % (_js_literal(str(query)), _js_literal(selector), limit)
+    result = eval_js(tab_id, script, timeout=timeout)
+    items = result if isinstance(result, list) else []
+    return [it for it in items if isinstance(it, dict)][:limit]
 
 
 def screenshot(

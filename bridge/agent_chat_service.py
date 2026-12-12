@@ -15,7 +15,7 @@ options.readonly=True 仍保留给旧客户端：直接过滤所有写操作。
   AGENT_CHAT_MESSAGE_EMPTY / AGENT_CHAT_MESSAGE_TOO_LONG / AGENT_CHAT_OPTION_INVALID /
   AGENT_CHAT_ATTACHMENT_INVALID / AGENT_CHAT_SESSION_INVALID /
   AGENT_CHAT_TITLE_EMPTY / AGENT_CHAT_TITLE_TOO_LONG / AGENT_CHAT_TITLE_NO_MESSAGES /
-  AGENT_CHAT_TITLE_FAILED
+  AGENT_CHAT_TITLE_FAILED / AGENT_CHAT_SESSION_BUSY / AGENT_CHAT_QUEUE_NOT_FOUND
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -87,6 +88,17 @@ _APPROVAL_WAIT_SECONDS = 600.0
 # 前端「停止」按钮经 agent.chat.cancel 置位事件，run_agent 在轮间/工具中轮询退出
 _inflight_lock = threading.Lock()
 _inflight: dict[str, dict] = {}
+
+# 会话级运行队列（v3.1.83 排队发送 / 插入发送的后端底座）：
+#   _busy_sessions —— session_key(f"{aid}/{sid}") -> 正在运行的 request_id；
+#   _session_queues —— session_key -> 待发任务 deque（FIFO；front=True 插队到头部，
+#     配合 cancel 即「终止并插入发送」语义）。
+# 同一会话任意时刻只有一个 _chat_turn 在执行（持 busy 标记的线程独占），
+# 保证会话 JSON 的读-改-写、浏览器标签与记忆沉淀不会互相竞态；
+# 每轮结束自动接力队列头部（_relay_queue），单项失败不阻塞后续队列项。
+_queue_lock = threading.Lock()
+_busy_sessions: dict[str, str] = {}
+_session_queues: dict[str, deque] = {}
 
 
 def cancel(request_id: str, agent_id: str = "") -> dict:
@@ -629,12 +641,14 @@ def _context_files_block(context_files, workspace_root) -> str:
 
 
 # ---------------------------------------------------------------- 对话
-def chat(agent_id: str, message: str, session_id: str = "",
-         options: dict | None = None, attachments: list | None = None,
-         context: dict | None = None, skills: list | None = None,
-         context_files: list | None = None, request_id: str = "",
-         event_sink=None) -> dict:
+def _chat_turn(agent_id: str, message: str, session_id: str = "",
+               options: dict | None = None, attachments: list | None = None,
+               context: dict | None = None, skills: list | None = None,
+               context_files: list | None = None, request_id: str = "",
+               event_sink=None) -> dict:
     """执行一轮全局 Agent 对话，并把 user/assistant 文本追加到持久会话。
+
+    单轮执行体（不含会话排队/接力）；排队语义由 chat() / enqueue() / _relay_queue() 承担。
 
     skills：请求级临时技能（并入 profile 技能，仅本轮生效，不持久化）。
     context_files：请求级 @ 引用的工作区文件/文件夹（相对 workspace 根），本轮注入系统提示词。
@@ -714,6 +728,9 @@ def chat(agent_id: str, message: str, session_id: str = "",
                              or str(profile.get("reasoning_effort") or "")
                              or str(model_cfg.get("reasoning_effort") or "")),
         "protocol": str(model_cfg.get("protocol") or "chat_completions"),
+        # 视觉能力（模型条目勾选）：run_agent 据此把 browser_screenshot 结果
+        # 以压缩图像 part 回传给模型（"看见"页面），非视觉模型保持纯文本
+        "vision": bool(model_cfg.get("vision")),
         "max_steps": profile.get("max_steps"),
         "tools": _filter_tools(list(profile.get("tools") or []), opts["readonly"]),
         "tool_params": profile.get("tool_params") or {},
@@ -1118,3 +1135,184 @@ def chat(agent_id: str, message: str, session_id: str = "",
         "session_id", "model", "usage", "truncated", "warnings", "work",
         "user_message")})
     return final
+
+
+# ---------------------------------------------------------------- 排队发送 / 插入发送
+def _resolve_session_id(session_id: str, context: dict | None) -> str:
+    """与 chat 相同的会话解析：空 sid + 调试上下文 → debug 会话，否则 main。"""
+    sid = str(session_id or "").strip()
+    if not sid and isinstance(context, dict):
+        sid = _debug_session_id(context)
+    return _check_session_id(sid)
+
+
+def _session_key(aid: str, sid: str) -> str:
+    return f"{aid}/{sid}"
+
+
+def _pop_next(session_key: str) -> dict | None:
+    with _queue_lock:
+        queue = _session_queues.get(session_key)
+        if not queue:
+            return None
+        return queue.popleft()
+
+
+def _relay_queue(session_key: str, event_sink) -> None:
+    """当前轮结束后自动接力队列头部：每项用自己的 request_id 跑 _chat_turn。
+
+    单项失败（已发 error 事件并冒泡为异常）不阻塞后续队列项；busy 标记由
+    持有者（chat / enqueue 自动启动线程）在接力完成后统一清理。"""
+    while True:
+        item = _pop_next(session_key)
+        if item is None:
+            return
+        try:
+            _chat_turn(
+                item["agent_id"], item["message"], item.get("session_id", ""),
+                item.get("options"), item.get("attachments"), item.get("context"),
+                item.get("skills"), item.get("context_files"),
+                item["request_id"], event_sink)
+        except Exception as e:  # noqa: BLE001 —— 队列项之间必须隔离
+            print(f"[agent_chat] 排队任务 {item['request_id']} 执行失败："
+                  f"{getattr(e, 'message', '') or e}")
+
+
+def _auto_start_worker(session_key: str, item: dict, event_sink) -> None:
+    """enqueue 时会话空闲：后台线程直接执行该任务并接力后续队列。"""
+    try:
+        _chat_turn(
+            item["agent_id"], item["message"], item.get("session_id", ""),
+            item.get("options"), item.get("attachments"), item.get("context"),
+            item.get("skills"), item.get("context_files"),
+            item["request_id"], event_sink)
+        _relay_queue(session_key, event_sink)
+    except Exception as e:  # noqa: BLE001 —— 后台线程不外抛，失败已发 error 事件
+        print(f"[agent_chat] 排队任务 {item['request_id']} 执行失败："
+              f"{getattr(e, 'message', '') or e}")
+    finally:
+        with _queue_lock:
+            _busy_sessions.pop(session_key, None)
+
+
+def chat(agent_id: str, message: str, session_id: str = "",
+         options: dict | None = None, attachments: list | None = None,
+         context: dict | None = None, skills: list | None = None,
+         context_files: list | None = None, request_id: str = "",
+         event_sink=None) -> dict:
+    """执行一轮全局 Agent 对话（会话级串行门 + 队列自动接力）。
+
+    同一会话已有运行中任务时抛 AGENT_CHAT_SESSION_BUSY：并发发送请改用
+    enqueue()（排队 / front=True 插队），终止请用 cancel()。
+    本轮正常结束（含用户取消收尾）后自动接力该会话队列头部——
+    「终止并插入发送」即 cancel() + enqueue(front=True) 的组合；
+    报错轮（异常冒泡）不接力，队列挂起等待下次 chat/enqueue 触发。"""
+    aid = agent_profile_service._check_id(agent_id)
+    sid = _resolve_session_id(session_id, context)
+    key = _session_key(aid, sid)
+    rid = str(request_id or uuid.uuid4().hex)
+    with _queue_lock:
+        if key in _busy_sessions:
+            raise AgentChatError(
+                "AGENT_CHAT_SESSION_BUSY",
+                "该会话正在运行（或有排队任务未开始）；"
+                "请改用 agent.chat.enqueue 排队发送，或先 agent.chat.cancel 停止当前运行")
+        _busy_sessions[key] = rid
+    try:
+        result = _chat_turn(agent_id, message, session_id, options, attachments,
+                            context, skills, context_files, rid, event_sink)
+        _relay_queue(key, event_sink)
+        return result
+    finally:
+        with _queue_lock:
+            _busy_sessions.pop(key, None)
+
+
+def enqueue(agent_id: str, message: str, session_id: str = "",
+            options: dict | None = None, attachments: list | None = None,
+            context: dict | None = None, skills: list | None = None,
+            context_files: list | None = None, request_id: str = "",
+            front: bool = False, event_sink=None) -> dict:
+    """把一条对话排进会话发送队列；立即返回，不等待执行。
+
+    front=True 插到队头（配合 cancel 当前运行 = 「终止并插入发送」）；
+    会话空闲时任务自动启动（后台线程执行并继续接力队列）。
+    入队前完成与 chat 相同的前置校验（空消息 / 超长 / 选项 / 附件），
+    避免坏任务占着队列位置才在执行时报错。"""
+    aid = agent_profile_service._check_id(agent_id)
+    text = str(message or "").strip()
+    if len(text) > _MAX_MESSAGE:
+        raise AgentChatError(
+            "AGENT_CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_MAX_MESSAGE} 字符）")
+    opts = _normalize_options(options)
+    safe_attachments = _prepare_attachments(attachments)
+    if not text and not safe_attachments:
+        raise AgentChatError("AGENT_CHAT_MESSAGE_EMPTY", "请输入消息或附加文件")
+    sid = _resolve_session_id(session_id, context)
+    key = _session_key(aid, sid)
+    rid = str(request_id or uuid.uuid4().hex)
+    item = {
+        "request_id": rid, "agent_id": aid, "message": text, "session_id": sid,
+        "options": opts, "attachments": safe_attachments, "context": context,
+        "skills": skills, "context_files": context_files, "enqueued_at": _now(),
+    }
+    with _queue_lock:
+        if key in _busy_sessions:
+            queue = _session_queues.setdefault(key, deque())
+            if front:
+                queue.appendleft(item)
+            else:
+                queue.append(item)
+            auto_started = False
+            position = 1 if front else len(queue)
+        else:
+            _busy_sessions[key] = rid
+            auto_started = True
+            position = 1
+    if auto_started:
+        thread = threading.Thread(
+            target=_auto_start_worker, args=(key, item, event_sink),
+            daemon=True, name=f"agent-chat-{aid[:8]}-enqueue")
+        thread.start()
+    return {"queued": True, "request_id": rid, "position": position,
+            "auto_started": auto_started, "session_id": sid}
+
+
+def queue_list(agent_id: str, session_id: str = "",
+               context: dict | None = None) -> dict:
+    """列出该会话的排队任务（含当前运行中的 request_id；队列项只给预览摘要）。"""
+    aid = agent_profile_service._check_id(agent_id)
+    sid = _resolve_session_id(session_id, context)
+    key = _session_key(aid, sid)
+    with _queue_lock:
+        items = [
+            {"request_id": it["request_id"], "preview": str(it.get("message") or "")[:80],
+             "enqueued_at": str(it.get("enqueued_at") or "")}
+            for it in (_session_queues.get(key) or [])
+        ]
+        running = _busy_sessions.get(key, "")
+    return {"session_id": sid, "running_request_id": running, "queue": items}
+
+
+def queue_remove(agent_id: str, request_id: str, session_id: str = "",
+                 context: dict | None = None) -> dict:
+    """移除一个尚未开始的排队任务；运行中的请求请用 cancel()。"""
+    aid = agent_profile_service._check_id(agent_id)
+    sid = _resolve_session_id(session_id, context)
+    key = _session_key(aid, sid)
+    rid = str(request_id or "").strip()
+    if not rid:
+        raise AgentChatError("AGENT_CHAT_QUEUE_NOT_FOUND", "缺少请求 ID")
+    with _queue_lock:
+        queue = _session_queues.get(key)
+        removed = False
+        if queue:
+            kept = [it for it in queue if it["request_id"] != rid]
+            if len(kept) != len(queue):
+                _session_queues[key] = deque(kept)
+                removed = True
+        if not removed:
+            raise AgentChatError(
+                "AGENT_CHAT_QUEUE_NOT_FOUND",
+                f"排队任务不存在或已开始执行（运行中的请用 agent.chat.cancel 停止）：{rid}")
+    return {"ok": True, "request_id": rid}

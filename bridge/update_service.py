@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.83"
+APP_VERSION = "3.1.84"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.84":
+"""
+浏览器 Agent 感知-行动闭环（选择器诊断 / 坐标点击 / iframe 提取 / 截图视觉回传 / 元素选取）：
+1、browser_wait 超时报错附带页面诊断（加载状态 / iframe 数 / 按关键类名宽松匹配的 top-3 候选节点（标签・类名 / 尺寸 / 是否视口内）/「已找到但不可见」单独定性）——模型不需要截图也能"看见"选择器为什么没命中，据此换策略
+2、browser_click 支持 x/y 视口坐标点击（CDP 真实鼠标事件，绕过可能不可靠的选择器）；browser_extract 返回值新增包围盒 rect（视口 CSS 像素，可直接作为 browser_click 的 x/y），并支持 in_iframes=true 在同源 iframe 内回退查找（跨源自动跳过）
+3、新增 browser_pick 工具：枚举当前视口内可点击元素（编号 + 文本/alt/类名 + 中心坐标 x/y），query 关键词过滤——选择器写不出来（动态列表、hash 类名）时按编号定位、按坐标点击；Agent 设置页 / 子 Agent 管理器工具选择器同步收录
+4、截图视觉回传：模型条目勾选 vision 的全局 Agent 对话中，browser_screenshot 结果附带压缩图像（宽 ≤1024、JPEG 质量逐级降档、≤256KB）进 tool observation，让模型真正"看见"页面状态（登录墙 / 未渲染 / 对话框）；非视觉模型保持纯路径语义；图像压缩失败自动回退不影响截图本身
+5、附新单测（选择器诊断段 / 坐标点击 / iframe 提取 / 元素选取 / 截图压缩 / 视觉门控）与 JS 片段语法校验
+""",
     "v3.1.83":
 """
 v3.1.82 补充改动随版（browser_wait 默认 10s 快探测语义首次进入发行版）：
