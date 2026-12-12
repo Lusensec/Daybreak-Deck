@@ -944,6 +944,11 @@ export function AgentDetailPage() {
     setSessionId(debugWorkflow && debugNode ? `debug-${debugWorkflow}-${debugNode}` : "main");
   }, [debugWorkflow, debugNode]);
 
+  // 切换会话时清除旧会话残留的错误条，避免跨会话误显
+  useEffect(() => {
+    setChatError("");
+  }, [sessionId]);
+
   const [doc, setDoc] = useState<AgentDoc | null>(null);
   const [debugWorkflowName, setDebugWorkflowName] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -1610,6 +1615,7 @@ export function AgentDetailPage() {
         finishedRid = rid;
         if (!isWf) setSending(false);
         setStopping(false);
+        setChatError("");
         void Promise.resolve(loadAgentRef.current())
           .finally(() => useLiveRun.getState().remove(rid));
         return;
@@ -3414,7 +3420,7 @@ export function AgentDetailPage() {
                 </div>
               </div>
             ) : null}
-            {chatError ? <div className="agents-chat__error">{chatError}</div> : null}
+            {chatError && !(wfCard && wfCard.error) ? <div className="agents-chat__error">{chatError}</div> : null}
           </div>
           {!atBottom ? (
             <button

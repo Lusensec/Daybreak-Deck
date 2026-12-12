@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.77"
+APP_VERSION = "3.1.78"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.78":
+"""
+Agent 聊天错误条清理与去重：
+1、切换会话（sessionId 变化）时清除旧会话残留的错误条，避免跨会话误显；运行结束后一并清掉 chatError
+2、工作流运行卡片自带错误展示时，不再重复渲染全局错误条（同一错误两处显示）
+""",
     "v3.1.77":
 """
 Agent 详情页切换串态修复（发送/停止/审批状态不再串到另一个 Agent）：
