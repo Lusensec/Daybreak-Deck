@@ -6,7 +6,7 @@ Daybreak Deck brings local tools, web entries, scripts, workflows, and AI agents
 
 [中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-v3.1.74-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
+[![Version](https://img.shields.io/badge/version-v3.1.75-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](web/)

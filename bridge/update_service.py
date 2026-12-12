@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.74"
+APP_VERSION = "3.1.75"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.75":
+"""
+首页「加入首页」引用卡片排序误报修复 + 富输入框多行粘贴行序颠倒修复：
+1、菜单工具排序（reorder_tools）：「首页」网格合并了其它导航「加入首页」的引用工具，前端拖拽发送整格顺序时误报「排序列表与当前工具集合不一致」——现按本导航自身工具过滤（他导航名字视为合法 pin 引用跳过，未知幽灵名仍报错，纯 pin 首页可保存）；画布引用卡片只读不可拖（.tool-btn--pin-ref + 提示去原导航排序），附 24 行新单测
+2、富输入框 insertPlainText 改为 DocumentFragment 一次性插入：修复多行文本逐行 insertNode 被顶到 range 起点导致的行序整体颠倒
+""",
     "v3.1.74":
 """
 Agent 输入框输入法预编辑文本与占位符重叠修复：

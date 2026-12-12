@@ -284,6 +284,30 @@ class MenuServiceTest(unittest.TestCase):
             ms.reorder_tools("Windows红队工具箱", "首页", ["a", "b"])
         self.assertEqual(cm.exception.code, "INTERNAL")
 
+    def test_reorder_tools_ignores_home_pin_refs(self):
+        """首页网格混入其它导航「加入首页」的引用工具时，排序只作用于首页自身工具。"""
+        ms.add_tool("a", "a.exe", "Windows红队工具箱", "首页", "直接打开")
+        ms.add_tool("b", "b.exe", "Windows红队工具箱", "首页", "直接打开")
+        ms.add_tool("p1", "p1.exe", "Windows红队工具箱", "资产收集", "直接打开")
+        ms.add_tool("p2", "p2.exe", "Windows红队工具箱", "资产收集", "直接打开")
+        ms.home_tool_add("Windows红队工具箱", "p1")
+        ms.home_tool_add("Windows红队工具箱", "p2")
+        # 前端拖拽后发送的是整格顺序（含 pin 引用）：pin 名字被跳过，自身工具可排序
+        r = ms.reorder_tools("Windows红队工具箱", "首页", ["b", "p2", "a", "p1"])
+        self.assertEqual(r["order"], ["b", "a"])
+        navs = ms.get_menu_entry("Windows红队工具箱")["navigation_bar_name"]
+        self.assertEqual([t["工具名称"] for t in navs["首页"]], ["b", "a"])
+        self.assertEqual([t["工具名称"] for t in navs["资产收集"]], ["p1", "p2"])
+        # 纯 pin 的首页（自身工具为空）同样可保存：整格只发 pin 引用名
+        ms.delete_tool("Windows红队工具箱", "a")
+        ms.delete_tool("Windows红队工具箱", "b")
+        r2 = ms.reorder_tools("Windows红队工具箱", "首页", ["p2", "p1"])
+        self.assertEqual(r2["order"], [])
+        # 幽灵名（不属于本菜单任何导航）仍然报错
+        with self.assertRaises(ms.MenuError) as cm:
+            ms.reorder_tools("Windows红队工具箱", "首页", ["幽灵"])
+        self.assertEqual(cm.exception.code, "INTERNAL")
+
     def test_home_pin_add_remove_list(self):
         ms.add_tool("t1", "t1.exe", "Windows红队工具箱", "首页", "直接打开")
         ms.home_tool_add("Windows红队工具箱", "t1")

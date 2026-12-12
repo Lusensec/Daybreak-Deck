@@ -244,18 +244,22 @@ function insertPlainText(text: string): void {
   if (!sel || !sel.rangeCount) return;
   const range = sel.getRangeAt(0);
   range.deleteContents();
+  // 必须用 DocumentFragment 一次性插入：range.insertNode 永远插到 range 起点，
+  // 逐个插入会把后续节点顶到前面，多行文本的行序会整体颠倒
+  const frag = document.createDocumentFragment();
   const lines = text.split("\n");
   let last: Node | null = null;
   lines.forEach((line, i) => {
     if (i > 0) {
       last = document.createElement("br");
-      range.insertNode(last);
+      frag.appendChild(last);
     }
     if (line) {
       last = document.createTextNode(line);
-      range.insertNode(last);
+      frag.appendChild(last);
     }
   });
+  range.insertNode(frag);
   if (last) setCaretAfter(last);
 }
 

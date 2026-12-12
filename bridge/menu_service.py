@@ -626,7 +626,13 @@ def update_tool(menu: str, name: str, new_name: str | None = None,
 
 
 def reorder_tools(menu: str, nav: str, order: list[str]) -> dict:
-    """导航栏内工具排序：order = 该导航全部工具名的新排列（集合必须一致）。"""
+    """导航栏内工具排序：order = 该导航全部工具名的新排列。
+
+    「首页」网格会把其它导航里「加入首页」的工具作为**引用**合并进来（见
+    execute_service.tool_grid），这些名字不属于 navs[nav] 自身数组，也无法在本导航内
+    排序，所以先过滤掉非本导航的名字再校验集合，避免「排序列表与当前工具集合不一致」。
+    同菜单其它导航的工具名视为合法 pin 引用跳过；真正的幽灵名仍报错。
+    """
     cfg = load_config()
     entry = cfg.get(menu)
     if entry is None:
@@ -635,13 +641,23 @@ def reorder_tools(menu: str, nav: str, order: list[str]) -> dict:
     if nav not in navs:
         raise MenuError("NAV_NOT_FOUND", f"导航栏 {nav} 不存在")
     cur = [str(t.get("工具名称", "")) for t in navs[nav]]
-    if len(order) != len(cur) or set(order) != set(cur):
+    own = set(cur)
+    foreign = {str(t.get("工具名称", "")) for n, g in navs.items() if n != nav for t in g}
+    picked: list[str] = []
+    unknown: list[str] = []
+    for raw in order or []:
+        name = str(raw)
+        if name in own:
+            picked.append(name)
+        elif name not in foreign:
+            unknown.append(name)
+    if unknown or len(picked) != len(cur) or set(picked) != own:
         raise MenuError("INTERNAL", "排序列表与当前工具集合不一致")
     by_name = {str(t.get("工具名称", "")): t for t in navs[nav]}
-    navs[nav] = [by_name[n] for n in order]
+    navs[nav] = [by_name[n] for n in picked]
     entry["navigation_bar_name"] = navs
     _atomic_write_json(_CONFIG_PATH, cfg)
-    return {"menu": menu, "nav": nav, "order": order}
+    return {"menu": menu, "nav": nav, "order": picked}
 
 
 def home_tools() -> list[dict]:
