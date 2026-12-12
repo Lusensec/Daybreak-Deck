@@ -973,7 +973,7 @@ _NODE_DEFAULT_TIMEOUT = {
     "start": 5.0, "end": 5.0,
     "tool": 60.0, "command": 120.0, "http": 30.0,
     "code": 60.0, "async_task": 60.0, "llm": 120.0,
-    "plugin": 120.0, "agent": 300.0, "workflow": 600.0,
+    "plugin": 120.0, "agent": 60.0, "workflow": 600.0,
     "image_ai": 180.0, "video_ai": 600.0, "audio_ai": 180.0,
     "browser_open": 30.0, "browser_wait": 30.0, "browser_click": 30.0,
     "browser_input": 30.0, "browser_extract": 30.0, "browser_js": 30.0,

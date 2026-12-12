@@ -490,7 +490,7 @@ def test_workflow_agent_node_output(iso_root, monkeypatch):
     assert captured["tab_id"] == f"wf::{wf['id']}"
     assert captured["workflow_id"] == wf["id"]
     assert captured["run_id"]
-    assert captured["timeout"] == 300.0
+    assert captured["timeout"] == 60.0
     assert Path(captured["log_path"]).name == "a.log"
     log_rel = run["nodes"]["a"]["log_path"].replace("\\", "/")
     assert log_rel.endswith(f"data/logs/agent/{wf['id']}/{run['run_id']}/a.log")

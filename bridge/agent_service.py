@@ -57,7 +57,7 @@ from . import (browser_automation, knowledge_service, llm_service, mcp_client,
 
 _MAX_STEPS_DEFAULT = 20
 _MAX_SUBAGENT_DEPTH = 3
-_DEFAULT_TOTAL_TIMEOUT = 300.0
+_DEFAULT_TOTAL_TIMEOUT = 60.0
 _DEFAULT_TEMPERATURE = 0.7
 _MAX_SKILL_CHARS = 32 * 1024
 _DEFAULT_MAX_TOKENS = 65536

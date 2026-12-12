@@ -19,7 +19,7 @@
     "model_override": "",
     "mode": "manual",
     "max_steps": 20,
-    "timeout": 300,
+    "timeout": 60,
     "tools": ["builtin:read_file", ...],
     "tool_params": {},
     "knowledge": [],
@@ -60,7 +60,7 @@ _DEFAULT_TEMPERATURE = 0.7
 _DEFAULT_MAX_TOKENS = 65536
 _DEFAULT_MAX_INPUT_TOKENS = 456704
 _DEFAULT_MAX_STEPS = 20
-_DEFAULT_TIMEOUT = 300.0
+_DEFAULT_TIMEOUT = 60.0
 
 
 class AgentProfileError(Exception):

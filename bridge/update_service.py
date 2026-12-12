@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.78"
+APP_VERSION = "3.1.79"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.79":
+"""
+Agent 默认超时下调（300s → 60s，档案内仍可按 Agent 自行调大）：
+1、Agent 默认总超时 300s → 60s（对话 / 档案默认 / run_agent 总预算 / 工作流 agent 节点四处一致）；桥接层 3600s 兜底与前端等待预算机制不变，长任务仍可在 Agent 档案里调大 timeout
+2、前端 normalizeDoc 缺省与 rpcTimeoutMs 兜底同步为 60s
+""",
     "v3.1.78":
 """
 Agent 聊天错误条清理与去重：
