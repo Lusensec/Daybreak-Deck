@@ -3,8 +3,7 @@ import { useNavigate, useParams } from "react-router";
 import { ArrowLeft, ArrowRight, ExternalLink, Plus, RefreshCw } from "lucide-react";
 import { sendCommand } from "../services/ws";
 import { BROWSER_MENU, normalizeUrl, useBrowserStore } from "../features/browser/store";
-import { useSettingsModal } from "../store/settingsModal";
-import { usePromptStore } from "../components/PromptDialog";
+import { useNativeBrowserSuspend } from "../features/browser/useNativeBrowserSuspend";
 import { useToast } from "../components/toast";
 import { useDetachStore } from "../features/floating/detachStore";
 import { closeFloat } from "../features/floating/floatClient";
@@ -25,8 +24,6 @@ export function BrowserPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const tabs = useBrowserStore((s) => s.tabs);
-  const settingsOpen = useSettingsModal((s) => s.open);
-  const dialogOpen = usePromptStore((s) => s.resolve !== null);
   // 每个标签的刷新代数：只递增当前标签 → key 变化 → iframe 重新挂载
   const [nonces, setNonces] = useState<Record<string, number>>({});
   const [opening, setOpening] = useState(false);
@@ -51,6 +48,16 @@ export function BrowserPage() {
   const detachKey = activeTabId ? `browser::${activeTabId}` : "";
   const detached = useDetachStore((s) => (detachKey ? detachKey in s.detached : false));
   const nativeMode = nativeEnv === "yes" && !nativeFailed;
+  // 浮层（工作台设置/确认框/提示词弹层/选择器等 HTML 遮罩）出现 → 隐藏原生控件，消失 → activate 恢复；
+  // 由 MutationObserver 统一监视，替代原先逐弹窗枚举 store 状态的写法（会漏新浮层）
+  const overlayOpen = useNativeBrowserSuspend(
+    nativeMode && !!activeTab && !detached,
+    () => { void sendCommand("browser.hide", {}).catch(() => {}); },
+    () => {
+      if (!activeTab) return;
+      void sendCommand("browser.activate", { tab_id: activeTab.id }).catch(() => {});
+    },
+  );
   const canBack = nativeMode ? navState.canBack : !!activeTab && activeTab.hIndex > 0;
   const canForward = nativeMode ? navState.canForward : !!activeTab && activeTab.hIndex < activeTab.history.length - 1;
 
@@ -156,9 +163,9 @@ export function BrowserPage() {
     };
   }, [nativeMode, activeTabId, detached, refreshNavState]);
 
-  // 窗口缩放/布局变化时同步原生控件矩形（CSS 像素；DPI 由后端换算）
+  // 窗口缩放/布局变化时同步原生控件矩形（CSS 像素；DPI 由后端换算）；浮层挂起期停止推送
   useEffect(() => {
-    if (!nativeMode || !activeTab || detached) return;
+    if (!nativeMode || !activeTab || detached || overlayOpen) return;
     const el = frameRef.current;
     if (!el) return;
     const sync = () => {
@@ -173,7 +180,7 @@ export function BrowserPage() {
       ro.disconnect();
       window.removeEventListener("resize", sync);
     };
-  }, [nativeMode, activeTab, detached, readRect]);
+  }, [nativeMode, activeTab, detached, overlayOpen, readRect]);
 
   // v2.3.28：当前标签已脱离 → 隐藏主窗口内其它标签的原生页面，露出「已脱离」占位。
   // 否则切到已脱离标签时，上一个标签的 WebView2 会继续盖在占位上，出现「导航是 A、内容却是 B」。
@@ -181,16 +188,6 @@ export function BrowserPage() {
     if (!nativeMode || !activeTab || !detached) return;
     void sendCommand("browser.hide", {}).catch(() => {});
   }, [nativeMode, activeTab, detached]);
-
-  // 设置弹窗/重命名弹窗是 HTML 层，原生控件会盖住它们 → 打开时隐藏浏览器，关闭后恢复
-  useEffect(() => {
-    if (!nativeMode || !activeTab || detached) return;
-    if (settingsOpen || dialogOpen) {
-      void sendCommand("browser.hide", {}).catch(() => {});
-    } else {
-      void sendCommand("browser.activate", { tab_id: activeTab.id }).catch(() => {});
-    }
-  }, [nativeMode, settingsOpen, dialogOpen, activeTab, detached]);
 
   // 标签被关闭时释放对应原生宿主（最后一个标签由页面卸载统一隐藏）
   useEffect(() => {

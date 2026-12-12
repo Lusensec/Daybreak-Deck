@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.80"
+APP_VERSION = "3.1.81"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.81":
+"""
+原生浏览器控件与全局浮层的挂起/恢复统一（新增 useNativeBrowserSuspend hook）：
+1、浮层统一监视：MutationObserver 按 mask 类名检测「工作台设置 / 确认框 / 提示词弹层 / 选择器」等任意 HTML 遮罩——出现即 browser.hide 隐藏原生控件、消失即恢复（主窗口 activate / Agent 侧栏 attach）；替代原先逐弹窗枚举 store 状态的写法（新增浮层只要复用 mask 类名即自动生效，不再漏挂）
+2、挂起期停止矩形推送：浮层挂起期间 ResizeObserver / set_rect 推送一律跳过（主窗口宿主受 _SUSPENDED 约束，浮窗宿主不受影响），reattach_to_main 收回时清掉过期挂起标志，避免后续 set_rect 持续空转
+3、浏览器页标签切换、Agent 侧栏浏览器标签联动挂起态；Markdown.css / AgentsPage.css 小样式修正
+""",
     "v3.1.80":
 """
 Agent 对话报错轮落盘（报错/超时的聊天记录不再切换菜单后丢失）：

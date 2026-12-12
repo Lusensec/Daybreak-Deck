@@ -1,13 +1,13 @@
 import {
   useCallback, useEffect, useMemo, useRef, useState,
-  type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent,
-  type UIEvent as ReactUIEvent,
+  type ClipboardEvent as ReactClipboardEvent, type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent, type UIEvent as ReactUIEvent,
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   Activity, ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown,
-  ChevronLeft, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen,
-  History, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings,
+  ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, FileText, Folder, FolderOpen,
+  Globe, History, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings,
   ShieldCheck, Sparkles, Square, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
 import { BridgeCommandError, sendCommand, subscribeEvent, uploadAgentFile, genId, apiUrl, bridgeToken, type AgentUploadFile } from "../services/ws";
@@ -928,6 +928,82 @@ export function AgentDetailPage() {
   );
   const [historyOpen, setHistoryOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  // ---- 聊天区链接右键菜单 / 左键内打开 ----
+  // 主窗（pywebview）生产模式禁用了 WebView2 原生右键菜单，正文没有原生「选择/复制」入口，
+  // 链接左键又会把整个应用导航走（主 WebView 直接访问外部页）；这里统一补上应用内交互：
+  //   右键链接 → 复制链接 / 在工作区打开 / 系统浏览器打开
+  //   右键有选区 → 复制所选内容；左键点链接 → 内置浏览器（工作区）新标签打开
+  type ChatLinkMenu = { x: number; y: number; url?: string; copyText?: string };
+  const [linkMenu, setLinkMenu] = useState<ChatLinkMenu | null>(null);
+
+  useEffect(() => {
+    if (!linkMenu) return;
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") setLinkMenu(null); };
+    const onResize = () => setLinkMenu(null);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [linkMenu]);
+
+  /** 左键点聊天区链接：拦截并在工作区内置浏览器打开（不劫持应用本体导航） */
+  function handleChatBodyClick(e: ReactMouseEvent<HTMLDivElement>) {
+    const a = (e.target as HTMLElement).closest("a[href]");
+    if (!a) return;
+    const url = a.getAttribute("href") ?? "";
+    if (!/^https?:\/\//i.test(url)) return; // 应用内路由链接等保持原行为
+    e.preventDefault();
+    void openLinkInWorkspace(url);
+  }
+
+  /** 右键聊天区：链接出链接菜单；有文本选区出「复制所选内容」 */
+  function handleChatBodyContext(e: ReactMouseEvent<HTMLDivElement>) {
+    const a = (e.target as HTMLElement).closest("a[href]");
+    const url = a ? (a.getAttribute("href") ?? "") : "";
+    if (a && /^https?:\/\//i.test(url)) {
+      e.preventDefault();
+      setLinkMenu({ x: e.clientX, y: e.clientY, url });
+      return;
+    }
+    const text = window.getSelection()?.toString().trim() ?? "";
+    if (text) {
+      e.preventDefault();
+      setLinkMenu({ x: e.clientX, y: e.clientY, copyText: text });
+    }
+  }
+
+  async function openLinkInWorkspace(url: string) {
+    setLinkMenu(null);
+    try {
+      const tab = useBrowserStore.getState().openUrlTab(url);
+      navigate(`/browser/${encodeURIComponent(tab.menu)}/${encodeURIComponent(tab.name)}`);
+      toast.ok(`已在工作区浏览器打开：${url}`);
+    } catch (err) {
+      toast.err(`打开失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async function openLinkInSystem(url: string) {
+    setLinkMenu(null);
+    try {
+      await sendCommand("shell.open_url", { url });
+      toast.ok(`已在系统浏览器打开：${url}`);
+    } catch (err) {
+      toast.err(`系统浏览器打开失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async function copyChatText(text: string, okMsg: string) {
+    setLinkMenu(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.ok(okMsg);
+    } catch {
+      toast.err("复制失败");
+    }
+  }
   // 系统提示词 AI 优化弹窗（复用 PromptOptimizeDialog，kind=agent_system）
   const [promptOptimizeOpen, setPromptOptimizeOpen] = useState(false);
   // 描述 AI 优化弹窗（kind=agent_description，改写职责说明）
@@ -2554,6 +2630,39 @@ export function AgentDetailPage() {
   return (
     <div className="wf-page agents-detail">
       <AgentTabBar />
+      {linkMenu ? createPortal(
+        <>
+          <div className="agents-chat__link-mask" onPointerDown={() => setLinkMenu(null)} />
+          <div
+            className="agents-chat__link-menu"
+            role="menu"
+            style={{
+              left: Math.max(8, Math.min(linkMenu.x, window.innerWidth - 208)),
+              top: Math.max(8, Math.min(linkMenu.y, window.innerHeight - (linkMenu.url ? 116 : 52))),
+            }}
+          >
+            {linkMenu.url ? (
+              <>
+                <button type="button" role="menuitem" onClick={() => void copyChatText(linkMenu.url!, "已复制链接")}>
+                  <Copy size={13} /> 复制链接
+                </button>
+                <button type="button" role="menuitem" onClick={() => void openLinkInWorkspace(linkMenu.url!)}>
+                  <ExternalLink size={13} /> 在工作区打开
+                </button>
+                <button type="button" role="menuitem" onClick={() => void openLinkInSystem(linkMenu.url!)}>
+                  <Globe size={13} /> 系统浏览器打开
+                </button>
+              </>
+            ) : null}
+            {linkMenu.copyText ? (
+              <button type="button" role="menuitem" onClick={() => void copyChatText(linkMenu.copyText!, "已复制所选内容")}>
+                <Copy size={13} /> 复制所选内容
+              </button>
+            ) : null}
+          </div>
+        </>,
+        document.body,
+      ) : null}
       {promptOptimizeOpen ? (
         <PromptOptimizeDialog
           kind="agent_system"
@@ -3322,7 +3431,9 @@ export function AgentDetailPage() {
           </div>
 
           <div className="agents-chat__viewport">
-          <div className="agents-chat__body" ref={listRef} onScroll={onListScroll}>
+          <div className="agents-chat__body" ref={listRef}
+            onScroll={(e) => { onListScroll(e); setLinkMenu(null); }}
+            onClick={handleChatBodyClick} onContextMenu={handleChatBodyContext}>
             {wfCard ? (
               <div className={"agents-chat__wf-live" + (wfCard.done ? " is-done" : "")}>
                 <div className="agents-chat__wf-live-head">

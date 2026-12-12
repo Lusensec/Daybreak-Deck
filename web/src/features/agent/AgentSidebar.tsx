@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import { BridgeCommandError, sendCommand } from "../../services/ws";
 import { normalizeUrl, useBrowserStore } from "../browser/store";
+import { useNativeBrowserSuspend } from "../browser/useNativeBrowserSuspend";
 import { useDetachStore } from "../floating/detachStore";
 import { useToast } from "../../components/toast";
 import "./AgentSidebar.css";
@@ -392,6 +393,24 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
     return { x: r.left, y: r.top, width: r.width, height: r.height };
   }, []);
 
+  // 全局浮层（工作台设置/确认框/提示词弹层等，均为 HTML 遮罩）出现 → 隐藏原生控件；
+  // 消失 → 按当前标签重新 attach 恢复。不依赖各弹窗 store 状态，新浮层复用 mask 类名即生效
+  const overlayOpen = useNativeBrowserSuspend(
+    tab === "browser" && nativeMode && !!activeTab && !agentDetached,
+    () => { void sendCommand("browser.hide", {}).catch(() => {}); },
+    () => {
+      if (!activeTab) return;
+      const rect = readRect();
+      if (!rect) return;
+      void sendCommand("browser.attach", {
+        tab_id: activeTab.id,
+        url: activeTab.url,
+        rect,
+        show: true,
+      }).catch(() => {});
+    },
+  );
+
   // 原生模式：激活当前标签并让 WebView2 子窗体覆盖占位区
   useEffect(() => {
     if (tab !== "browser" || !nativeMode || !activeTab || suspended || agentDetached) return;
@@ -413,9 +432,9 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
     return () => { cancelled = true; };
   }, [tab, nativeMode, activeTab, activeTabId, activeTabUrl, suspended, agentDetached, readRect, toast]);
 
-  // 布局变化时同步原生控件矩形（CSS 像素，DPI 由后端换算）
+  // 布局变化时同步原生控件矩形（CSS 像素，DPI 由后端换算）；浮层挂起/隐藏期停止推送
   useEffect(() => {
-    if (tab !== "browser" || !nativeMode || !activeTab || suspended || agentDetached) return;
+    if (tab !== "browser" || !nativeMode || !activeTab || suspended || agentDetached || overlayOpen) return;
     const el = frameRef.current;
     if (!el) return;
     const sync = () => {
@@ -430,7 +449,7 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
       ro.disconnect();
       window.removeEventListener("resize", sync);
     };
-  }, [tab, nativeMode, activeTab, activeTabId, suspended, agentDetached, readRect]);
+  }, [tab, nativeMode, activeTab, activeTabId, suspended, agentDetached, overlayOpen, readRect]);
 
   // 切到文件页签或浮层打开时隐藏原生控件；条件解除后由 attach 副作用重新显示
   useEffect(() => {

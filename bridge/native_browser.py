@@ -517,6 +517,10 @@ def set_rect(rect: dict) -> dict:
     form = _require_form()
     with _LOCK:
         def _do():
+            # 浮层挂起期（hide() 置 _SUSPENDED）跳过矩形同步：宿主本就隐藏，
+            # 前端 ResizeObserver 的持续推送既无效还可能先于浮层关闭后的 attach 抢跑
+            if _SUSPENDED:
+                return
             scale = _dpi_scale(form)
             for host in _form_hosts(form):
                 host.set_rect(x, y, w, h, scale)
@@ -731,8 +735,12 @@ def reattach_to_main(tab_id: str) -> dict:
         # 已经被主窗口的 attach 抢先收回 → 保持其显示状态，避免又隐藏成空白
         if host.form is main:
             return
+        global _SUSPENDED
         host.reparent(main)
         host.set_visible(False)
+        # 宿主回到主窗口（隐藏态）：清掉过期的挂起标志，
+        # 否则 hide() 遗留的 _SUSPENDED=True 会让后续 set_rect 一直空转
+        _SUSPENDED = False
 
     try:
         _ui(main, _do)
@@ -749,6 +757,11 @@ def set_rect_for(tab_id: str, rect: dict, zoom: float | None = None) -> dict:
         raise NativeBrowserError("BROWSER_NO_TAB", "浏览器标签不存在")
 
     def _do():
+        # 仅主窗口宿主受 _SUSPENDED 约束（hide() 只隐藏主窗口标签）；
+        # 浮动子窗口宿主不受影响
+        main = _active_form()
+        if _SUSPENDED and host.form is main:
+            return
         host.set_rect(x, y, w, h, _dpi_scale(host.form), zoom=zoom)
 
     _ui(host.form, _do)

@@ -120,8 +120,7 @@
 
 .chat-md a {
   color: var(--accent, #2563eb);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration: none;
 }
 
 .chat-md img {

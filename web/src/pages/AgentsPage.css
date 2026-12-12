@@ -432,11 +432,10 @@ body.agents-resizing {
 }
 
 /* 用户气泡是蓝底（--accent），而全局链接色默认同为 --accent，蓝字蓝底会看不清，
-   用户消息内的 URL/链接改为白色下划线，保持可读 */
+   用户消息内的 URL/链接改为白色，去除下划线以保持美观 */
 .agents-chat__msg--user .agents-chat__bubble .chat-md a {
   color: #fff;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration: none;
 }
 
 /* 用户气泡内容走 Markdown 渲染，去掉基类 pre-wrap 兜底，避免空行/双换行异常 */
@@ -1116,6 +1115,52 @@ body.agents-resizing {
   color: var(--muted);
   font-size: 12px;
   text-align: center;
+}
+
+/* ---- 聊天区链接右键菜单（复制链接/在工作区打开/系统浏览器打开、复制选区） ---- */
+.agents-chat__link-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+}
+
+.agents-chat__link-menu {
+  position: fixed;
+  z-index: 201;
+  min-width: 196px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+
+.agents-chat__link-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agents-chat__link-menu button:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.agents-chat__link-menu button svg {
+  flex: 0 0 auto;
+  color: var(--muted);
 }
 
 /* 富文本输入器：纯文本 + 内联技能胶囊（contenteditable） */
