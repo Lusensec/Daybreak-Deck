@@ -36,6 +36,7 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import ipaddress
 import json
@@ -1821,10 +1822,9 @@ def list_workspace(raw_path: str, limit: int = 500) -> dict:
     return {"path": str(root), "entries": entries, "truncated": len(entries) >= limit}
 
 
-def read_workspace_file(root_path: str, relative_path: str,
-                        max_bytes: int = 65536) -> dict:
-    """只读读取工作区内单个文件，供前端预览文本/识别二进制。"""
-    text = str(root_path or "").strip()
+def _workspace_root(raw_path: str) -> Path:
+    """解析只读预览用的工作区根（相对路径按项目根解析、符号链接归一；供 workspace.* 系列复用）。"""
+    text = str(raw_path or "").strip()
     if not text:
         raise AgentError("WORKSPACE_INVALID", "工作区目录不能为空")
     root = Path(text).expanduser()
@@ -1836,6 +1836,13 @@ def read_workspace_file(root_path: str, relative_path: str,
         raise AgentError("WORKSPACE_INVALID", f"工作区路径无效：{e}") from None
     if not root.is_dir():
         raise AgentError("WORKSPACE_INVALID", f"工作区不存在或不是目录：{text}")
+    return root
+
+
+def read_workspace_file(root_path: str, relative_path: str,
+                        max_bytes: int = 65536) -> dict:
+    """只读读取工作区内单个文件，供前端预览文本/识别二进制。"""
+    root = _workspace_root(root_path)
 
     limit = _int_arg(max_bytes, 65536, 1, 1_048_576)
     try:
@@ -1870,6 +1877,55 @@ def read_workspace_file(root_path: str, relative_path: str,
     if not binary:
         result["content"] = data.decode("utf-8", errors="replace")
     return result
+
+
+# 可预览图片格式：扩展名（小写去点）→ MIME。svg 走文本通道（img 标签渲染 svg 存在脚本注入面，不放行）
+_IMAGE_MIME = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "gif": "image/gif",
+    "webp": "image/webp",
+    "bmp": "image/bmp",
+}
+
+
+def read_workspace_image(root_path: str, relative_path: str,
+                         max_bytes: int = 4_194_304) -> dict:
+    """读取工作区内图片文件返回 base64，供前端侧栏应用内预览。
+
+    整文件读取（截断半个图是花屏）；超过 max_bytes（默认 4MB，上限 8MB）抛
+    WORKSPACE_TOO_LARGE，由前端回退「用系统程序打开」空态。路径围栏复用
+    _resolve_workspace_path（root 内 + 符号链接归一），与 workspace.read 同源。
+    """
+    root = _workspace_root(root_path)
+    limit = _int_arg(max_bytes, 4_194_304, 1, 8_388_608)
+    try:
+        target = _resolve_workspace_path(relative_path, root, must_exist=True)
+    except RuntimeError as e:
+        raise AgentError("WORKSPACE_INVALID", str(e)) from None
+    if not target.is_file():
+        raise AgentError("WORKSPACE_INVALID", "目标不是文件")
+    mime = _IMAGE_MIME.get(target.suffix.lstrip(".").lower())
+    if not mime:
+        raise AgentError("WORKSPACE_IMAGE_TYPE",
+                         f"不支持的图片格式：{target.suffix.lstrip('.') or '未知'}")
+    size = target.stat().st_size
+    if size > limit:
+        raise AgentError("WORKSPACE_TOO_LARGE",
+                         f"文件 {size} 字节，超过图片预览上限 {limit} 字节")
+    try:
+        with target.open("rb") as f:
+            raw = f.read()
+    except OSError as e:
+        raise AgentError("WORKSPACE_INVALID", f"文件读取失败：{e}") from None
+    return {
+        "path": str(target),
+        "relative_path": _rel_path(target, root),
+        "mime": mime,
+        "size": size,
+        "data": base64.b64encode(raw).decode("ascii"),
+    }
 
 
 def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
-  ArrowLeft, ArrowRight, ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, Globe,
+  ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Code, Eye, ExternalLink, FileText, Folder, FolderOpen, Globe,
   Loader2, RefreshCw, X,
 } from "lucide-react";
 import { BridgeCommandError, sendCommand } from "../../services/ws";
@@ -9,11 +9,12 @@ import { normalizeUrl, useBrowserStore } from "../browser/store";
 import { useNativeBrowserSuspend } from "../browser/useNativeBrowserSuspend";
 import { useDetachStore } from "../floating/detachStore";
 import { useToast } from "../../components/toast";
+import { Markdown } from "../chat/Markdown";
 import "./AgentSidebar.css";
 
 /** 可直接预览的文本类扩展名（其余文件交给系统打开） */
 const TEXT_EXTENSIONS = new Set([
-  "txt", "md", "json", "csv", "yaml", "yml", "log", "js", "ts", "tsx", "jsx",
+  "txt", "md", "markdown", "json", "csv", "yaml", "yml", "log", "js", "ts", "tsx", "jsx",
   "py", "css", "html", "xml", "sh", "cmd", "ini", "toml",
 ]);
 
@@ -31,6 +32,12 @@ function formatBytes(bytes: number): string {
 function isTextFile(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return TEXT_EXTENSIONS.has(ext);
+}
+
+/** Markdown 文件：预览支持「渲染 / 源文」双视图切换 */
+function isMarkdownFile(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return ext === "md" || ext === "markdown";
 }
 
 interface TreeNode {
@@ -89,10 +96,24 @@ interface WorkspaceEntry {
   size: number;
 }
 
+/** 应用内可预览的图片扩展名（后端 workspace.image 白名单同源；svg 有脚本注入面，走文本通道不放行） */
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
+
+function isImageFile(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return IMAGE_EXTENSIONS.has(ext);
+}
+
 interface PreviewState {
   path: string;
   content: string;
   truncated: boolean;
+  /** 图片预览：image MIME；无 = 文本/md */
+  mime?: string;
+  /** 图片预览：base64 数据 */
+  data?: string;
+  /** 预览不可用（超过大小上限 / 读取失败）：显示空态 + 系统打开入口 */
+  error?: string;
 }
 
 interface AgentSidebarProps {
@@ -131,7 +152,10 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
   const [filter, setFilter] = useState("");
   const [preview, setPreview] = useState<PreviewState | null>(null);
   const [previewLoading, setPreviewLoading] = useState("");
-  const [previewRatio, setPreviewRatio] = useState(45);
+  // 文本预览高度（px）：null = 尚未拖过分隔线，走 CSS 默认 45%；拖过后存像素值精确跟手
+  const [previewPx, setPreviewPx] = useState<number | null>(null);
+  // md 双视图：默认渲染态；换文件时重置（不跨文件记忆用户选择）
+  const [mdView, setMdView] = useState<"rendered" | "source">("rendered");
   const paneRef = useRef<HTMLDivElement | null>(null);
   const resizingRef = useRef(false);
   const listSeqRef = useRef(0);
@@ -201,28 +225,49 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
     });
   }, []);
 
+  /** 拖动「列表 ↔ 文本预览」分割线：像素高度 + rAF 合帧 + 可用区全行程钳位。
+   *  旧实现三处问题：① 按 pane 全高做 15/80% 钳位，把手只能活动在中段 65% 区间，
+   *  越界即「瞬移/不跟手」；② 每个 mousemove 都 setState 且按 1% 量化，与鼠标不同步；
+   *  ③ 列表高度每帧被挤压，滚动锚定把文本区内容顶动。修正后：行程按「可用高度」
+   *  （pane − 工具条 − 把手行）计算，mousemove 只记最新坐标、每帧 rAF 结算一次，
+   *  松手补最后一帧；列表禁用滚动锚定（.agent-sidebar__list 的 overflow-anchor:none）。 */
   function startPreviewResize(e: React.MouseEvent) {
     e.preventDefault();
-    resizingRef.current = true;
     const pane = paneRef.current;
     if (!pane) return;
+    resizingRef.current = true;
 
-    function onMove(me: MouseEvent) {
-      if (!resizingRef.current || !pane) return;
-      const rect = pane.getBoundingClientRect();
-      const handleY = me.clientY - rect.top;
-      const previewH = rect.bottom - handleY;
-      const ratio = Math.min(80, Math.max(15, (previewH / rect.height) * 100));
-      setPreviewRatio(Math.round(ratio));
-    }
+    const handleEl = e.currentTarget;
+    const paneH = pane.clientHeight;
+    const toolbarH = (pane.querySelector(".agent-sidebar__toolbar") as HTMLElement | null)?.clientHeight ?? 0;
+    const available = Math.max(40, paneH - toolbarH - 6); // 6px = 分割线行高
+    const minH = 48; // 至少保留预览标题行
+    const maxH = Math.round(available * 0.95); // 给列表留一线空间，避免压成 0
+    // 起点 = 当前实际渲染的预览高度（首次为 CSS 默认 45%，之后是上次拖拽结果）
+    const measured = (handleEl.nextElementSibling as HTMLElement | null)?.getBoundingClientRect().height ?? 0;
+    const startH = Math.min(maxH, Math.max(minH, measured || Math.round(available * 0.45)));
+    const startY = e.clientY;
+    let raf = 0;
+    let latestY = startY;
 
-    function onUp() {
+    const apply = () => {
+      raf = 0;
+      // 鼠标上移 → 预览变高：next = 起点 + (按下时 Y − 当前 Y)
+      setPreviewPx(Math.min(maxH, Math.max(minH, startH + (startY - latestY))));
+    };
+    const onMove = (me: MouseEvent) => {
+      if (!resizingRef.current) return;
+      latestY = me.clientY;
+      if (!raf) raf = requestAnimationFrame(apply); // 至多每帧结算一次，中间事件只覆盖坐标
+    };
+    const onUp = () => {
       resizingRef.current = false;
+      if (raf) { cancelAnimationFrame(raf); apply(); } // 补最后一帧，停在松手位置
       document.removeEventListener("mousemove", onMove);
       document.removeEventListener("mouseup", onUp);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
-    }
+    };
 
     document.body.style.cursor = "row-resize";
     document.body.style.userSelect = "none";
@@ -287,16 +332,57 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
     }
   }
 
-  /** 点击条目：文本文件内联预览，其余（含二进制）交给系统打开 */
+  /** 交给系统默认程序打开（shell.open_folder 对文件路径在 Windows 上走 startfile） */
+  async function openInSystem(relPath?: string) {
+    if (!rootAbs) return;
+    const target = relPath
+      ? `${rootAbs.replace(/[\\/]+$/, "")}/${relPath}`
+      : rootAbs;
+    try {
+      await sendCommand("shell.open_folder", { path: target });
+    } catch (e) {
+      toast.err(`打开文件失败：${errText(e)}`);
+    }
+  }
+
+  /** 点击条目：文本/md 内联预览，图片走 workspace.image 应用内预览，其余交给系统打开 */
   async function openEntry(entry: WorkspaceEntry) {
     if (entry.type !== "file" || !rootAbs) return;
-    const absPath = `${rootAbs.replace(/[\\/]+$/, "")}/${entry.path}`;
-    if (!isTextFile(entry.path)) {
+    if (isImageFile(entry.path)) {
+      const seq = ++previewSeqRef.current;
+      setPreviewLoading(entry.path);
       try {
-        await sendCommand("shell.open_folder", { path: absPath });
+        const r = await sendCommand("workspace.image", {
+          path: rootAbs,
+          file: entry.path,
+          max_bytes: 4 * 1024 * 1024,
+        });
+        if (seq !== previewSeqRef.current) return;
+        setPreview({
+          path: entry.path,
+          content: "",
+          truncated: false,
+          mime: String(r.mime ?? ""),
+          data: String(r.data ?? ""),
+        });
+        setMdView("rendered");
       } catch (e) {
-        toast.err(`打开文件失败：${errText(e)}`);
+        // 超限/格式不支持：预览空态保留路径，给「用系统程序打开」兜底入口
+        if (seq === previewSeqRef.current) {
+          setPreview({
+            path: entry.path,
+            content: "",
+            truncated: false,
+            error: `${errText(e)}（可改用系统程序查看）`,
+          });
+        }
+      } finally {
+        if (seq === previewSeqRef.current) setPreviewLoading("");
       }
+      return;
+    }
+    if (!isTextFile(entry.path)) {
+      void openInSystem(entry.path);
       return;
     }
     const seq = ++previewSeqRef.current;
@@ -311,7 +397,7 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
       if (r.binary === true) {
         // 扩展名像文本但内容是二进制：仍交给系统打开
         setPreview(null);
-        await sendCommand("shell.open_folder", { path: absPath });
+        void openInSystem(entry.path);
         return;
       }
       setPreview({
@@ -319,6 +405,7 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
         content: String(r.content ?? ""),
         truncated: r.truncated === true,
       });
+      setMdView("rendered"); // 新文件统一从渲染视图开始
     } catch (e) {
       if (seq === previewSeqRef.current) toast.err(`读取文件失败：${errText(e)}`);
     } finally {
@@ -646,12 +733,25 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
                   onMouseDown={startPreviewResize}
                   title="拖动调整预览高度"
                 />
-                <div className="agent-sidebar__preview" style={{ height: `${previewRatio}%` }}>
+                <div
+                  className="agent-sidebar__preview"
+                  style={previewPx != null ? { height: previewPx } : undefined}
+                >
                   <div className="agent-sidebar__preview-head">
                     <FileText size={12} />
                     <span className="agent-sidebar__preview-name" title={preview.path}>
                       {preview.path}
                     </span>
+                    {isMarkdownFile(preview.path) ? (
+                      <button
+                        type="button"
+                        className="agent-sidebar__icon-btn"
+                        onClick={() => setMdView((cur) => (cur === "rendered" ? "source" : "rendered"))}
+                        title={mdView === "rendered" ? "查看源文" : "查看 MD 预览"}
+                      >
+                        {mdView === "rendered" ? <Code size={12} /> : <Eye size={12} />}
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="agent-sidebar__icon-btn"
@@ -661,10 +761,38 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
                       <X size={12} />
                     </button>
                   </div>
-                  {preview.truncated ? (
-                    <div className="agent-sidebar__hint">内容超过 64KB，已截断</div>
-                  ) : null}
-                  <pre className="agent-sidebar__preview-text">{preview.content}</pre>
+                  {preview.error ? (
+                    // 图片超限 / 读取失败：空态 + 系统打开兜底
+                    <div className="agent-sidebar__state agent-sidebar__state--error">
+                      <div>{preview.error}</div>
+                      <button type="button" className="agent-sidebar__retry" onClick={() => void openInSystem(preview.path)}>
+                        用系统程序打开
+                      </button>
+                    </div>
+                  ) : preview.mime ? (
+                    // 图片预览：data URI 内联渲染（base64 由后端 workspace.image 提供）
+                    <div className="agent-sidebar__preview-img">
+                      <img
+                        className="agent-sidebar__preview-img-el"
+                        src={`data:${preview.mime};base64,${preview.data ?? ""}`}
+                        alt={preview.path}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      {preview.truncated ? (
+                        <div className="agent-sidebar__hint">内容超过 64KB，已截断</div>
+                      ) : null}
+                      {isMarkdownFile(preview.path) && mdView === "rendered" ? (
+                        // 渲染视图：共享 Markdown（marked GFM + sanitize-html 清洗），容器样式见 .agent-sidebar__preview-md
+                        <div className="agent-sidebar__preview-md">
+                          <Markdown>{preview.content}</Markdown>
+                        </div>
+                      ) : (
+                        <pre className="agent-sidebar__preview-text">{preview.content}</pre>
+                      )}
+                    </>
+                  )}
                 </div>
               </>
             ) : null}

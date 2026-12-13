@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.84"
+APP_VERSION = "3.1.85"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.85":
+"""
+Agent 侧栏工作区文件预览增强（应用内图片预览 + Markdown 双视图）：
+1、新增 workspace.image RPC 与 read_workspace_image：按扩展名白名单（png/jpg/jpeg/gif/webp/bmp，svg 走文本通道不放行）整文件读取图片返回 base64 + MIME；路径围栏与 workspace.read 同源（root 内 + 符号链接归一）；默认 4MB、上限 8MB，超限抛 WORKSPACE_TOO_LARGE 由前端回退「用系统程序打开」
+2、Agent 侧栏预览区支持图片在应用内查看（object-fit contain 小图居中、大图滚动兜底，不拉伸变形）；其余图片类型与超限文件仍走系统打开
+3、Markdown 文件预览支持「渲染 / 源文」双视图切换（渲染视图复用 .chat-md 元素样式，侧栏按 12px 密度收紧）；markdown 加入可预览扩展名白名单
+4、预览区分割线拖拽时禁用滚动锚定（overflow-anchor: none），修复拖动时列表内容跳动
+5、附新单测（图片白名单 / 超限 / 路径围栏 / 非文件）与 FloatingWindow.css 小样式修正
+""",
     "v3.1.84":
 """
 浏览器 Agent 感知-行动闭环（选择器诊断 / 坐标点击 / iframe 提取 / 截图视觉回传 / 元素选取）：

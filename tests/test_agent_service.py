@@ -1561,6 +1561,68 @@ def test_read_workspace_file_rejects_outside(iso_root):
     assert ei.value.code == "WORKSPACE_INVALID"
 
 
+# 1×1 PNG 魔数头 + 占位体：预览通道只按扩展名分流，不解析像素
+_FAKE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+
+
+def test_read_workspace_image_ok(iso_root):
+    root = iso_root / "ws"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "shot.png").write_bytes(_FAKE_PNG)
+
+    out = agent_service.read_workspace_image(str(root), "sub/shot.png")
+
+    assert out["mime"] == "image/png"
+    assert out["size"] == len(_FAKE_PNG)
+    assert out["relative_path"] == "sub/shot.png"
+    import base64 as b64
+    assert b64.b64decode(out["data"]) == _FAKE_PNG
+
+
+def test_read_workspace_image_uppercase_ext(iso_root):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (root / "photo.JPG").write_bytes(b"\xff\xd8\xff\xe0fake")
+
+    out = agent_service.read_workspace_image(str(root), "photo.JPG")
+    assert out["mime"] == "image/jpeg"
+
+
+def test_read_workspace_image_rejects_non_image(iso_root):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (root / "a.txt").write_text("x", encoding="utf-8")
+    # svg 走文本通道：img 标签渲染 svg 有脚本注入面，图片通道必须拒绝
+    (root / "a.svg").write_text("<svg><script>1</script></svg>", encoding="utf-8")
+
+    with pytest.raises(agent_service.AgentError) as ei:
+        agent_service.read_workspace_image(str(root), "a.txt")
+    assert ei.value.code == "WORKSPACE_IMAGE_TYPE"
+    with pytest.raises(agent_service.AgentError) as ei2:
+        agent_service.read_workspace_image(str(root), "a.svg")
+    assert ei2.value.code == "WORKSPACE_IMAGE_TYPE"
+
+
+def test_read_workspace_image_too_large(iso_root):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (root / "big.png").write_bytes(b"\x00" * 10)
+
+    with pytest.raises(agent_service.AgentError) as ei:
+        agent_service.read_workspace_image(str(root), "big.png", max_bytes=4)
+    assert ei.value.code == "WORKSPACE_TOO_LARGE"
+
+
+def test_read_workspace_image_rejects_outside(iso_root):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (iso_root / "outside.png").write_bytes(_FAKE_PNG)
+
+    with pytest.raises(agent_service.AgentError) as ei:
+        agent_service.read_workspace_image(str(root), "../outside.png")
+    assert ei.value.code == "WORKSPACE_INVALID"
+
+
 def test_skill_summary_injected_into_system_prompt(iso_root):
     """Skill 只注入概要（名称 / id / 描述），正文留给 skill_load 按需加载。"""
     skill_service.save_skill({

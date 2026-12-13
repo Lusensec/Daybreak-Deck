@@ -159,6 +159,8 @@
   min-height: 0;
   padding: 4px 6px;
   overflow-y: auto;
+  /* 拖动「列表↔预览」分割线时列表高度每帧变化：禁用滚动锚定，避免 scrollTop 被自动修正导致内容跳动 */
+  overflow-anchor: none;
 }
 
 .agent-sidebar__entry {
@@ -282,12 +284,14 @@
   height: 2px;
 }
 
-/* 文本预览：高度由分割线拖拽控制 */
+/* 文本预览：高度由分割线拖拽控制（拖过之后 JS 写像素值 inline 覆盖）；
+   默认 45%（首次打开尚未拖过时的初值） */
 .agent-sidebar__preview {
   display: flex;
   flex-direction: column;
   flex: 0 0 auto;
   min-height: 0;
+  height: 45%;
   overflow: hidden;
 }
 
@@ -323,6 +327,48 @@
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* MD 渲染视图容器：与源文 pre 同占位（滚动/内边距一致）；元素样式复用 .chat-md（Markdown.tsx 自带），
+   侧栏密度按 12px 字号收紧 */
+.agent-sidebar__preview-md {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 10px 10px;
+  overflow: auto;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 侧栏紧凑覆盖：.chat-md 密度按聊天气泡调的，这里收窄标题间距与代码块字号 */
+.agent-sidebar__preview-md .chat-md h1,
+.agent-sidebar__preview-md .chat-md h2,
+.agent-sidebar__preview-md .chat-md h3,
+.agent-sidebar__preview-md .chat-md h4 {
+  margin: 8px 0 4px;
+}
+
+.agent-sidebar__preview-md .chat-md code {
+  font-size: 11px;
+}
+
+/* 图片预览：外层与源文 pre 同占位（滚动/内边距一致）；
+   内层 min-height 撑满 + flex 居中，小图居中、大图可滚动，object-fit 不拉伸变形 */
+.agent-sidebar__preview-img {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+}
+
+.agent-sidebar__preview-img-el {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;   /* 小图居中不变形、大图等比缩放进容器，超大图滚动兜底 */
+  background: var(--panel);
+  border-radius: 6px;
 }
 
 /* ---- 浏览器页签 ---- */

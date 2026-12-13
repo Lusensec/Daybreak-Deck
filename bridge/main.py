@@ -1668,8 +1668,20 @@ def _register_builtin_commands() -> None:
         except agent_service.AgentError as e:
             raise BridgeError(e.code, e.message) from None
 
+    async def _workspace_image(p, _ws):
+        try:
+            return await asyncio.to_thread(
+                agent_service.read_workspace_image,
+                str(p.get("path", "")),
+                str(p.get("file", "")),
+                p.get("max_bytes", 4_194_304),
+            )
+        except agent_service.AgentError as e:
+            raise BridgeError(e.code, e.message) from None
+
     _bus.register("workspace.list", _workspace_list)
     _bus.register("workspace.read", _workspace_read)
+    _bus.register("workspace.image", _workspace_image)
     _bus.register("browser.reload", _browser_reload)
     _bus.register("browser.navigate", _browser_navigate)
     _bus.register("browser.back", _browser_back)
