@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.92"
+APP_VERSION = "3.1.93"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.93":
+"""
+LLM 测试连接 enabled 字段误读修复与固定端口桥接启动脚本：
+1、test_connection 的 override 处理忽略 enabled 字段（全局开关不属于模型字段），修复「测试连接」把全局启用态带进模型配置导致的误判；LLM 设置页同步精简（SettingsModal −95 行冗余状态与样式）
+2、新增 scripts/start_bridge_48766.py：固定端口 48766 拉起桥接服务（手动 / 分离方式调试用）
+""",
     "v3.1.92":
 """
 LLM 配置升级为「供应商实体」模型（vendors 顶层集合 + 下推连接字段）：

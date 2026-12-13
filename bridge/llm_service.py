@@ -637,7 +637,10 @@ def test_connection(override: dict | None = None) -> dict:
     cfg = get_config()
     if isinstance(override, dict):
         for k, v in override.items():
-            if k in _MODEL_FIELD_DEFAULTS or k in ("enabled", "provider"):
+            # enabled 是全局开关，不属于模型字段，测试连接时忽略
+            if k == "enabled":
+                continue
+            if k in _MODEL_FIELD_DEFAULTS or k == "provider":
                 cfg[k] = _coerce(k, v)
     api_key = str(cfg.get("api_key") or "").strip()
     if not api_key:

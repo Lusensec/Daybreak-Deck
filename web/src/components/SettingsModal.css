@@ -1827,20 +1827,6 @@
 }
 .model-list__add-vendor:disabled { opacity: 0.5; cursor: not-allowed; }
 
-/* 供应商卡编辑区内的「手动加模型行」 */
-.llm-model-addrow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.llm-model-addrow input {
-  flex: 1 1 0;
-  min-width: 0;
-}
-.llm-model-addrow__btn {
-  flex: 0 0 auto;
-}
-
 /* ================= 命令搜索路径（command_env_paths） ================= */
 .cmd-env-paths {
   display: flex;

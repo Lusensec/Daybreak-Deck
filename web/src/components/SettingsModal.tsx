@@ -298,8 +298,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [pickerQuery, setPickerQuery] = useState("");
   const [pickerSel, setPickerSel] = useState<Set<string>>(new Set());
   const [pickerBusy, setPickerBusy] = useState(false);
-  /** 供应商卡编辑区内「手动加模型行」输入框 */
-  const [rowAddModelId, setRowAddModelId] = useState("");
   const [mcp, setMcp] = useState<McpInfo | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
   // 打开定位参数（store 提供，打开后消费一次）：指定标签页 + 工具管理内预选 菜单栏/导航栏
@@ -876,7 +874,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       setRowAdvancedOpen(null);
       setLlmResult(null);
       setRemoteModels([]);
-      setRowAddModelId("");
       return;
     }
     const first = g.models[0];
@@ -901,7 +898,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     setRowAdvancedOpen(null);
     setLlmResult(null);
     setRemoteModels([]);
-    setRowAddModelId("");
     setEditingGroupId(g.key);
   }
 
@@ -1096,33 +1092,37 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         }
         if (rowDraft && (rowDraft.max_tokens !== undefined || rowDraft.max_input_tokens !== undefined
             || rowDraft.vision !== undefined || rowDraft.reasoning_efforts !== undefined)) {
-            if (rowDraft.max_tokens === undefined || rowDraft.max_tokens === "") {
-              toast.err("请填写最大输出 tokens");
+            // 草稿未覆盖的字段沿用已保存值，与输入框的显示规则保持一致
+            const rawMaxTokens = rowDraft.max_tokens ?? m.max_tokens;
+            if (rawMaxTokens === undefined || rawMaxTokens === "") {
+              toast.err(`请填写「${model}」的最大输出 tokens`);
               setLlmBusy(false);
               return;
             }
-            const maxTokens = Number(rowDraft.max_tokens);
+            const maxTokens = Number(rawMaxTokens);
             if (!Number.isFinite(maxTokens) || maxTokens < 1) {
-              toast.err("最大输出 tokens 必须大于等于 1");
+              toast.err(`「${model}」的最大输出 tokens 必须大于等于 1`);
               setLlmBusy(false);
               return;
             }
             patch.max_tokens = Math.trunc(maxTokens);
-            const rawInput = rowDraft.max_input_tokens ?? 0;
+            const rawInput = rowDraft.max_input_tokens ?? m.max_input_tokens ?? 0;
             if (rawInput === "") {
-              toast.err("最大输入 tokens 请填 0 或具体数值（0 表示不发送）");
+              toast.err(`「${model}」的最大输入 tokens 请填 0 或具体数值（0 表示不发送）`);
               setLlmBusy(false);
               return;
             }
             const maxInput = Number(rawInput);
             if (!Number.isFinite(maxInput) || maxInput < 0) {
-              toast.err("最大输入 tokens 不能小于 0");
+              toast.err(`「${model}」的最大输入 tokens 不能小于 0`);
               setLlmBusy(false);
               return;
             }
             patch.max_input_tokens = Math.trunc(maxInput);
-            patch.vision = rowDraft.vision === true;
-            patch.reasoning_efforts = Array.isArray(rowDraft.reasoning_efforts) ? rowDraft.reasoning_efforts : [];
+            patch.vision = rowDraft.vision !== undefined ? rowDraft.vision === true : m.vision === true;
+            patch.reasoning_efforts = Array.isArray(rowDraft.reasoning_efforts)
+              ? rowDraft.reasoning_efforts
+              : (Array.isArray(m.reasoning_efforts) ? m.reasoning_efforts : []);
         }
         const updated = await sendCommand("llm.update", { model_id: m.id, patch }) as LlmListResult;
         setLlmList(updated);
@@ -1132,7 +1132,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       setRowDrafts({});
       setRowAdvancedOpen(null);
       setRemoteModels([]);
-      setRowAddModelId("");
       toast.ok(g.models.length > 1 ? `已保存 ${g.models.length} 个模型的配置`
         : g.models.length === 1 ? "模型配置已保存" : "供应商配置已保存");
     } catch (e) {
@@ -1177,12 +1176,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       };
       const latency = Number(r.latency_ms ?? 0);
       const reply = String(r.reply ?? "").trim();
-      setLlmResult({
-        ok: true,
-        text: `连接成功 · ${latency}ms · ${model}${reply ? ` · ${reply}` : ""}`,
-      });
+      toast.ok(`连接成功 · ${latency}ms · ${model}${reply ? ` · ${reply}` : ""}`);
     } catch (e) {
-      setLlmResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+      toast.err(`连接失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setLlmBusy(false);
     }
@@ -1205,7 +1201,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           setRowDrafts({});
           setRowAdvancedOpen(null);
           setRemoteModels([]);
-          setRowAddModelId("");
         } else {
           setRowDrafts((prev) => {
             const next = { ...prev };
@@ -1255,7 +1250,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         setRowAdvancedOpen(null);
         setLlmResult(null);
         setRemoteModels([]);
-        setRowAddModelId("");
       }
       toast.ok("已添加供应商，请完善配置");
     } catch (e) {
@@ -1287,42 +1281,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         setRowDrafts({});
         setRowAdvancedOpen(null);
         setRemoteModels([]);
-        setRowAddModelId("");
       }
       toast.ok("供应商已删除");
     } catch (e) {
       toast.err(`删除失败：${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setLlmBusy(false);
-    }
-  }
-
-  /** 供应商卡编辑区内手动添加一个模型行（继承组共享连接字段 + 归属 vendor_id） */
-  async function addRowModel(g: ProviderGroup) {
-    if (llmBusy) return;
-    const modelId = rowAddModelId.trim();
-    if (!modelId) return;
-    const shared = buildGroupSharedPatch();
-    if (!shared) return;
-    setLlmBusy(true);
-    try {
-      const r = await sendCommand("llm.add", {
-        model: {
-          name: modelId,
-          model: modelId,
-          provider: shared.provider,
-          base_url: shared.base_url,
-          api_key: shared.api_key,
-          protocol: shared.protocol,
-          vendor_id: g.vendorId,
-          vendor_name: shared.name,
-        },
-      }) as LlmListResult;
-      setLlmList(r);
-      setRowAddModelId("");
-      toast.ok(`已添加模型：${modelId}`);
-    } catch (e) {
-      toast.err(`添加失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setLlmBusy(false);
     }
@@ -2382,33 +2344,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                               </div>
                             );
                           })}
-
-                          {/* 手动加模型行（继承组共享连接字段 + 归属当前供应商） */}
-                          <div className="llm-field llm-field--wide">
-                            <div className="llm-model-addrow">
-                              <input
-                                className="llm-model-row__id"
-                                value={rowAddModelId}
-                                placeholder="手动添加模型：填写上游模型 ID"
-                                spellCheck={false}
-                                onChange={(e) => setRowAddModelId(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" && !e.nativeEvent.isComposing && rowAddModelId.trim()) {
-                                    e.preventDefault();
-                                    void addRowModel(g);
-                                  }
-                                }}
-                              />
-                              <button
-                                type="button"
-                                className="form-btn llm-model-addrow__btn"
-                                disabled={llmBusy || !rowAddModelId.trim()}
-                                onClick={() => void addRowModel(g)}
-                              >
-                                <Plus size={14} /> 添加模型
-                              </button>
-                            </div>
-                          </div>
 
                           <div className="llm-actions">
                             <span className="llm-actions__spacer" />
