@@ -610,6 +610,17 @@ function localAgentFileUrl(path: string): string {
   return apiUrl(`/api/local-file?path=${encodeURIComponent(path)}&token=${encodeURIComponent(bridgeToken())}`);
 }
 
+/**
+ * 落盘的历史正文尾部带有后端追加的 "[附件：a.png, b.txt]" 标记。
+ * 附件已由缩略图 / 文件名单独呈现，展示前剥掉这段标记并解析出文件名兜底。
+ */
+function splitAttachmentMark(content: string): { text: string; names: string[] } {
+  const m = content.match(/(?:\r?\n)*\[附件：([^\]\n]*)\]\s*$/);
+  if (!m) return { text: content, names: [] };
+  const names = m[1].split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  return { text: content.slice(0, m.index ?? 0).replace(/\s+$/, ""), names };
+}
+
 /** 触发菜单状态：`/` 选技能、`@` 选工作区文件/文件夹 */
 interface MentionState {
   trigger: "/" | "@";
@@ -941,7 +952,8 @@ export function AgentDetailPage() {
   const debugWorkflow = query.get("workflow") ?? "";
   const debugNode = query.get("node") ?? "";
   const debugMode = Boolean(debugWorkflow && debugNode);
-  // 原生子窗口（?float=1）里的 Agent 页为只读视图：避免两个窗口并发写同一主会话
+  // 原生子窗口（?float=1）里的 Agent 页为「活跃实例」：主窗口该 Agent 处于
+  // 已脱离占位（AgentDetailGate），档案编辑与对话在本窗正常生效，无双写冲突
   const isFloatWindow = query.get("float") === "1";
 
   // 会话 ID 由 URL 调试参数决定默认值，切换历史会话时直接覆盖
@@ -1030,8 +1042,6 @@ export function AgentDetailPage() {
   const [promptOptimizeOpen, setPromptOptimizeOpen] = useState(false);
   // 描述 AI 优化弹窗（kind=agent_description，改写职责说明）
   const [descOptimizeOpen, setDescOptimizeOpen] = useState(false);
-  // 只读子窗口里的 AI 优化/生成结果：仅内联预览，不写回档案（写回须回主窗口）
-  const [floatPreview, setFloatPreview] = useState<{ field: "description" | "system_prompt"; text: string } | null>(null);
   // 全局资源管理器（与工作流节点面板同源，复用 features/workflow/managers）
   const [skillMgrOpen, setSkillMgrOpen] = useState(false);
   const [kbMgrOpen, setKbMgrOpen] = useState(false);
@@ -1065,6 +1075,32 @@ export function AgentDetailPage() {
   // 已发出停止请求、等后端收尾：按钮立刻转圈，避免"点了没反应"的错觉
   const [stopping, setStopping] = useState(false);
   const [chatError, setChatError] = useState("");
+  // 图片放大预览：与工作流节点结果一致，点击缩略图/气泡图片后全屏查看
+  const [previewImg, setPreviewImg] = useState<string | null>(null);
+  // 左侧对话目录：每条用户提问一个刻度，悬停展开摘要浮层，点击跳转
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [activeMsgId, setActiveMsgId] = useState<string | null>(null);
+  const outlineCloseTimerRef = useRef<number | null>(null);
+  const outlineRafRef = useRef<number | null>(null);
+  // 目录条目只取用户提问：技能胶囊与 Markdown 记号从摘要里去掉，纯附件消息回落到文件名
+  const outlineItems = useMemo(() => messages.reduce<Array<{
+    id: string; index: number; text: string;
+  }>>((acc, m) => {
+    if (m.role !== "user" || m.isHistorySummary || !m.id) return acc;
+    const text = m.content
+      .replace(/【技能：[^】]*】/g, "")
+      .replace(/[`*_>#~]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const fileName = m.attachmentNames?.[0]
+      ?? m.attachPaths?.[0]?.split(/[\\/]/).pop();
+    acc.push({
+      id: m.id,
+      index: acc.length + 1,
+      text: text || fileName || "（空消息）",
+    });
+    return acc;
+  }, []), [messages]);
   const [chatMode, setChatMode] = useState<ChatMode>("manual");
   const [modeOpen, setModeOpen] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
@@ -1394,6 +1430,55 @@ export function AgentDetailPage() {
     prevScrollTopRef.current = el.scrollTop;
     prevScrollHeightRef.current = curHeight;
     setAtBottom(nearBottomRef.current);
+    scheduleOutlineActive();
+  }
+
+  // 目录激活项：取「最后一个越过滚动区顶部基准线」的用户消息（与 Trae 的当前刻度一致）
+  function updateOutlineActive() {
+    const box = listRef.current;
+    if (!box) return;
+    const line = box.getBoundingClientRect().top + 24;
+    let current: string | null = null;
+    box.querySelectorAll<HTMLElement>('[data-role="user"][data-mid]').forEach((node) => {
+      if (node.getBoundingClientRect().top <= line) current = node.dataset.mid ?? null;
+    });
+    setActiveMsgId((prev) => (prev === current ? prev : current));
+  }
+
+  function scheduleOutlineActive() {
+    if (outlineRafRef.current !== null) return;
+    outlineRafRef.current = requestAnimationFrame(() => {
+      outlineRafRef.current = null;
+      updateOutlineActive();
+    });
+  }
+
+  // 目录跳转：先解除「贴底跟随」，否则流式增量会把视图重新拉回底部
+  function jumpToMessage(mid: string) {
+    const box = listRef.current;
+    const target = box?.querySelector<HTMLElement>(`[data-mid="${mid}"]`);
+    if (!box || !target) return;
+    nearBottomRef.current = false;
+    setAtBottom(false);
+    const top = target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    box.scrollTo({ top: Math.max(0, top - 12), behavior: "smooth" });
+  }
+
+  // 悬停展开/收起：留 120ms 关闭延迟，鼠标从刻度移入浮层不会闪断
+  function openOutline() {
+    if (outlineCloseTimerRef.current !== null) {
+      window.clearTimeout(outlineCloseTimerRef.current);
+      outlineCloseTimerRef.current = null;
+    }
+    setOutlineOpen(true);
+  }
+
+  function scheduleCloseOutline() {
+    if (outlineCloseTimerRef.current !== null) window.clearTimeout(outlineCloseTimerRef.current);
+    outlineCloseTimerRef.current = window.setTimeout(() => {
+      outlineCloseTimerRef.current = null;
+      setOutlineOpen(false);
+    }, 120);
   }
 
   useEffect(() => {
@@ -1405,6 +1490,11 @@ export function AgentDetailPage() {
     }
     forceScrollRef.current = false;
   }, [messages, sending, chatError]);
+
+  // 消息增删后同步目录激活项：程序化贴底不一定触发 scroll 事件
+  useEffect(() => {
+    scheduleOutlineActive();
+  }, [messages]);
 
   // 「跳到底部」：平滑滚到最下层，并恢复跟随（后续流式帧继续贴底）
   function jumpToBottom() {
@@ -1418,6 +1508,8 @@ export function AgentDetailPage() {
   // 离开页面时取消未绘制的流式帧，避免卸载后 setState
   useEffect(() => () => {
     if (streamRafRef.current !== null) cancelAnimationFrame(streamRafRef.current);
+    if (outlineRafRef.current !== null) cancelAnimationFrame(outlineRafRef.current);
+    if (outlineCloseTimerRef.current !== null) window.clearTimeout(outlineCloseTimerRef.current);
     approvalTimersRef.current.forEach((timer) => window.clearTimeout(timer));
   }, []);
 
@@ -1551,10 +1643,16 @@ export function AgentDetailPage() {
         ? (s.messages as Array<Record<string, unknown>>)
           .filter((m) => m && (m.role === "user" || m.role === "assistant"))
           .map((m, mi) => {
+            const role = m.role as "user" | "assistant";
+            // 用户气泡的附件由缩略图 / 文件名呈现，正文里的 "[附件：...]" 标记不展示
+            const raw = String(m.content ?? "");
+            const { text: content, names: markNames } = role === "user"
+              ? splitAttachmentMark(raw)
+              : { text: raw, names: [] };
             const base: ChatMessage = {
               id: `history-${mi}`,
-              role: m.role as "user" | "assistant",
-              content: String(m.content ?? ""),
+              role,
+              content,
             };
             const ts = m.ts ? String(m.ts) : undefined;
             if (ts) base.sentAt = ts;
@@ -1563,6 +1661,7 @@ export function AgentDetailPage() {
               ? (m.attach_paths as unknown[]).map((p) => String(p)).filter(Boolean)
               : [];
             if (paths.length) base.attachPaths = paths;
+            else if (markNames.length) base.attachmentNames = markNames;
             if (m.role === "assistant" && m.work && typeof m.work === "object") {
               const work = m.work as Record<string, unknown>;
               const tools = Array.isArray(work.tools)
@@ -1668,6 +1767,7 @@ export function AgentDetailPage() {
         setMessages([...historyMsgs, {
           id: uid, role: "user" as const, content: live.user_message,
           sentAt: live.sent_at, attachmentNames: live.attachment_names,
+          attachPaths: live.attachment_paths,
         }, {
           id: aid, role: "assistant" as const, content: live.content,
           streaming: live.streaming, status: live.status || undefined,
@@ -1741,6 +1841,7 @@ export function AgentDetailPage() {
           live.push({
             id: uid, role: "user" as const, content: r.user_message,
             sentAt: r.sent_at, attachmentNames: r.attachment_names,
+            attachPaths: r.attachment_paths,
           });
         }
         live.push({
@@ -2186,6 +2287,9 @@ export function AgentDetailPage() {
       user_message: content,
       attachment_names: sentAttachments.length
         ? sentAttachments.map((a) => a.name)
+        : undefined,
+      attachment_paths: sentAttachments.length
+        ? sentAttachments.map((a) => a.path)
         : undefined,
       sent_at: new Date().toISOString(),
     });
@@ -2656,13 +2760,13 @@ export function AgentDetailPage() {
   return (
     <div className="wf-page agents-detail">
       {isFloatWindow ? (
-        // 只读子窗口：标签栏（主窗口多 Agent 切换件）不渲染，改挂「主窗口打开」入口
+        // 子窗口为活跃实例：主窗口该 Agent 处于「已脱离」占位，编辑与对话在本窗正常生效
         <div className="agents-float-banner">
-          <span>只读子窗口 · 编辑与保存请在主窗口进行</span>
+          <span>活跃子窗口 · 主窗口该 Agent 处于「已脱离」占位，编辑与对话正常生效</span>
           <button
             type="button"
             className="wf-btn"
-            title="定位主窗口并打开该 Agent"
+            title="定位主窗口并打开该 Agent 页"
             onClick={() => void sendCommand("window.navigate", { path: `/agents/${encodeURIComponent(id)}` }).catch(() => {})}
           >
             <ExternalLink size={13} /> 主窗口打开
@@ -2704,6 +2808,20 @@ export function AgentDetailPage() {
         </>,
         document.body,
       ) : null}
+      {previewImg ? createPortal(
+        // 图片放大预览：复用工作流结果区的全屏查看器样式（点击遮罩或「关闭」退出）
+        <div className="wf-img-viewer" onClick={() => setPreviewImg(null)}>
+          <img
+            src={previewImg}
+            alt="图片预览"
+            onClick={(e) => e.stopPropagation()}
+          />
+          <button type="button" className="wf-img-viewer__close" onClick={() => setPreviewImg(null)}>
+            关闭
+          </button>
+        </div>,
+        document.body,
+      ) : null}
       {promptOptimizeOpen ? (
         <PromptOptimizeDialog
           kind="agent_system"
@@ -2711,7 +2829,7 @@ export function AgentDetailPage() {
           original={doc.system_prompt}
           context={agentPromptContext(doc, model)}
           onClose={() => setPromptOptimizeOpen(false)}
-          onApply={(text) => (isFloatWindow ? setFloatPreview({ field: "system_prompt", text }) : patch({ system_prompt: text }))}
+          onApply={(text) => patch({ system_prompt: text })}
         />
       ) : null}
       {taskOptimizeOpen ? (
@@ -2740,7 +2858,7 @@ export function AgentDetailPage() {
           original={doc.description}
           context={{ ...agentPromptContext(doc, model), paired_system_prompt: doc.system_prompt }}
           onClose={() => setDescOptimizeOpen(false)}
-          onApply={(text) => (isFloatWindow ? setFloatPreview({ field: "description", text }) : patch({ description: text }))}
+          onApply={(text) => patch({ description: text })}
         />
       ) : null}
       {skillMgrOpen ? createPortal(
@@ -2800,8 +2918,8 @@ export function AgentDetailPage() {
                     type="button"
                     className="agents-prompt-optimize"
                     title={doc.description.trim()
-                      ? (isFloatWindow ? "AI 优化描述（子窗口仅预览，不保存）" : "用 AI 优化描述")
-                      : (isFloatWindow ? "AI 生成描述（子窗口仅预览，不保存）" : "用 AI 生成描述")}
+                      ? "用 AI 优化描述"
+                      : "用 AI 生成描述"}
                     onClick={() => setDescOptimizeOpen(true)}
                   >
                     <Sparkles size={11} />
@@ -2824,8 +2942,8 @@ export function AgentDetailPage() {
                     type="button"
                     className="agents-prompt-optimize"
                     title={doc.system_prompt.trim()
-                      ? (isFloatWindow ? "AI 优化系统提示词（子窗口仅预览，不保存）" : "用 AI 优化系统提示词")
-                      : (isFloatWindow ? "AI 生成系统提示词（子窗口仅预览，不保存）" : "用 AI 生成系统提示词")}
+                      ? "用 AI 优化系统提示词"
+                      : "用 AI 生成系统提示词"}
                     onClick={() => setPromptOptimizeOpen(true)}
                   >
                     <Sparkles size={11} />
@@ -2893,33 +3011,6 @@ export function AgentDetailPage() {
                 </div>
               </label>
             </div>
-            {floatPreview ? (
-              // 只读子窗口：AI 优化/生成的结果只内联预览，不落档案；复制后回主窗口手动应用
-              <div className="agents-float-preview">
-                <div className="agents-float-preview__head">
-                  <span>
-                    {floatPreview.field === "description" ? "描述" : "系统提示词"} · AI 结果（仅预览，未保存）
-                  </span>
-                  <div className="agents-float-preview__actions">
-                    <button
-                      type="button"
-                      className="wf-btn"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(floatPreview.text)
-                          .then(() => toast.ok("已复制 AI 结果"))
-                          .catch(() => toast.err("复制失败"));
-                      }}
-                    >
-                      <Copy size={13} /> 复制
-                    </button>
-                    <button type="button" className="wf-btn" onClick={() => setFloatPreview(null)}>
-                      <X size={13} /> 关闭
-                    </button>
-                  </div>
-                </div>
-                <pre className="agents-float-preview__text">{floatPreview.text}</pre>
-              </div>
-            ) : null}
           </section>
 
           <section className="wf-ai-section">
@@ -3501,6 +3592,41 @@ export function AgentDetailPage() {
           </div>
 
           <div className="agents-chat__viewport">
+          {outlineItems.length > 1 ? (
+            <div
+              className={"agents-chat__outline" + (outlineOpen ? " is-open" : "")}
+              onMouseEnter={openOutline}
+              onMouseLeave={scheduleCloseOutline}
+            >
+              <div className="agents-chat__outline-rail">
+                {outlineItems.map((it) => (
+                  <button
+                    key={it.id}
+                    type="button"
+                    className={"agents-chat__outline-dot" + (it.id === activeMsgId ? " is-active" : "")}
+                    title={`第 ${it.index} 轮提问`}
+                    aria-label={`跳到第 ${it.index} 轮提问`}
+                    onClick={() => jumpToMessage(it.id)}
+                  />
+                ))}
+              </div>
+              {outlineOpen ? (
+                <div className="agents-chat__outline-panel" role="navigation" aria-label="对话目录">
+                  {outlineItems.map((it) => (
+                    <button
+                      key={it.id}
+                      type="button"
+                      className={"agents-chat__outline-item" + (it.id === activeMsgId ? " is-active" : "")}
+                      onClick={() => jumpToMessage(it.id)}
+                    >
+                      <span className="agents-chat__outline-num">{it.index}</span>
+                      <span className="agents-chat__outline-text">{it.text}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           <div className="agents-chat__body" ref={listRef}
             onScroll={(e) => { onListScroll(e); setLinkMenu(null); }}
             onClick={handleChatBodyClick} onContextMenu={handleChatBodyContext}>
@@ -3545,7 +3671,12 @@ export function AgentDetailPage() {
               </div>
             ) : (
               messages.map((msg) => (
-                <div className={`agents-chat__msg agents-chat__msg--${msg.role}`} key={msg.id}>
+                <div
+                  className={`agents-chat__msg agents-chat__msg--${msg.role}`}
+                  key={msg.id}
+                  data-mid={msg.id}
+                  data-role={msg.role}
+                >
                   {msg.role === "assistant" && msg.isHistorySummary ? (
                     <HistorySummaryBlock text={msg.content} />
                   ) : msg.role === "assistant" ? (
@@ -3570,6 +3701,8 @@ export function AgentDetailPage() {
                                     className="agents-chat__attach-img"
                                     src={localAgentFileUrl(p)}
                                     alt=""
+                                    title="点击放大"
+                                    onClick={() => setPreviewImg(localAgentFileUrl(p))}
                                   />
                                 ) : (
                                   <span key={`att-${i}`} className="agents-chat__attach-file">
@@ -3626,6 +3759,8 @@ export function AgentDetailPage() {
                         className="agents-chat__attach-thumb"
                         src={localAgentFileUrl(a.path)}
                         alt=""
+                        title="点击放大"
+                        onClick={() => setPreviewImg(localAgentFileUrl(a.path))}
                       />
                     ) : null}
                     <span className="agents-chat__attachment-name" title={a.name}>{a.name}</span>
@@ -3758,10 +3893,7 @@ export function AgentDetailPage() {
               <RichComposer
                 ref={inputRef}
                 value={input}
-                disabled={isFloatWindow}
-                placeholder={isFloatWindow
-                  ? "子窗口为只读视图（避免并发写入同一会话），请在主窗口对话"
-                  : "给 Agent 发消息…（/ 选技能，@ 选文件，Enter 发送，Shift + Enter 换行）"}
+                placeholder="给 Agent 发消息…（/ 选技能，@ 选文件，Enter 发送，Shift + Enter 换行）"
                 onChange={(text, picked, caret) => {
                   setInput(text);
                   setPickedSkillIds(new Set(picked.map((s) => s.id)));
@@ -3865,7 +3997,7 @@ export function AgentDetailPage() {
                   type="button"
                   className="agents-chat__optimize"
                   title="用 AI 优化这条提示词"
-                  disabled={!input.trim() || sending || isFloatWindow}
+                  disabled={!input.trim() || sending}
                   onClick={() => setTaskOptimizeOpen(true)}
                 >
                   <Sparkles size={12} />
@@ -3875,7 +4007,7 @@ export function AgentDetailPage() {
                   type="button"
                   className="agents-chat__icon-btn"
                   onClick={() => fileRef.current?.click()}
-                  disabled={sending || uploading || isFloatWindow}
+                  disabled={sending || uploading}
                   title="添加附件"
                 >
                   {uploading ? <Loader2 size={14} className="spin" /> : <Paperclip size={15} />}
@@ -3883,7 +4015,7 @@ export function AgentDetailPage() {
                 <button
                   className={"agents-chat__send" + (sending && stopping ? " is-stopping" : "")}
                   onClick={() => (sending ? void stopRun() : void send())}
-                  disabled={sending ? stopping : (uploading || !input.trim() || isFloatWindow)}
+                  disabled={sending ? stopping : (uploading || !input.trim())}
                   title={sending ? (stopping ? "正在停止…" : "停止") : "发送"}
                 >
                   {sending

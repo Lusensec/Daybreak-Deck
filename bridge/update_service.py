@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.89"
+APP_VERSION = "3.1.90"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.90":
+"""
+Agent 详情页「迁移模型」排他门控（AgentDetailGate）与对话目录（大纲）：
+1、新增 AgentDetailGate：该 Agent 已拖出为原生子窗口时，主窗口详情页渲染「已脱离」占位而非完整页，避免双实例双写档案与对话（档案编辑 / 对话在子窗口正常生效，点占位可回主窗定位）；按 id 加 key 的详情页路由改走该门控
+2、左侧对话目录（大纲）：每条用户提问一个刻度，悬停展开摘要浮层、点击跳转定位；随滚动 rAF 节流更新当前激活项，悬停延迟关闭
+3、liveRun 快照新增 attachment_paths：流式期间附件图片据此渲染缩略图（与落盘历史 attach_paths 语义一致）
+""",
     "v3.1.89":
 """
 Agent 档案默认预算放宽（max_steps 20→50 / timeout 60s→600s）与内置工具清单注册表化：

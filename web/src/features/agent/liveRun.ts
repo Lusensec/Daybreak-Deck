@@ -42,6 +42,8 @@ export interface LiveRunSnapshot {
   request_id: string;
   user_message: string;
   attachment_names?: string[];
+  /** 附件文件路径：流式期间据此渲染图片缩略图（与落盘历史 attach_paths 一致） */
+  attachment_paths?: string[];
   sent_at: string;
   /** 运行来源：页面内发送 / 工作流节点驱动（request_id 以 wf- 开头） */
   source: "page" | "workflow";
@@ -67,6 +69,7 @@ interface LiveRunState {
     "agent_id" | "request_id" | "user_message" | "sent_at"
   > & {
     attachment_names?: string[];
+    attachment_paths?: string[];
     source?: "page" | "workflow";
     session_id?: string;
   }) => void;

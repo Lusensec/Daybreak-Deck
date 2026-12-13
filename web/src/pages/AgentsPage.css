@@ -67,7 +67,7 @@ body.agents-resizing {
   user-select: none;
 }
 
-/* 只读子窗口横幅（替代主窗口的 Agent 标签栏）：提示 + 主窗口入口 */
+/* 子窗口横幅（替代主窗口的 Agent 标签栏）：提示 + 主窗口入口 */
 .agents-float-banner {
   display: flex;
   align-items: center;
@@ -82,38 +82,40 @@ body.agents-resizing {
   flex: 0 0 auto;
 }
 
-/* 只读子窗口里 AI 优化/生成的结果预览（不写回档案） */
-.agents-float-preview {
-  margin-top: 10px;
-  border: 1px dashed var(--accent);
-  border-radius: 8px;
-  background: var(--accent-lo, rgba(77, 163, 255, 0.08));
-  overflow: hidden;
+/* 主窗口「已脱离」占位（Agent 已拖出为子窗口时详情页让位，见 AgentDetailGate） */
+.agents-gate {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
-.agents-float-preview__head {
+.agents-gate__body {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  font-size: 12px;
-  color: var(--text);
+  justify-content: center;
+  padding: 32px 16px;
 }
-.agents-float-preview__actions {
-  display: inline-flex;
-  gap: 6px;
+.agents-gate__card {
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  text-align: center;
 }
-.agents-float-preview__text {
+.agents-gate__card strong {
+  font-size: 14px;
+}
+.agents-gate__card p {
   margin: 0;
-  padding: 8px 10px;
-  border-top: 1px solid var(--border);
-  max-height: 240px;
-  overflow: auto;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  color: var(--muted);
+  font-size: 12px;
   line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
 }
 
 .agents-debug-banner {
@@ -355,7 +357,8 @@ body.agents-resizing {
   gap: 10px;
   flex: 1 1 auto;
   min-height: 0;
-  padding: 14px;
+  /* 左侧留出对话目录的刻度槽位，避免压住头像与气泡 */
+  padding: 14px 14px 14px 26px;
   overflow-y: auto;
 }
 
@@ -406,6 +409,118 @@ body.agents-resizing {
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+/* ===== 左侧对话目录：用户提问刻度 + 悬停摘要浮层 ===== */
+.agents-chat__outline {
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  /* 透明过渡区：鼠标从刻度移向浮层途中不触发 mouseleave */
+  padding: 4px 26px 4px 0;
+}
+
+.agents-chat__outline-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-height: 60vh;
+  padding: 8px 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.agents-chat__outline-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.agents-chat__outline-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--border);
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.agents-chat__outline-dot:hover {
+  background: var(--muted);
+}
+
+.agents-chat__outline-dot.is-active {
+  background: var(--text);
+  transform: scale(1.3);
+}
+
+.agents-chat__outline-panel {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 244px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+  animation: agents-outline-in 0.12s ease-out;
+}
+
+@keyframes agents-outline-in {
+  from {
+    opacity: 0;
+    transform: translate(-4px, -50%);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, -50%);
+  }
+}
+
+.agents-chat__outline-item {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agents-chat__outline-item:hover,
+.agents-chat__outline-item.is-active {
+  background: var(--entry-bg);
+}
+
+.agents-chat__outline-num {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.agents-chat__outline-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
 }
 
 .agents-chat__welcome {
@@ -652,6 +767,12 @@ body.agents-resizing {
   object-fit: cover;
   border: 1px solid var(--border);
   border-radius: 4px;
+}
+
+/* 可点击放大：气泡大图与输入框附件缩略图统一给出放大指针 */
+.agents-chat__attach-img,
+.agents-chat__attach-thumb {
+  cursor: zoom-in;
 }
 
 /* ===== 消息 meta 行（时间 / tokens / 耗时 / 复制） ===== */

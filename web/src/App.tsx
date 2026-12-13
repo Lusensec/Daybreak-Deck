@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route, useParams } from "react-router";
+import { Routes, Route } from "react-router";
 import AppShell from "./components/AppShell";
 import FloatShell from "./features/floating/FloatShell";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
@@ -14,9 +14,10 @@ const BrowserPage = lazy(() => import("./pages/BrowserPage").then((m) => ({ defa
 /** 工作流：列表与画布编辑共用同一个懒加载 chunk（列表/节点面板/编辑器一并按需加载） */
 const WorkflowListPage = lazy(() => import("./pages/WorkflowPage").then((m) => ({ default: m.WorkflowListPage })));
 const WorkflowEditorPage = lazy(() => import("./pages/WorkflowPage").then((m) => ({ default: m.WorkflowEditorPage })));
-/** 全局 Agent：列表与详情共用一个懒加载 chunk */
+/** 全局 Agent：列表与详情共用一个懒加载 chunk；详情页经「迁移模型」排他门控
+ *  （该 Agent 已拖出为子窗口时，主窗口渲染「已脱离」占位而非完整页，避免双实例双写） */
 const AgentListPage = lazy(() => import("./pages/AgentsPage").then((m) => ({ default: m.AgentListPage })));
-const AgentDetailPage = lazy(() => import("./pages/AgentsPage").then((m) => ({ default: m.AgentDetailPage })));
+const AgentDetailGate = lazy(() => import("./features/agent/AgentDetailGate").then((m) => ({ default: m.default })));
 
 /** 懒块加载中的占位（本地 127.0.0.1 毫秒级；用已有样式类，不引入额外 CSS） */
 function PageLoader() {
@@ -26,8 +27,7 @@ function PageLoader() {
 /** 按 Agent id 给详情页加 key：切换 Agent 时重建组件，
  *  避免 sending / 停止态 / 审批卡片 / 输入草稿等页面级状态串到另一个 Agent */
 function AgentDetailRoute() {
-  const { id = "" } = useParams();
-  return <AgentDetailPage key={id} />;
+  return <AgentDetailGate />;
 }
 
 /** 原生浮动子窗口（bridge/float_service.py 创建）加载同一 SPA，用 ?float=1 区分渲染分支 */
