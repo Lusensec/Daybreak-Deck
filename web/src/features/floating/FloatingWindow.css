@@ -92,6 +92,26 @@
   background: rgba(255, 255, 255, 0.05);
 }
 
+/* 最小化按钮（–）：规格同关闭按钮，排在其左侧；仅原生 FloatShell 使用 */
+.float-window__min {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim, #8a919e);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.float-window__min:hover {
+  color: var(--text);
+  border-color: var(--border);
+  background: rgba(255, 255, 255, 0.05);
+}
+
 /* 全屏按钮（⛶）：样式同关闭按钮，排在它左侧 */
 .float-window__full {
   display: inline-flex;

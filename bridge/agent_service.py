@@ -289,6 +289,22 @@ _BUILTIN_TOOLS = {
         },
         "required": ["url"],
     },
+    "pick_file": {
+        "description": "在用户电脑上弹出原生「打开文件」对话框，由用户亲自选择一个本地文件（不受工作区限制）。"
+                       "调用前先用一句话告诉用户要选什么类型的文件；用户选中后："
+                       "文本类返回文件内容（超 64KB 截断），图片类在视觉模型下以压缩图像回传（可直接查看），"
+                       "其它二进制只返回路径与大小。用户取消时 selected=false，请提示用户重新选择或改用其它方式获取文件",
+        "properties": {
+            "title": {"type": "string",
+                      "description": "对话框提示语，说明要选什么文件，例如「选择要处理的产品图」"},
+            "filter": {"type": "string",
+                       "description": "可选，文件类型过滤，格式「显示名|*.ext;*.ext」，"
+                                      "例如「图片|*.png;*.jpg;*.jpeg;*.webp;*.gif」"},
+            "initial_dir": {"type": "string",
+                            "description": "可选，对话框打开时定位的目录，默认 Agent 工作区"},
+        },
+        "required": [],
+    },
     "save_memory": {
         "description": "覆盖保存 Agent 记忆（长期有效的事实/偏好/约定，勿写临时对话内容）。"
                        "scope=global 保存所有 Agent 共享的记忆；"
@@ -1037,6 +1053,66 @@ def _builtin_list_files(args: dict, root: Path, extra_roots=()) -> dict:
     }
 
 
+# 用户选文件（pick_file）后的内容分流：图片走视觉回传，文本读内容，其余只回路径
+_PICK_IMAGE_EXTS = frozenset({"png", "jpg", "jpeg", "gif", "webp", "bmp"})
+_PICK_TEXT_EXTS = frozenset({
+    "txt", "md", "markdown", "json", "csv", "tsv", "yaml", "yml", "xml", "log",
+    "js", "ts", "tsx", "jsx", "py", "css", "html", "htm", "ini", "toml",
+    "sh", "cmd", "bat", "ps1", "sql", "conf", "cfg", "svg",
+})
+_PICK_FILE_TEXT_BYTES = 64 * 1024  # 与 read_file 的截断惯例同量级，防单条结果撑爆上下文
+
+
+def _builtin_pick_file(args: dict, root: Path) -> dict:
+    """弹原生文件选择对话框由用户挑选本地文件；用户取消/按类型分流返回。
+
+    路径不受工作区围栏（用户亲选=可信输入）；但读取仍有限制：文本 ≤64KB，
+    图片交由 _tool_observation_content 的视觉压缩通路（_screenshot_image_part）。
+    """
+    from . import dialog_service
+    title = str(args.get("title") or "选择文件")[:120]
+    flt = str(args.get("filter") or "")[:256]
+    initial_raw = str(args.get("initial_dir") or "").strip()
+    # 仅接受绝对目录；相对/越界一律回退工作区根（对话框定位失败不应中断选文件）
+    initial = initial_raw if (initial_raw and Path(initial_raw).is_absolute()) else str(root)
+    try:
+        picked = dialog_service.pick_file(title=title, initial_dir=initial, filter=flt)
+    except dialog_service.DialogError as e:
+        raise RuntimeError(e.message) from None
+    if not picked:
+        return {"selected": False,
+                "message": "用户取消了选择；请提示用户重新选择文件，或改用其它方式获取文件内容"}
+    path = Path(picked)
+    ext = path.suffix.lstrip(".").lower()
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    if ext in _PICK_IMAGE_EXTS:
+        # 图像：_tool_observation_content 会在视觉模型下把压缩图像 part 附进观察结果
+        return {
+            "selected": True, "path": picked, "size": size, "kind": "image",
+            "note": "图像内容以压缩图像随本结果回传（视觉模型可直接查看；"
+                    "非视觉模型你只能看到路径与大小）",
+        }
+    if ext in _PICK_TEXT_EXTS:
+        head = path.open("rb").read(_PICK_FILE_TEXT_BYTES + 1)
+        truncated = len(head) > _PICK_FILE_TEXT_BYTES
+        content = head[:_PICK_FILE_TEXT_BYTES].decode("utf-8", "replace")
+        return {"selected": True, "path": picked, "size": size, "kind": "text",
+                "content": content, "truncated": truncated}
+    # 未知类型：魔数嗅探（前 4KB 含 NUL 视为二进制），文本照读、二进制只回路径
+    head = path.open("rb").read(4096)
+    if b"\x00" in head:
+        return {"selected": True, "path": picked, "size": size, "kind": "binary",
+                "note": "该文件为二进制，内容不可读；如需处理请让用户提供其它格式"}
+    full = path.open("rb").read(_PICK_FILE_TEXT_BYTES + 1)
+    truncated = len(full) > _PICK_FILE_TEXT_BYTES
+    return {"selected": True, "path": picked, "size": size, "kind": "text",
+            "content": full[:_PICK_FILE_TEXT_BYTES].decode("utf-8", "replace"),
+            "truncated": truncated}
+
+
 def _http_check_ip(value: str) -> None:
     text = str(value or "").split("%", 1)[0]
     try:
@@ -1323,6 +1399,8 @@ def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, r
         return _builtin_write_file(args, root, extra_roots)
     if name == "list_files":
         return _builtin_list_files(args, root, extra_roots)
+    if name == "pick_file":
+        return _builtin_pick_file(args, root)
     if name == "http_request":
         return _builtin_http_request(args, remaining, cancel_event, root)
     if name == "save_memory":
@@ -1415,15 +1493,21 @@ def _tool_observation_content(entry: dict, result, observation: str,
                               vision_enabled: bool) -> "str | list":
     """tool observation 的 messages content：
 
-    视觉模型 + 截图工具 → 文本 + 压缩图像 part（列表 content），让模型"看见"页面；
+    视觉模型 + 图像来源工具（页面截图 / 用户选中的图片文件）→ 文本 + 压缩图像 part
+    （列表 content），让模型"看见"图像；
     其余（非视觉模型 / 图像压缩失败）保持纯文本 observation。
     端点不支持 tool 消息带图时该轮模型调用会失败并中止本轮，下一轮由模型能力
     开关（vision）决定重试，无需 run 内降级状态。"""
-    if (vision_enabled
-            and entry.get("kind") == "browser"
-            and entry.get("browser") == "browser_screenshot"
-            and isinstance(result, dict) and str(result.get("path") or "")):
-        part_url = _screenshot_image_part(result["path"])
+    result_dict = result if isinstance(result, dict) else None
+    image_path = ""
+    if result_dict:
+        if entry.get("kind") == "browser" and entry.get("browser") == "browser_screenshot":
+            image_path = str(result_dict.get("path") or "")
+        elif (entry.get("kind") == "builtin" and entry.get("builtin") == "pick_file"
+              and str(result_dict.get("kind") or "") == "image"):
+            image_path = str(result_dict.get("path") or "")
+    if vision_enabled and image_path:
+        part_url = _screenshot_image_part(image_path)
         if part_url:
             return [
                 {"type": "text", "text": observation},

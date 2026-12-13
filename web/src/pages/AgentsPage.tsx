@@ -195,7 +195,9 @@ function toolLabel(tool: string): string {
   const key = tool.includes(":") ? tool.split(":").pop() || tool : tool;
   const labels: Record<string, string> = {
     run_command: "执行命令",
+    read_file: "读取文件",
     write_file: "写入文件",
+    pick_file: "选择文件",
     save_memory: "保存记忆",
     browser_click: "点击网页元素",
     browser_input: "向网页输入内容",
@@ -209,6 +211,7 @@ function approvalSummary(tool: string, args: Record<string, unknown>): string {
   const value = (v: unknown) => String(v ?? "").trim();
   if (key === "run_command") return value(args.command) || value(args.cmd) || "准备执行 Shell 命令";
   if (key === "write_file") return value(args.path) || value(args.file) || "准备写入工作区文件";
+  if (key === "pick_file") return value(args.title) || "准备打开文件选择对话框";
   if (key === "save_memory") {
     const scope = value(args.scope) === "global" ? "全局共享记忆" : "本 Agent 专属记忆";
     return `准备覆盖保存${scope}`;
@@ -565,6 +568,7 @@ const BUILTIN_TOOLS = [
   { name: "read_file", label: "读取文件", desc: "读取工作区内的文本文件" },
   { name: "write_file", label: "写入文件", desc: "写入工作区内的文本文件（手动模式需确认）" },
   { name: "list_files", label: "列出文件", desc: "列出工作区目录内容" },
+  { name: "pick_file", label: "选择文件", desc: "弹原生对话框由你选择本地文件：文本回内容，图片在视觉模型下可直接查看" },
   { name: "http_request", label: "HTTP 请求", desc: "发起 HTTP/HTTPS 请求" },
 ];
 

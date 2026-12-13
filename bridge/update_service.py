@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.85"
+APP_VERSION = "3.1.86"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.86":
+"""
+Agent 内置工具 pick_file（原生文件选择 + 按类型内容分流）与浮动窗口最小化：
+1、新增 pick_file 工具：弹原生「打开文件」对话框由用户亲选本地文件（不受工作区围栏限制，用户亲选视为可信输入；支持 title / filter 类型过滤 / initial_dir 定位，仅接受绝对目录否则回退工作区）；Agent 页工具标签 / 审批摘要 / 内置工具清单同步补充
+2、选中的文件按扩展名分流：图片类在视觉模型下以压缩图像回传（直接可看）、文本类读内容（超 64KB 截断）、未知类型魔数嗅探（前 4KB 含 NUL 判二进制只回路径）；用户取消返回 selected=false 引导重新选择
+3、dialog_service.pick_file 新增 filter 参数（「显示名|模式」单段，FILEOPENFILENAME 双重 NUL 结尾用带长度 unicode_buffer 保证）
+4、新增 float.minimize RPC：浮动窗口最小化到任务栏（区别于 close，_FLOATS 记录与主窗口脱离占位保持不变，点占位标签照常收回销毁）；加入无锁命令集；前端 FloatShell 标题栏新增 – 按钮，附新单测
+""",
     "v3.1.85":
 """
 Agent 侧栏工作区文件预览增强（应用内图片预览 + Markdown 双视图）：

@@ -371,6 +371,22 @@
   border-radius: 6px;
 }
 
+/* HTML 渲染视图：沙箱 iframe 铺满预览区（页面自带白底样式）；源码视图仍走 .agent-sidebar__preview-text */
+.agent-sidebar__preview-html {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #fff;
+}
+
+.agent-sidebar__preview-html-el {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
 /* ---- 浏览器页签 ---- */
 .agent-sidebar__browser-bar {
   display: flex;

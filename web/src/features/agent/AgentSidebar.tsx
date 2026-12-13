@@ -15,7 +15,7 @@ import "./AgentSidebar.css";
 /** 可直接预览的文本类扩展名（其余文件交给系统打开） */
 const TEXT_EXTENSIONS = new Set([
   "txt", "md", "markdown", "json", "csv", "yaml", "yml", "log", "js", "ts", "tsx", "jsx",
-  "py", "css", "html", "xml", "sh", "cmd", "ini", "toml",
+  "py", "css", "html", "htm", "xml", "sh", "cmd", "ini", "toml",
 ]);
 
 function errText(e: unknown): string {
@@ -38,6 +38,12 @@ function isTextFile(path: string): boolean {
 function isMarkdownFile(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   return ext === "md" || ext === "markdown";
+}
+
+/** HTML 文件：预览支持「渲染 / 源码」双视图切换（渲染走沙箱 iframe） */
+function isHtmlFile(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return ext === "html" || ext === "htm";
 }
 
 interface TreeNode {
@@ -155,7 +161,8 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
   // 文本预览高度（px）：null = 尚未拖过分隔线，走 CSS 默认 45%；拖过后存像素值精确跟手
   const [previewPx, setPreviewPx] = useState<number | null>(null);
   // md 双视图：默认渲染态；换文件时重置（不跨文件记忆用户选择）
-  const [mdView, setMdView] = useState<"rendered" | "source">("rendered");
+  // md/html 双视图：默认渲染态；换文件时重置（不跨文件记忆用户选择）
+  const [viewMode, setViewMode] = useState<"rendered" | "source">("rendered");
   const paneRef = useRef<HTMLDivElement | null>(null);
   const resizingRef = useRef(false);
   const listSeqRef = useRef(0);
@@ -365,7 +372,6 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
           mime: String(r.mime ?? ""),
           data: String(r.data ?? ""),
         });
-        setMdView("rendered");
       } catch (e) {
         // 超限/格式不支持：预览空态保留路径，给「用系统程序打开」兜底入口
         if (seq === previewSeqRef.current) {
@@ -405,7 +411,7 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
         content: String(r.content ?? ""),
         truncated: r.truncated === true,
       });
-      setMdView("rendered"); // 新文件统一从渲染视图开始
+      setViewMode("rendered"); // 新文件统一从渲染视图开始
     } catch (e) {
       if (seq === previewSeqRef.current) toast.err(`读取文件失败：${errText(e)}`);
     } finally {
@@ -742,14 +748,14 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
                     <span className="agent-sidebar__preview-name" title={preview.path}>
                       {preview.path}
                     </span>
-                    {isMarkdownFile(preview.path) ? (
+                    {(isMarkdownFile(preview.path) || isHtmlFile(preview.path)) ? (
                       <button
                         type="button"
                         className="agent-sidebar__icon-btn"
-                        onClick={() => setMdView((cur) => (cur === "rendered" ? "source" : "rendered"))}
-                        title={mdView === "rendered" ? "查看源文" : "查看 MD 预览"}
+                        onClick={() => setViewMode((cur) => (cur === "rendered" ? "source" : "rendered"))}
+                        title={viewMode === "rendered" ? "查看源文" : "查看渲染预览"}
                       >
-                        {mdView === "rendered" ? <Code size={12} /> : <Eye size={12} />}
+                        {viewMode === "rendered" ? <Code size={12} /> : <Eye size={12} />}
                       </button>
                     ) : null}
                     <button
@@ -783,10 +789,21 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
                       {preview.truncated ? (
                         <div className="agent-sidebar__hint">内容超过 64KB，已截断</div>
                       ) : null}
-                      {isMarkdownFile(preview.path) && mdView === "rendered" ? (
+                      {isMarkdownFile(preview.path) && viewMode === "rendered" ? (
                         // 渲染视图：共享 Markdown（marked GFM + sanitize-html 清洗），容器样式见 .agent-sidebar__preview-md
                         <div className="agent-sidebar__preview-md">
                           <Markdown>{preview.content}</Markdown>
+                        </div>
+                      ) : isHtmlFile(preview.path) && viewMode === "rendered" ? (
+                        // HTML 渲染视图：沙箱 iframe（仅 allow-scripts，不含 allow-same-origin）——
+                        // origin 不透明，页面脚本够不到 bridge token / SSE 通道，只影响自身
+                        <div className="agent-sidebar__preview-html">
+                          <iframe
+                            className="agent-sidebar__preview-html-el"
+                            sandbox="allow-scripts"
+                            srcDoc={preview.content}
+                            title={preview.path}
+                          />
                         </div>
                       ) : (
                         <pre className="agent-sidebar__preview-text">{preview.content}</pre>

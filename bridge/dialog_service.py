@@ -69,8 +69,13 @@ def _fileopenfilename_struct():
     return type("FILEOPENFILENAMEW", (ctypes.Structure,), {"_fields_": _fields_})
 
 
-def pick_file(title: str = "选择工具路径", initial_dir: str = "") -> str:
-    """打开「打开文件」对话框（comdlg32），返回所选文件路径；取消返回 ""。"""
+def pick_file(title: str = "选择工具路径", initial_dir: str = "", filter: str = "") -> str:
+    """打开「打开文件」对话框（comdlg32），返回所选文件路径；取消返回 ""。
+
+    filter：类型过滤，形如「图片|*.png;*.jpg」（多个过滤项用 \0 分隔由调用方自行拼好
+    时不做额外处理，本参数只支持单段「显示名|模式」）；Windows FILEOPENFILENAME 要求
+    双重 NUL 结尾，这里用带长度的 unicode_buffer 保证尾部两个 NUL。
+    """
     if not _is_windows():
         raise DialogError("DIALOG_UNSUPPORTED", "文件选择对话框仅支持 Windows 系统")
     comdlg32 = ctypes.windll.comdlg32
@@ -95,6 +100,13 @@ def pick_file(title: str = "选择工具路径", initial_dir: str = "") -> str:
     f.hInstance = kernel32.GetModuleHandleW(None)  # 0 在个别系统上会导致对话框句柄异常
     # OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR
     f.dwFlags = 0x00000800 | 0x00001000 | 0x08000000
+    filter_text = str(filter or "").strip().replace("\x00", "")[:256]
+    if filter_text:
+        # 「显示名|模式」单段：spec + 双重 NUL；长度不足的缓冲区默认填 \0 已覆盖尾随 NUL
+        filter_buf = ctypes.create_unicode_buffer(len(filter_text) + 2, filter_text)
+        f.lpstrFilter = ctypes.cast(filter_buf, wintypes.LPCWSTR)
+        # lpstrFilter 是局部变量：保持引用直到 API 返回（否则 ctypes 回收缓冲）
+        f._filter_buf = filter_buf  # type: ignore[attr-defined]
     ok = comdlg32.GetOpenFileNameW(ctypes.byref(f))
     return buf.value if ok else ""
 

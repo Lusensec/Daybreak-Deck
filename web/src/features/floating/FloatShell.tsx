@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Routes, Route, useLocation, useNavigate } from "react-router";
-import { X } from "lucide-react";
+import { Minus, X } from "lucide-react";
 import { connectBridge, fetchBridgeToken, sendCommand } from "../../services/ws";
 import { bindMenuEvents, useMenuStore } from "../menu/store";
 import { ToastHost } from "../../components/toast";
@@ -196,6 +196,11 @@ export default function FloatShell() {
       });
   }
 
+  /** 最小化到任务栏：窗口几何收起，内容与主窗口「已脱离」占位均保持不动 */
+  function minimizeSelf() {
+    void sendCommand("float.minimize", { key }).catch(() => {});
+  }
+
   /** 边缘/角落拉伸：四边 + 四角透明热区，任意方向都同时改变位置与尺寸。
    *  起始矩形向后端查询（真实 OS 窗口坐标）；rAF 节流 + 「至多一笔在途」背压。 */
   function startEdgeResize(dir: Dir, e: React.PointerEvent<HTMLDivElement>) {
@@ -292,6 +297,9 @@ export default function FloatShell() {
       >
         <span className="float-window__dot" style={{ background: dotColor }} />
         <span className="float-window__title">{label}</span>
+        <button className="float-window__min" title="最小化到任务栏" onClick={minimizeSelf}>
+          <Minus size={15} />
+        </button>
         <button className="float-window__close" title="关闭子窗口" onClick={closeSelf}>
           <X size={15} />
         </button>

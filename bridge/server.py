@@ -64,7 +64,7 @@ E_TIMEOUT = "COMMAND_TIMEOUT"
 UNTETHERED_COMMANDS = frozenset({
     "window.move", "window.get_rect", "window.maximize", "window.minimize",
     "window.set_background", "window.drag",
-    "float.create", "float.move", "float.maximize", "float.drag_begin", "float.resize", "float.focus",
+    "float.create", "float.move", "float.maximize", "float.drag_begin", "float.resize", "float.focus", "float.minimize",
     "browser.attach_float", "browser.set_float_rect",
     # 工作流运行只启动后台线程并立即返回，不能占住串行锁
     "workflow.run", "workflow.cancel", "workflow.status",

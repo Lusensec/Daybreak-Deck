@@ -27,6 +27,7 @@ class _FakeWin:
         self.events = types.SimpleNamespace(closed=_FakeEvent())
         self.native = None
         self.destroyed = False
+        self.minimized = False
         self.x = 0
         self.y = 0
         self.width = 760
@@ -40,6 +41,12 @@ class _FakeWin:
 
     def resize(self, w, h) -> None:
         self.width, self.height = int(w), int(h)
+
+    def minimize(self) -> None:
+        self.minimized = True
+
+    def show(self) -> None:
+        self.minimized = False
 
 
 @pytest.fixture(autouse=True)
@@ -175,6 +182,36 @@ def test_get_rect_returns_current_geometry(monkeypatch, fake_webview):
     fs.create("MenuA", "MenuA", "menu", "MenuA", "NavA", 10, 10, 760, 480)
     r = fs.get_rect("MenuA")["rect"]
     assert (r["width"], r["height"]) == (760, 480)
+
+
+def test_minimize_passes_through_keeps_record(monkeypatch, fake_webview):
+    """最小化只收窗口几何：_FLOATS 记录与 fullscreen 态保持不动（收回流程不受影响）。"""
+    _enable(monkeypatch)
+    fs.create("MenuA", "MenuA", "menu", "MenuA", "NavA", 10, 10, 760, 480)
+    win = fake_webview[0]["window"]
+
+    assert fs.minimize("MenuA") == {"ok": True}
+    assert win.minimized is True
+    # 记录仍在，主窗口侧「已脱离」占位无需联动
+    assert "MenuA" in fs._FLOATS
+
+    with pytest.raises(fs.FloatError) as ei:
+        fs.minimize("Ghost")
+    assert ei.value.code == "FLOAT_NO_TAB"
+
+
+def test_minimize_failure_maps_to_float_error(monkeypatch, fake_webview):
+    _enable(monkeypatch)
+    fs.create("MenuA", "MenuA", "menu", "MenuA", "NavA", 10, 10, 760, 480)
+    win = fake_webview[0]["window"]
+
+    def _boom():
+        raise RuntimeError("ui thread busy")
+    win.minimize = _boom
+
+    with pytest.raises(fs.FloatError) as ei:
+        fs.minimize("MenuA")
+    assert ei.value.code == "FLOAT_MINIMIZE_FAILED"
 
 
 def test_resize_with_xy_uses_geometry(monkeypatch, fake_webview):

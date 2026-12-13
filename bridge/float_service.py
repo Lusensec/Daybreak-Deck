@@ -351,6 +351,20 @@ def focus(key: str) -> dict:
     return {"ok": True}
 
 
+def minimize(key: str) -> dict:
+    """最小化到任务栏（标题栏 – 按钮）。
+
+    与 close 的语义差别：窗口几何收进任务栏，_FLOATS 记录与主窗口「已脱离」
+    占位都保持不变（events.closed 不触发）；点主窗口占位标签会照常走收回销毁流程。
+    """
+    rec = _get(key)
+    try:
+        rec["window"].minimize()
+    except Exception as e:
+        raise FloatError("FLOAT_MINIMIZE_FAILED", f"浮动窗口最小化失败：{e}")
+    return {"ok": True}
+
+
 def move(key: str, x: Any, y: Any) -> dict:
     """流式移动（标题栏拖动）：绝对逻辑屏幕坐标。
 

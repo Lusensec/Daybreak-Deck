@@ -1719,6 +1719,9 @@ def _register_builtin_commands() -> None:
     async def _float_focus(p, _ws):
         return await asyncio.to_thread(_float_call, _fs.focus, str(p.get("key", "")))
 
+    async def _float_minimize(p, _ws):
+        return await asyncio.to_thread(_float_call, _fs.minimize, str(p.get("key", "")))
+
     async def _float_move(p, _ws):
         return await asyncio.to_thread(
             _float_call, _fs.move, str(p.get("key", "")), p.get("x", 0), p.get("y", 0)
@@ -1769,6 +1772,7 @@ def _register_builtin_commands() -> None:
     _bus.register("float.close", _float_close)
     _bus.register("float.close_all", _float_close_all)
     _bus.register("float.focus", _float_focus)
+    _bus.register("float.minimize", _float_minimize)
     _bus.register("float.move", _float_move)
     _bus.register("float.maximize", _float_maximize)
     _bus.register("float.drag_begin", _float_drag_begin)

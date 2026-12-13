@@ -23,6 +23,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bridge import agent_service  # noqa: E402
+from bridge import dialog_service  # noqa: E402
 from bridge import knowledge_service as ks  # noqa: E402
 from bridge import llm_service  # noqa: E402
 from bridge import mcp_client  # noqa: E402
@@ -1621,6 +1622,73 @@ def test_read_workspace_image_rejects_outside(iso_root):
     with pytest.raises(agent_service.AgentError) as ei:
         agent_service.read_workspace_image(str(root), "../outside.png")
     assert ei.value.code == "WORKSPACE_INVALID"
+
+
+# ---- 内置工具 pick_file：弹原生对话框由用户选本地文件（对话框本身用 mock 替身） ----
+
+def test_builtin_pick_file_cancelled(monkeypatch, iso_root):
+    monkeypatch.setattr(dialog_service, "pick_file", lambda **kw: "")
+
+    out = agent_service._builtin_pick_file({"title": "选个文件"}, iso_root / "ws")
+    assert out["selected"] is False
+    assert "取消" in out["message"]
+
+
+def test_builtin_pick_file_text(iso_root, monkeypatch):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (root / "note.txt").write_text("第一行\n第二行", encoding="utf-8")
+    monkeypatch.setattr(dialog_service, "pick_file",
+                        lambda **kw: str(root / "note.txt"))
+
+    out = agent_service._builtin_pick_file({}, root)
+
+    assert out["selected"] is True
+    assert out["kind"] == "text"
+    # write_text 在 Windows 上把 \n 落成 \r\n：按行归一化后比对
+    assert out["content"].replace("\r\n", "\n") == "第一行\n第二行"
+    assert out["truncated"] is False
+    assert out["size"] == (root / "note.txt").stat().st_size
+
+
+def test_builtin_pick_file_image_kind(monkeypatch, iso_root):
+    """图片只回路径 + kind 标记；视觉压缩在 _tool_observation_content 环节做。"""
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (root / "shot.png").write_bytes(_FAKE_PNG)
+    monkeypatch.setattr(dialog_service, "pick_file",
+                        lambda **kw: str(root / "shot.png"))
+
+    out = agent_service._builtin_pick_file({}, root)
+    assert out["kind"] == "image"
+    assert "content" not in out
+    assert out["size"] == len(_FAKE_PNG)
+
+
+def test_builtin_pick_file_binary_unknown_ext(iso_root, monkeypatch):
+    root = iso_root / "ws"
+    root.mkdir(parents=True)
+    (root / "blob.dat").write_bytes(b"\x00\x01\x02\x03" * 8)
+    monkeypatch.setattr(dialog_service, "pick_file",
+                        lambda **kw: str(root / "blob.dat"))
+
+    out = agent_service._builtin_pick_file({}, root)
+    assert out["kind"] == "binary"
+    assert "content" not in out
+
+
+def test_builtin_pick_file_registry_has_schema(iso_root, monkeypatch):
+    spec = agent_service._BUILTIN_TOOLS["pick_file"]
+    assert "title" in spec["properties"]
+    assert spec["required"] == []
+    # 执行分支已接线：pick_file 走 _builtin_pick_file（未知内置工具名仍抛错兜底）
+    monkeypatch.setattr(dialog_service, "pick_file", lambda **kw: "")
+    entry = {"kind": "builtin", "builtin": "pick_file", "name": "pick_file"}
+    out = agent_service._run_builtin_tool(entry, {}, 5.0, None, iso_root)
+    assert out["selected"] is False
+    with pytest.raises(RuntimeError, match="未知内置工具"):
+        agent_service._run_builtin_tool({"builtin": "no_such_tool"}, {}, 5.0,
+                                         None, iso_root)
 
 
 def test_skill_summary_injected_into_system_prompt(iso_root):
