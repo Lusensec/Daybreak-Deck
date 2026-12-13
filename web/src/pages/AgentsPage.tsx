@@ -705,6 +705,9 @@ export function AgentListPage() {
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
+  // 原生子窗口（?float=1，FloatShell 嵌套路由复用本页）：不渲染 Agent 标签栏（主窗口布局件），
+  // 改挂「只读 + 主窗口打开」横幅
+  const inFloat = new URLSearchParams(window.location.search).has("float");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -820,7 +823,21 @@ export function AgentListPage() {
 
   return (
     <div className="wf-page">
-      <AgentTabBar />
+      {inFloat ? (
+        <div className="agents-float-banner">
+          <span>只读子窗口 · 管理操作请回主窗口</span>
+          <button
+            type="button"
+            className="wf-btn"
+            title="关闭当前子窗口并定位主窗口的 Agent 页"
+            onClick={() => void sendCommand("window.navigate", { path: "/agents" }).catch(() => {})}
+          >
+            <ExternalLink size={13} /> 主窗口打开
+          </button>
+        </div>
+      ) : (
+        <AgentTabBar />
+      )}
       <div className="wf-topbar">
         <span className="wf-topbar__title"><Bot size={15} /> Agent</span>
         <div className="wf-topbar__spacer" />
@@ -1013,6 +1030,8 @@ export function AgentDetailPage() {
   const [promptOptimizeOpen, setPromptOptimizeOpen] = useState(false);
   // 描述 AI 优化弹窗（kind=agent_description，改写职责说明）
   const [descOptimizeOpen, setDescOptimizeOpen] = useState(false);
+  // 只读子窗口里的 AI 优化/生成结果：仅内联预览，不写回档案（写回须回主窗口）
+  const [floatPreview, setFloatPreview] = useState<{ field: "description" | "system_prompt"; text: string } | null>(null);
   // 全局资源管理器（与工作流节点面板同源，复用 features/workflow/managers）
   const [skillMgrOpen, setSkillMgrOpen] = useState(false);
   const [kbMgrOpen, setKbMgrOpen] = useState(false);
@@ -2636,7 +2655,22 @@ export function AgentDetailPage() {
 
   return (
     <div className="wf-page agents-detail">
-      <AgentTabBar />
+      {isFloatWindow ? (
+        // 只读子窗口：标签栏（主窗口多 Agent 切换件）不渲染，改挂「主窗口打开」入口
+        <div className="agents-float-banner">
+          <span>只读子窗口 · 编辑与保存请在主窗口进行</span>
+          <button
+            type="button"
+            className="wf-btn"
+            title="定位主窗口并打开该 Agent"
+            onClick={() => void sendCommand("window.navigate", { path: `/agents/${encodeURIComponent(id)}` }).catch(() => {})}
+          >
+            <ExternalLink size={13} /> 主窗口打开
+          </button>
+        </div>
+      ) : (
+        <AgentTabBar />
+      )}
       {linkMenu ? createPortal(
         <>
           <div className="agents-chat__link-mask" onPointerDown={() => setLinkMenu(null)} />
@@ -2677,7 +2711,7 @@ export function AgentDetailPage() {
           original={doc.system_prompt}
           context={agentPromptContext(doc, model)}
           onClose={() => setPromptOptimizeOpen(false)}
-          onApply={(text) => patch({ system_prompt: text })}
+          onApply={(text) => (isFloatWindow ? setFloatPreview({ field: "system_prompt", text }) : patch({ system_prompt: text }))}
         />
       ) : null}
       {taskOptimizeOpen ? (
@@ -2706,7 +2740,7 @@ export function AgentDetailPage() {
           original={doc.description}
           context={{ ...agentPromptContext(doc, model), paired_system_prompt: doc.system_prompt }}
           onClose={() => setDescOptimizeOpen(false)}
-          onApply={(text) => patch({ description: text })}
+          onApply={(text) => (isFloatWindow ? setFloatPreview({ field: "description", text }) : patch({ description: text }))}
         />
       ) : null}
       {skillMgrOpen ? createPortal(
@@ -2765,8 +2799,9 @@ export function AgentDetailPage() {
                   <button
                     type="button"
                     className="agents-prompt-optimize"
-                    title={doc.description.trim() ? "用 AI 优化描述" : "用 AI 生成描述"}
-                    disabled={isFloatWindow}
+                    title={doc.description.trim()
+                      ? (isFloatWindow ? "AI 优化描述（子窗口仅预览，不保存）" : "用 AI 优化描述")
+                      : (isFloatWindow ? "AI 生成描述（子窗口仅预览，不保存）" : "用 AI 生成描述")}
                     onClick={() => setDescOptimizeOpen(true)}
                   >
                     <Sparkles size={11} />
@@ -2788,8 +2823,9 @@ export function AgentDetailPage() {
                   <button
                     type="button"
                     className="agents-prompt-optimize"
-                    title={doc.system_prompt.trim() ? "用 AI 优化系统提示词" : "用 AI 生成系统提示词"}
-                    disabled={isFloatWindow}
+                    title={doc.system_prompt.trim()
+                      ? (isFloatWindow ? "AI 优化系统提示词（子窗口仅预览，不保存）" : "用 AI 优化系统提示词")
+                      : (isFloatWindow ? "AI 生成系统提示词（子窗口仅预览，不保存）" : "用 AI 生成系统提示词")}
                     onClick={() => setPromptOptimizeOpen(true)}
                   >
                     <Sparkles size={11} />
@@ -2857,6 +2893,33 @@ export function AgentDetailPage() {
                 </div>
               </label>
             </div>
+            {floatPreview ? (
+              // 只读子窗口：AI 优化/生成的结果只内联预览，不落档案；复制后回主窗口手动应用
+              <div className="agents-float-preview">
+                <div className="agents-float-preview__head">
+                  <span>
+                    {floatPreview.field === "description" ? "描述" : "系统提示词"} · AI 结果（仅预览，未保存）
+                  </span>
+                  <div className="agents-float-preview__actions">
+                    <button
+                      type="button"
+                      className="wf-btn"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(floatPreview.text)
+                          .then(() => toast.ok("已复制 AI 结果"))
+                          .catch(() => toast.err("复制失败"));
+                      }}
+                    >
+                      <Copy size={13} /> 复制
+                    </button>
+                    <button type="button" className="wf-btn" onClick={() => setFloatPreview(null)}>
+                      <X size={13} /> 关闭
+                    </button>
+                  </div>
+                </div>
+                <pre className="agents-float-preview__text">{floatPreview.text}</pre>
+              </div>
+            ) : null}
           </section>
 
           <section className="wf-ai-section">

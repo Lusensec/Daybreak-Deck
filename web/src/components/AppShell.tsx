@@ -397,6 +397,17 @@ export default function AppShell() {
     return () => { u1(); u2(); u3(); };
   }, []);
 
+  // 子窗口「主窗口打开」入口（window.navigate，后端已把主窗提前）：导航到目标路由，
+  // 走 confirmLeaveWorkflow 守卫（主窗正在编辑工作流画布时先确认）
+  useEffect(() => {
+    const u = subscribeEvent("window.navigate", (p) => {
+      const path = String(p?.path ?? "");
+      if (!path || path === location.pathname) return;
+      void confirmLeaveWorkflow().then((ok) => { if (ok) navigate(path); });
+    });
+    return () => { u(); };
+  }, [location.pathname, navigate]);
+
   // 常驻：把 agent.chat.* 事件持续聚合到应用级快照（features/agent/liveRun）。
   // Agent 页卸载期间事件不会丢，回到页面时据此还原离开期间流过的正文/思考/工具时间线。
   useEffect(() => {

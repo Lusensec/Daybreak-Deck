@@ -1481,6 +1481,27 @@ def _register_builtin_commands() -> None:
     async def _window_drag_end(_p, _ws):
         return await asyncio.to_thread(drag_end)
 
+    async def _window_navigate(p, _ws):
+        """跨窗口跳转（子窗口「主窗口打开」入口）：主窗提前 + 广播 SSE 事件由主窗前端导航。
+
+        导航本身不在后端做（主窗路由是前端状态）；后端只负责把 OS 窗口提到前台
+        （从最小化/驻留托盘也能找回）并转发目标路由。"""
+        path = str(p.get("path") or "/")
+        if not path.startswith("/"):
+            raise BridgeError("ROUTE_INVALID", "仅支持应用内路由（/ 开头）")
+        form = _active_window()
+        if form is not None:
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                hwnd = _handle_int(form)
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE：最小化态先还原
+                user32.SetForegroundWindow(hwnd)
+            except Exception as e:
+                print(f"[bridge] 主窗口提前失败（忽略，事件仍会广播）：{e}")
+        _bus.emit("window.navigate", {"path": path})
+        return {"ok": True, "path": path}
+
     _bus.register("app.env", _app_env)
     _bus.register("app.quit", _app_quit)
     _bus.register("window.get_rect", _window_get_rect)
@@ -1492,6 +1513,7 @@ def _register_builtin_commands() -> None:
     _bus.register("window.set_background", _window_set_background)
     _bus.register("window.drag_begin", _window_drag_begin)
     _bus.register("window.drag_end", _window_drag_end)
+    _bus.register("window.navigate", _window_navigate)
 
     # ---- 原生内嵌浏览器（v2.3.0，仅 Windows 窗口模式）----
     # 目标网页作为原生 WebView2 的顶层文档加载，绕过 X-Frame-Options / CSP 的内嵌限制。

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.87"
+APP_VERSION = "3.1.88"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.88":
+"""
+跨窗口跳转 window.navigate 与 Agent 子窗口体验完善（只读横幅 / AI 结果内联预览）：
+1、新增 window.navigate RPC（子窗口「主窗口打开」入口）：后端把主窗提回前台（SW_RESTORE + SetForegroundWindow，最小化 / 驻留托盘态也能找回）并广播 SSE 事件，主窗前端订阅后走 confirmLeaveWorkflow 守卫导航到目标路由（主窗正在编辑工作流画布时先确认）；仅接受 / 开头应用内路由
+2、Agent 列表 / 详情页在原生子窗口（?float=1）下不渲染 AgentTabBar（主窗口多 Agent 切换件），改挂「只读子窗口」横幅 + 「主窗口打开」按钮（定位主窗并打开当前 / 该 Agent 页）
+3、子窗口内 AI 优化 / 生成描述与系统提示词不再禁用：结果仅内联预览（标注「仅预览，未保存」），支持一键复制，写回档案须回主窗口手动应用；AgentsPage.css 新增横幅与预览区样式
+""",
     "v3.1.87":
 """
 Agent 详情页输入区附件 / 选文件残留修复（转移点前移）：
