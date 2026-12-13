@@ -124,6 +124,9 @@ const RUN_TYPES = ["直接打开", "命令行打开", "文件夹打开", "链接
  */
 export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [tab, setTab] = useState<TabKey>("general");
+  // 原生浮动子窗口内渲染（URL 恒带 ?float=1，float_service._build_url）：
+  // 面板铺满窗口、顶行压到 --top-row-h，去掉「窗中弹窗」的遮罩/圆角/留白
+  const [floatMode] = useState(() => new URLSearchParams(window.location.search).has("float"));
   const navigate = useNavigate();
 
   // 通用设置：主题（与顶栏主题循环按钮共用 ThemeProvider，立即生效 + 本地持久化）
@@ -994,15 +997,19 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   ];
 
   return (
-    <div className="settings-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div
+      className={"settings-mask" + (floatMode ? " is-float" : "")}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
       <div
-        className={"settings-modal" + (dragging ? " is-dragging" : "") + (resizing ? " is-resizing" : "") + (fs ? " is-fs" : "")}
+        className={"settings-modal" + (dragging ? " is-dragging" : "") + (resizing ? " is-resizing" : "") + (fs ? " is-fs" : "") + (floatMode ? " is-float" : "")}
         ref={panelRef}
-        style={fs
-          ? { position: "fixed", left: 0, top: 0, width: "100vw", height: "100vh" }
-          : pin
-            ? { position: "fixed", left: pin.left, top: pin.top, width: size?.w ?? 1040, height: size?.h ?? 680 }
-            : size ? { width: size.w, height: size.h } : undefined}
+        style={floatMode ? undefined
+          : fs
+            ? { position: "fixed", left: 0, top: 0, width: "100vw", height: "100vh" }
+            : pin
+              ? { position: "fixed", left: pin.left, top: pin.top, width: size?.w ?? 1040, height: size?.h ?? 680 }
+              : size ? { width: size.w, height: size.h } : undefined}
         role="dialog"
         aria-modal="true"
       >

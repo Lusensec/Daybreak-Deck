@@ -29,7 +29,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 15px 18px;
+  /* 顶行统一 --top-row-h（38px，与主菜单栏/浮窗标题栏同高），按钮 30px 居中放得下 */
+  height: var(--top-row-h);
+  padding: 0 14px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   flex: 0 0 auto;
@@ -205,6 +207,30 @@
     width: min(1040px, calc(100vw - 32px));
     height: min(680px, calc(100vh - 32px));
   }
+}
+
+/* ===== 原生浮动子窗口内（SettingsModal.tsx 挂 is-float）：面板即窗口 =====
+   去掉「窗中弹窗」三件套——遮罩留白/圆角投影/居中定宽，面板铺满浮窗视口；
+   顶行已是 --top-row-h（38px），与主菜单栏/浮窗标题栏严格齐平 */
+.settings-mask.is-float {
+  padding: 0;
+  background: transparent;
+  backdrop-filter: none;
+}
+.settings-modal.is-float {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* 铺满态下头部拖拽（useDraggable）没有移动空间：去掉 move 光标避免误导（OS 窗口拖动走浮窗自身标题栏） */
+.settings-modal.is-float .settings-modal__head {
+  cursor: default;
+}
+/* 铺满态下模态框自带右下角拉伸把手会与浮窗自身 SE 角手柄撞位：隐藏，拉伸统一走浮窗边缘 */
+.settings-modal.is-float .resize-grip {
+  display: none;
 }
 
 /* 表单字段（label + 控件垂直堆叠，1:1 旧版 add_ai_setting 排版） */
