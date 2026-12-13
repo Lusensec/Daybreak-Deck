@@ -1155,6 +1155,14 @@ def _register_builtin_commands() -> None:
         except _llm_service.LLMError as e:
             raise BridgeError(e.code, e.message)
 
+    async def _llm_batch_add(p, _ws):
+        try:
+            r = await asyncio.to_thread(_llm_service.add_models_batch, p.get("models") or [])
+            await _bus.broadcast("llm.changed", {})
+            return r
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
     async def _llm_update(p, _ws):
         try:
             r = await asyncio.to_thread(
@@ -1204,6 +1212,7 @@ def _register_builtin_commands() -> None:
     _bus.register("llm.remote_models", _llm_remote_models)
     _bus.register("llm.list", _llm_list)
     _bus.register("llm.add", _llm_add)
+    _bus.register("llm.batch_add", _llm_batch_add)
     _bus.register("llm.update", _llm_update)
     _bus.register("llm.remove", _llm_remove)
     _bus.register("llm.activate", _llm_activate)

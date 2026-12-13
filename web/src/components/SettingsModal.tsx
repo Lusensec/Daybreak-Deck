@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain, ChevronRight } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { KnowledgeManagerModal, SkillLibraryModal, McpManagerModal, SubagentManagerModal, PluginLibraryModal } from "../features/workflow/managers";
 import { MemoryManagerModal } from "../features/workflow/MemoryManager";
@@ -34,6 +34,8 @@ type LlmConfig = {
   max_tokens: number;
   max_input_tokens?: number;
   reasoning_effort?: string;
+  /** 该模型可选的思考档位（low / medium / high 等）；空列表表示不限制 */
+  reasoning_efforts?: string[];
   protocol?: string;
   system_prompt: string;
   enabled: boolean;
@@ -47,10 +49,14 @@ type LlmModelEntry = {
   api_key: string;
   model: string;
   display_name?: string;
+  /** 供应商名称（卡片大标题；留空回落模型名 name） */
+  vendor_name?: string;
   temperature: number;
   max_tokens: number;
   max_input_tokens?: number;
   reasoning_effort?: string;
+  /** 该模型可选的思考档位（low / medium / high 等）；空列表表示不限制 */
+  reasoning_efforts?: string[];
   protocol?: string;
   /** 该模型支持图片输入（视觉理解）；勾选后 Agent 对话才能附加图片 */
   vision?: boolean;
@@ -67,6 +73,61 @@ type LlmListResult = {
   active_id: string;
   models: LlmModelEntry[];
 };
+
+/** 思考档位选项（与后端 llm_service._REASONING_EFFORTS 保持一致） */
+const MODEL_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** 供应商分组：按归一化 Base URL 归并同一供应商下的多个模型 */
+interface ProviderGroup {
+  key: string;
+  provider: string;
+  baseUrl: string;
+  models: LlmModelEntry[];
+}
+
+/** 分组 key 归一化：去尾斜杠 + 小写，避免"仅尾斜杠 / 主机名大小写差异"被拆成两张卡片；
+ *  空 base_url 仍按 provider 各自成组。卡片渲染 / editingGroupId 匹配均使用 g.key，保持一致。 */
+function providerGroupKey(m: Pick<LlmModelEntry, "base_url" | "provider">): string {
+  const raw = String(m.base_url ?? "").trim();
+  if (!raw) return `__empty__${m.provider}`;
+  return raw.replace(/\/+$/, "").toLowerCase();
+}
+
+function groupModelsByBaseUrl(models: LlmModelEntry[]): ProviderGroup[] {
+  const groups = new Map<string, ProviderGroup>();
+  const order: string[] = [];
+  for (const m of models) {
+    const raw = String(m.base_url ?? "").trim();
+    const key = providerGroupKey(m);
+    let g = groups.get(key);
+    if (!g) {
+      g = { key, provider: String(m.provider ?? "custom"), baseUrl: raw, models: [] };
+      groups.set(key, g);
+      order.push(key);
+    }
+    g.models.push(m);
+  }
+  return order.map((k) => groups.get(k)!);
+}
+
+/** 提取 Base URL 的主机名（先补协议再取 hostname；失败则回落到首段） */
+function baseUrlHost(baseUrl: string): string {
+  if (!baseUrl) return "";
+  const full = /^https?:\/\//i.test(baseUrl) ? baseUrl : `http://${baseUrl}`;
+  try {
+    return new URL(full).hostname;
+  } catch {
+    return baseUrl.split("/")[0] ?? "";
+  }
+}
+
+/** 组卡片标题：组内任一非空 vendor_name → Base URL 主机名 → 未命名供应商 */
+function groupVendorName(g: ProviderGroup): string {
+  const vn = g.models.find((m) => String(m.vendor_name ?? "").trim());
+  if (vn?.vendor_name) return String(vn.vendor_name).trim();
+  const host = baseUrlHost(g.baseUrl);
+  return host || "未命名供应商";
+}
 
 type McpInfo = { endpoint?: string; token?: string; tools?: string[]; tool_count?: number };
 
@@ -159,14 +220,31 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
   // ---- 模型管理（config/llm.json 多模型）与浏览器 MCP 连接信息 ----
   const [llmList, setLlmList] = useState<LlmListResult | null>(null);
-  const [editingModelId, setEditingModelId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState<ModelEditDraft>({});
+  /** 正在编辑的供应商分组 key（null = 全部收起） */
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  /** 分组共享字段草稿：供应商名称 / 服务商 / 协议 / Base URL / API Key */
+  const [sharedDraft, setSharedDraft] = useState<Partial<{
+    vendor_name: string; provider: string; protocol: string; base_url: string; api_key: string;
+  }>>({});
+  /** 组内每个模型行的独立草稿（model / display_name / 高级字段） */
+  const [rowDrafts, setRowDrafts] = useState<Record<string, Partial<ModelEditDraft>>>({});
+  /** 组内哪一行展开了高级设置（同一时间只展开一行） */
+  const [rowAdvancedOpen, setRowAdvancedOpen] = useState<string | null>(null);
   const [llmBusy, setLlmBusy] = useState(false);
   const [llmShowKey, setLlmShowKey] = useState(false);
   const [llmResult, setLlmResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [remoteModels, setRemoteModels] = useState<string[]>([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
+  /** 「选择模型」弹框：勾选多个上游模型后批量入库 */
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerSel, setPickerSel] = useState<Set<string>>(new Set());
+  const [pickerBusy, setPickerBusy] = useState(false);
   const [newModelName, setNewModelName] = useState("");
+  /** 添加新模型时选择的所属供应商分组 key；"__custom__" = 自定义（手动填 Base URL / API Key） */
+  const [newProviderSel, setNewProviderSel] = useState<string>("__custom__");
+  const [newCustomBaseUrl, setNewCustomBaseUrl] = useState("");
+  const [newCustomApiKey, setNewCustomApiKey] = useState("");
   const [mcp, setMcp] = useState<McpInfo | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
   // 打开定位参数（store 提供，打开后消费一次）：指定标签页 + 工具管理内预选 菜单栏/导航栏
@@ -734,81 +812,57 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  /** 切换编辑某个模型卡片 */
-  function toggleEditModel(id: string) {
-    if (editingModelId === id) {
-      setEditingModelId(null);
-      setEditDraft({});
+  /** 切换编辑某个供应商分组 */
+  function toggleEditGroup(g: ProviderGroup) {
+    if (editingGroupId === g.key) {
+      setEditingGroupId(null);
+      setSharedDraft({});
+      setRowDrafts({});
+      setRowAdvancedOpen(null);
       setLlmResult(null);
       setRemoteModels([]);
       return;
     }
-    const entry = llmList?.models.find((m) => m.id === id);
-    if (entry) {
-      setEditDraft({ ...entry });
-      setLlmResult(null);
-      setRemoteModels([]);
-      setEditingModelId(id);
-    }
+    const first = g.models[0];
+    setSharedDraft({
+      vendor_name: String(first?.vendor_name ?? ""),
+      provider: String(first?.provider ?? "custom"),
+      protocol: String(first?.protocol ?? "chat_completions"),
+      base_url: String(first?.base_url ?? ""),
+      api_key: String(first?.api_key ?? ""),
+    });
+    setRowDrafts({});
+    setRowAdvancedOpen(null);
+    setLlmResult(null);
+    setRemoteModels([]);
+    setEditingGroupId(g.key);
   }
 
-  /** 校验并收敛表单；数字输入允许编辑中为空，保存/测试时统一处理。 */
-  function buildModelPatch(): Record<string, unknown> | null {
-    const model = String(editDraft.model ?? "").trim();
-    if (!model) {
-      toast.err("请填写上游模型 ID，或先从上游获取模型");
-      return null;
-    }
-    const temperature = Number(editDraft.temperature ?? 0.7);
-    if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
-      toast.err("温度必须在 0 ~ 2 之间");
-      return null;
-    }
-    if (editDraft.max_tokens === "" || editDraft.max_tokens == null) {
-      toast.err("请填写最大输出 tokens");
-      return null;
-    }
-    const maxTokens = Number(editDraft.max_tokens);
-    if (!Number.isFinite(maxTokens) || maxTokens < 1) {
-      toast.err("最大输出 tokens 必须大于等于 1");
-      return null;
-    }
-    const rawInput = editDraft.max_input_tokens ?? 0;
-    if (rawInput === "") {
-      toast.err("最大输入 tokens 请填 0 或具体数值（0 表示不发送）");
-      return null;
-    }
-    const maxInput = Number(rawInput);
-    if (!Number.isFinite(maxInput) || maxInput < 0) {
-      toast.err("最大输入 tokens 不能小于 0");
-      return null;
-    }
-    const baseUrl = String(editDraft.base_url ?? "").trim();
+  /** 合并组内某行模型的草稿字段 */
+  function patchRow(id: string, fields: Partial<ModelEditDraft>) {
+    setRowDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...fields } }));
+  }
+
+  /** 校验并收敛分组共享字段（供应商名称/服务商/协议/Base URL/API Key） */
+  function buildGroupSharedPatch(): Record<string, unknown> | null {
+    const baseUrl = String(sharedDraft.base_url ?? "").trim();
     if (baseUrl && !/^https?:\/\//i.test(baseUrl)) {
       toast.err("Base URL 必须以 http:// 或 https:// 开头");
       return null;
     }
     return {
-      provider: String(editDraft.provider ?? "custom"),
+      vendor_name: String(sharedDraft.vendor_name ?? "").trim(),
+      provider: String(sharedDraft.provider ?? "custom"),
       base_url: baseUrl,
-      api_key: String(editDraft.api_key ?? "").trim(),
-      model,
-      display_name: String(editDraft.display_name ?? "").trim(),
-      temperature,
-      max_tokens: Math.trunc(maxTokens),
-      max_input_tokens: Math.trunc(maxInput),
-      reasoning_effort: String(editDraft.reasoning_effort ?? ""),
-      protocol: String(editDraft.protocol ?? "chat_completions"),
-      // 是否支持图片输入（视觉理解）：勾选后 Agent 对话才能附加图片
-      vision: editDraft.vision === true,
+      api_key: String(sharedDraft.api_key ?? "").trim(),
+      protocol: String(sharedDraft.protocol ?? "chat_completions"),
     };
   }
 
-  /** 从当前草稿的 Base URL / API Key 拉取上游模型，不要求先保存。 */
-  async function fetchRemoteModels() {
-    if (remoteLoading || llmBusy) return;
-    const baseUrl = String(editDraft.base_url ?? "").trim();
-    const apiKey = String(editDraft.api_key ?? "").trim();
+  /** 从当前组草稿的 Base URL / API Key 拉取上游模型，不要求先保存。 */
+  async function fetchRemoteModels() {    if (remoteLoading || llmBusy) return;
+    const baseUrl = String(sharedDraft.base_url ?? "").trim();
+    const apiKey = String(sharedDraft.api_key ?? "").trim();
     if (!baseUrl) {
       toast.err("请先填写 Base URL");
       return;
@@ -825,11 +879,23 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         api_key: apiKey,
       }, 30000) as { models?: unknown; count?: unknown };
       const models = Array.isArray(r.models)
-        ? r.models.filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
+        ? r.models.filter((x): x is string => typeof x === "string" && Boolean(x.trim())).map((x) => x.trim())
         : [];
       setRemoteModels(models);
       if (models.length) {
-        setLlmResult({ ok: true, text: `已获取 ${models.length} 个上游模型，请在下拉列表中选择；也可以继续手动填写模型 ID。` });
+        setLlmResult({ ok: true, text: `已获取 ${models.length} 个上游模型，请在弹框中勾选后批量添加。` });
+        // 预勾选该 Base URL 下已存在的模型（避免重复入库）
+        const base = baseUrl.replace(/\/+$/, "");
+        const existing = new Set<string>();
+        for (const m of llmList?.models ?? []) {
+          if (String(m.base_url ?? "").replace(/\/+$/, "") === base) {
+            const mid = String(m.model ?? "").trim();
+            if (mid) existing.add(mid);
+          }
+        }
+        setPickerQuery("");
+        setPickerSel(new Set(models.filter((id) => existing.has(id))));
+        setPickerOpen(true);
       } else {
         setLlmResult({ ok: true, text: "上游模型列表为空，可继续手动填写模型 ID。" });
       }
@@ -841,22 +907,132 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  /** 保存当前正在编辑的模型 */
-  async function saveEditModel() {
-    if (!editingModelId || llmBusy || remoteLoading) return;
-    const patch = buildModelPatch();
-    if (!patch) return;
+  /** 「选择模型」弹框：切换单个模型勾选 */
+  function togglePickerModel(id: string, checked: boolean) {
+    setPickerSel((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  /** 「选择模型」弹框：全选 / 全不选（作用于当前搜索结果） */
+  function togglePickerAll() {
+    setPickerSel((prev) => {
+      const next = new Set(prev);
+      if (pickerAllSelected) pickerFiltered.forEach((id) => next.delete(id));
+      else pickerFiltered.forEach((id) => next.add(id));
+      return next;
+    });
+  }
+
+  /** 「选择模型」弹框：保存勾选的模型，批量入库（继承分组共享的 Base URL / API Key / 服务商 / 协议） */
+  async function savePickerModels() {
+    if (!pickerOpen || pickerBusy) return;
+    const baseUrl = String(sharedDraft.base_url ?? "").trim();
+    const apiKey = String(sharedDraft.api_key ?? "").trim();
+    if (!baseUrl || !apiKey) {
+      toast.err("请先填写 Base URL 与 API Key");
+      return;
+    }
+    const provider = String(sharedDraft.provider ?? "custom");
+    const protocol = String(sharedDraft.protocol ?? "chat_completions");
+    const ids = Array.from(pickerSel).filter((id) => remoteModels.includes(id));
+    if (ids.length === 0) {
+      toast.err("请至少勾选一个模型");
+      return;
+    }
+    setPickerBusy(true);
+    try {
+      const entries = ids.map((id) => ({
+        name: id,
+        provider,
+        base_url: baseUrl,
+        api_key: apiKey,
+        model: id,
+        display_name: "",
+        protocol,
+        // 其余字段（token 上限 / 视觉 / 思考档位）用默认值，各卡片可再单独调整
+      }));
+      const r = await sendCommand("llm.batch_add", { models: entries }) as (LlmListResult & { added?: number });
+      setLlmList(r);
+      const added = typeof r.added === "number" ? r.added : ids.length;
+      const dup = ids.length - added;
+      if (added > 0 && dup > 0) {
+        toast.ok(`已添加 ${added} 个，${dup} 个已存在未重复添加`);
+      } else if (added === 0 && dup > 0) {
+        toast.ok(`所选 ${dup} 个均已存在，未重复添加`);
+      } else {
+        toast.ok(`已添加 ${added} 个模型`);
+      }
+      setPickerOpen(false);
+    } catch (e) {
+      toast.err(`添加失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPickerBusy(false);
+    }
+  }
+
+  /** 保存当前正在编辑的供应商分组（组共享字段 + 组内每个模型的行级字段） */
+  async function saveEditGroup(g: ProviderGroup) {
+    if (llmBusy || remoteLoading) return;
+    const shared = buildGroupSharedPatch();
+    if (!shared) return;
+    // 先逐行校验 model 非空
+    for (const m of g.models) {
+      const model = String(rowDrafts[m.id]?.model ?? m.model ?? "").trim();
+      if (!model) {
+        toast.err("请填写每个模型的「上游模型 ID」，或先从上游获取模型");
+        return;
+      }
+    }
     setLlmBusy(true);
     try {
-      const r = await sendCommand("llm.update", {
-        model_id: editingModelId,
-        patch,
-      }) as LlmListResult;
-      setLlmList(r);
-      setEditingModelId(null);
-      setEditDraft({});
+      for (const m of g.models) {
+        const rowDraft = rowDrafts[m.id];
+        const model = String(rowDraft?.model ?? m.model ?? "").trim();
+        const displayName = String(rowDraft?.display_name ?? m.display_name ?? "").trim();
+        const patch: Record<string, unknown> = { ...shared, model, display_name: displayName };
+        if (rowDraft && (rowDraft.max_tokens !== undefined || rowDraft.max_input_tokens !== undefined
+            || rowDraft.vision !== undefined || rowDraft.reasoning_efforts !== undefined)) {
+            if (rowDraft.max_tokens === undefined || rowDraft.max_tokens === "") {
+              toast.err("请填写最大输出 tokens");
+              setLlmBusy(false);
+              return;
+            }
+            const maxTokens = Number(rowDraft.max_tokens);
+            if (!Number.isFinite(maxTokens) || maxTokens < 1) {
+              toast.err("最大输出 tokens 必须大于等于 1");
+              setLlmBusy(false);
+              return;
+            }
+            patch.max_tokens = Math.trunc(maxTokens);
+            const rawInput = rowDraft.max_input_tokens ?? 0;
+            if (rawInput === "") {
+              toast.err("最大输入 tokens 请填 0 或具体数值（0 表示不发送）");
+              setLlmBusy(false);
+              return;
+            }
+            const maxInput = Number(rawInput);
+            if (!Number.isFinite(maxInput) || maxInput < 0) {
+              toast.err("最大输入 tokens 不能小于 0");
+              setLlmBusy(false);
+              return;
+            }
+            patch.max_input_tokens = Math.trunc(maxInput);
+            patch.vision = rowDraft.vision === true;
+            patch.reasoning_efforts = Array.isArray(rowDraft.reasoning_efforts) ? rowDraft.reasoning_efforts : [];
+        }
+        const updated = await sendCommand("llm.update", { model_id: m.id, patch }) as LlmListResult;
+        setLlmList(updated);
+      }
+      setEditingGroupId(null);
+      setSharedDraft({});
+      setRowDrafts({});
+      setRowAdvancedOpen(null);
       setRemoteModels([]);
-      toast.ok("模型配置已保存");
+      toast.ok(g.models.length > 1 ? `已保存 ${g.models.length} 个模型的配置` : "模型配置已保存");
     } catch (e) {
       toast.err(`保存失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -864,12 +1040,29 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  /** 测试正在编辑的模型连接 */
-  async function testEditModel() {
-    if (!editingModelId || llmBusy || remoteLoading) return;
-    const patch = buildModelPatch();
-    if (!patch) return;
-    const cfg = patch as unknown as LlmConfig;
+  /** 测试正在编辑的供应商分组（用第一行的模型配置） */
+  async function testEditGroup(g: ProviderGroup) {
+    if (llmBusy || remoteLoading) return;
+    const shared = buildGroupSharedPatch();
+    if (!shared) return;
+    const first = g.models[0];
+    const firstRow = rowDrafts[first.id];
+    const model = String(firstRow?.model ?? first.model ?? "").trim();
+    if (!model) {
+      toast.err("请填写第一个模型的「上游模型 ID」");
+      return;
+    }
+    const cfg: LlmConfig = {
+      provider: String(shared.provider ?? "custom"),
+      base_url: String(shared.base_url ?? ""),
+      api_key: String(shared.api_key ?? ""),
+      model,
+      display_name: String(firstRow?.display_name ?? first.display_name ?? "").trim(),
+      temperature: 0.7,
+      max_tokens: first.max_tokens,
+      system_prompt: String(first.system_prompt ?? ""),
+      enabled: true,
+    };
     setLlmBusy(true);
     setLlmResult(null);
     try {
@@ -877,7 +1070,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         latency_ms?: number; model?: string; reply?: string;
       };
       const latency = Number(r.latency_ms ?? 0);
-      const model = String(r.model ?? cfg.model);
       const reply = String(r.reply ?? "").trim();
       setLlmResult({
         ok: true,
@@ -897,10 +1089,25 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     try {
       const r = await sendCommand("llm.remove", { model_id: modelId }) as LlmListResult;
       setLlmList(r);
-      if (editingModelId === modelId) {
-        setEditingModelId(null);
-        setEditDraft({});
-        setRemoteModels([]);
+      // 若被删模型属于正在编辑的组：清该行草稿；组内删空则结束编辑
+      if (editingGroupId) {
+        const g = groupModelsByBaseUrl(r.models ?? []).find((x) => x.key === editingGroupId);
+        if (g) {
+          setRowDrafts((prev) => {
+            const next = { ...prev };
+            delete next[modelId];
+            return next;
+          });
+          setRowAdvancedOpen((v) => (v === modelId ? null : v));
+          // g 基于删除后的 r.models，g.models 已不含被删项；组内删空则结束编辑
+          if (g.models.length === 0) {
+            setEditingGroupId(null);
+            setSharedDraft({});
+            setRowDrafts({});
+            setRowAdvancedOpen(null);
+            setRemoteModels([]);
+          }
+        }
       }
       toast.ok("模型已删除");
     } catch (e) {
@@ -925,18 +1132,44 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  /** 添加新模型 */
+  /** 添加新模型（按所选供应商组继承 Base URL / API Key / 服务商 / 协议，或自定义填写） */
   async function addNewModel() {
     if (llmBusy) return;
     const name = newModelName.trim();
     if (!name) return;
+    const groups = groupModelsByBaseUrl(llmList?.models ?? []);
+    let baseUrl = "";
+    let apiKey = "";
+    let provider = "custom";
+    let protocol = "chat_completions";
+    if (newProviderSel === "__custom__") {
+      baseUrl = newCustomBaseUrl.trim();
+      apiKey = newCustomApiKey.trim();
+    } else {
+      const g = groups.find((x) => x.key === newProviderSel);
+      if (g) {
+        baseUrl = g.baseUrl;
+        apiKey = String(g.models[0]?.api_key ?? "");
+        provider = g.provider;
+        protocol = String(g.models[0]?.protocol ?? "chat_completions") || "chat_completions";
+      }
+    }
     setLlmBusy(true);
     try {
       const r = await sendCommand("llm.add", {
-        model: { name, provider: "custom" },
+        model: {
+          name,
+          model: name,
+          provider,
+          base_url: baseUrl,
+          api_key: apiKey,
+          protocol,
+        },
       }) as LlmListResult;
       setLlmList(r);
       setNewModelName("");
+      setNewCustomBaseUrl("");
+      setNewCustomApiKey("");
       toast.ok(`已添加模型：${name}`);
     } catch (e) {
       toast.err(`添加失败：${e instanceof Error ? e.message : String(e)}`);
@@ -995,6 +1228,13 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "memory", label: "Agent 记忆", icon: Brain },
     { key: "update", label: "更新检查", icon: Download },
   ];
+
+  // 「选择模型」弹框的派生值：按搜索词过滤 + 是否已全部选中（作用于过滤结果）
+  const pickerFiltered = (() => {
+    const q = pickerQuery.trim().toLowerCase();
+    return q ? remoteModels.filter((id) => id.toLowerCase().includes(q)) : remoteModels;
+  })();
+  const pickerAllSelected = pickerFiltered.length > 0 && pickerFiltered.every((id) => pickerSel.has(id));
 
   return (
     <div
@@ -1647,87 +1887,108 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               </h3>
 
               <div className="model-list">
-                {(llmList?.models ?? []).map((m) => {
-                  const isBuiltin = m.id === "deepseek" || m.id === "openai";
-                  const isActive = llmList?.active_id === m.id;
-                  const isEditing = editingModelId === m.id;
-                  const draft: ModelEditDraft = { ...m, ...editDraft };
-                  const statusOk = Boolean((isEditing ? draft.api_key : m.api_key)?.trim());
-                  const displayName = String(m.display_name || m.name || m.model).trim();
-                  const realModel = String(m.model || "").trim();
-                  const showRealModel = Boolean(realModel && realModel !== displayName);
+                {groupModelsByBaseUrl(llmList?.models ?? []).map((g) => {
+                  const isEditing = editingGroupId === g.key;
+                  const groupActive = g.models.some((m) => llmList?.active_id === m.id);
+                  const statusOk = g.models.every((m) => Boolean((m.api_key ?? "").trim()));
+                  const vendorTitle = groupVendorName(g);
                   return (
-                    <div key={m.id} className={"model-card" + (isEditing ? " is-editing" : "") + (isActive ? " is-active" : "")}>
+                    <div key={g.key} className={"model-card" + (isEditing ? " is-editing" : "") + (groupActive ? " is-active" : "")}>
                       <div className="model-card__header">
                         <div className="model-card__info">
                           <span className="model-card__title">
-                            <span className="model-card__name" title={displayName}>{displayName}</span>
-                            {showRealModel ? (
-                              <code className="model-card__model-id" title={`上游模型 ID：${realModel}`}>{realModel}</code>
+                            <span className="model-card__name" title={vendorTitle}>{vendorTitle}</span>
+                            {g.baseUrl ? (
+                              <code className="model-card__model-id" title={g.baseUrl}>
+                                {g.baseUrl.replace(/^https?:\/\//i, "")}
+                              </code>
                             ) : null}
                           </span>
-                          {m.provider === "custom" ? <span className="model-card__badge">自定义</span> : null}
-                          {isActive ? <span className="model-card__badge model-card__badge--active">激活</span> : null}
+                          {g.models.length > 1 ? <span className="model-card__count">{g.models.length} 个模型</span> : null}
+                          {g.provider === "custom" ? <span className="model-card__badge">自定义</span> : null}
+                          {groupActive ? <span className="model-card__badge model-card__badge--active">默认</span> : null}
                           <span className={"model-card__dot " + (statusOk ? "is-ok" : "is-err")} title={statusOk ? "已配置 API Key" : "未配置 API Key"} />
                         </div>
                         <div className="model-card__actions">
-                          {!isActive ? (
-                            <button
-                              className="model-card__btn"
-                              disabled={llmBusy}
-                              title="设为激活模型"
-                              onClick={() => void activateModel(m.id)}
-                            >
-                              设为默认
-                            </button>
-                          ) : null}
-                          <button
-                            className="model-card__btn"
-                            disabled={llmBusy}
-                            onClick={() => toggleEditModel(m.id)}
-                          >
-                            <Pencil size={13} /> 编辑
+                          <button className="model-card__btn" disabled={llmBusy} onClick={() => toggleEditGroup(g)}>
+                            <Pencil size={13} /> {isEditing ? "收起" : "编辑"}
                           </button>
-                          {!isBuiltin ? (
-                            <button
-                              className="model-card__btn model-card__btn--danger"
-                              disabled={llmBusy}
-                              onClick={() => void removeModel(m.id)}
-                            >
-                              <Trash2 size={13} /> 删除
-                            </button>
-                          ) : null}
                         </div>
                       </div>
 
+                      {/* 折叠态：组内每个模型一行 */}
+                      {!isEditing ? (
+                        <div className="model-card__rows">
+                          {g.models.map((m) => {
+                            const isBuiltin = m.id === "deepseek" || m.id === "openai";
+                            const isActive = llmList?.active_id === m.id;
+                            const modelName = String(m.display_name || m.model || m.name).trim();
+                            const realModel = String(m.model || "").trim();
+                            const showModelId = Boolean(realModel && realModel !== modelName);
+                            const keyOk = Boolean((m.api_key ?? "").trim());
+                            return (
+                              <div className="model-card__row" key={m.id}>
+                                <div className="model-card__row-info">
+                                  <span className="model-card__row-name" title={modelName}>{modelName}</span>
+                                  {showModelId ? <code className="model-card__model-id" title={`上游模型 ID：${realModel}`}>{realModel}</code> : null}
+                                  <span className={"model-card__dot " + (keyOk ? "is-ok" : "is-err")} />
+                                </div>
+                                <div className="model-card__row-actions">
+                                  {isActive ? <span className="model-card__badge model-card__badge--active">默认</span> : (
+                                    <button className="model-card__btn" disabled={llmBusy} onClick={() => void activateModel(m.id)}>设为默认</button>
+                                  )}
+                                  {!isBuiltin ? <button className="model-card__btn model-card__btn--danger" disabled={llmBusy} onClick={() => void removeModel(m.id)}><Trash2 size={13} /></button> : null}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+
+                      {/* 编辑态：供应商名称 + 共享字段 + 获取模型 + 组内模型行（各带高级设置）+ 测试/保存 */}
                       {isEditing ? (
                         <div className="model-card__form">
+                          {/* 供应商名称（组级共享） */}
+                          <div className="llm-field llm-field--wide">
+                            <span>供应商名称</span>
+                            <input
+                              value={sharedDraft.vendor_name ?? ""}
+                              placeholder="如：自研网关 / 公司代理（留空则显示 Base URL 主机名）"
+                              maxLength={80}
+                              spellCheck={false}
+                              title="卡片头部大标题；留空则回落 Base URL 主机名"
+                              onChange={(e) => setSharedDraft((d) => ({ ...d, vendor_name: e.target.value }))}
+                            />
+                          </div>
+
+                          {/* 共享字段 */}
                           <div className="llm-grid llm-grid--model">
                             <label className="llm-field">
                               <span>服务商</span>
-                              <select value={draft.provider ?? "custom"} onChange={(e) => setEditDraft((d) => ({ ...d, provider: e.target.value }))}>
+                              <select value={sharedDraft.provider ?? "custom"} onChange={(e) => setSharedDraft((d) => ({ ...d, provider: e.target.value }))}>
                                 <option value="deepseek">DeepSeek</option>
                                 <option value="openai">OpenAI</option>
                                 <option value="custom">自定义</option>
                               </select>
                             </label>
                             <label className="llm-field">
-                              <span>显示名称 / 别名</span>
-                              <input
-                                value={draft.display_name ?? ""}
-                                spellCheck={false}
-                                maxLength={80}
-                                placeholder="留空则显示模型名称或 ID"
-                                onChange={(e) => setEditDraft((d) => ({ ...d, display_name: e.target.value }))}
-                              />
+                              <span>API 协议</span>
+                              <select
+                                value={sharedDraft.protocol ?? "chat_completions"}
+                                title="API 协议：OpenAI 兼容 = Chat Completions 通用接口；Responses = OpenAI 新协议"
+                                onChange={(e) => setSharedDraft((d) => ({ ...d, protocol: e.target.value }))}
+                              >
+                                <option value="chat_completions">OpenAI 兼容（通用）</option>
+                                <option value="responses">OpenAI Responses（新）</option>
+                              </select>
                             </label>
                             <label className="llm-field llm-field--wide">
                               <span>Base URL</span>
                               <input
-                                value={draft.base_url ?? ""}
+                                value={sharedDraft.base_url ?? ""}
                                 spellCheck={false}
                                 placeholder="https://api.deepseek.com/v1"
-                                onChange={(e) => setEditDraft((d) => ({ ...d, base_url: e.target.value }))}
+                                onChange={(e) => setSharedDraft((d) => ({ ...d, base_url: e.target.value }))}
                               />
                             </label>
                             <label className="llm-field llm-field--wide">
@@ -1735,11 +1996,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                               <div className="llm-key">
                                 <input
                                   type={llmShowKey ? "text" : "password"}
-                                  value={draft.api_key ?? ""}
+                                  value={sharedDraft.api_key ?? ""}
                                   spellCheck={false}
                                   autoComplete="off"
                                   placeholder="sk-..."
-                                  onChange={(e) => setEditDraft((d) => ({ ...d, api_key: e.target.value }))}
+                                  onChange={(e) => setSharedDraft((d) => ({ ...d, api_key: e.target.value }))}
                                 />
                                 <button
                                   type="button"
@@ -1752,14 +2013,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                               </div>
                             </label>
                             <div className="llm-field llm-field--wide">
-                              <span>上游模型 ID（实际请求使用）</span>
-                              <div className="model-fetch-row">
-                                <input
-                                  value={draft.model ?? ""}
-                                  spellCheck={false}
-                                  placeholder="deepseek-chat"
-                                  onChange={(e) => setEditDraft((d) => ({ ...d, model: e.target.value }))}
-                                />
+                              <div className="llm-fetch-bar">
+                                <span>上游模型列表</span>
                                 <button
                                   type="button"
                                   className="form-btn model-fetch-btn"
@@ -1772,111 +2027,212 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                                 </button>
                               </div>
                               {remoteModels.length > 0 ? (
-                                <select
-                                  className="model-remote-select"
-                                  value={draft.model && remoteModels.includes(draft.model) ? draft.model : ""}
-                                  onChange={(e) => {
-                                    if (e.target.value) {
-                                      setEditDraft((d) => ({ ...d, model: e.target.value }));
-                                      setLlmResult(null);
-                                    }
-                                  }}
-                                >
-                                  <option value="">从上游列表选择（{remoteModels.length} 个模型）…</option>
-                                  {remoteModels.map((id) => <option key={id} value={id}>{id}</option>)}
-                                </select>
-                              ) : null}
+                                <div className="llm-remote-summary">
+                                  <small className="llm-field__hint">已获取 {remoteModels.length} 个上游模型，可勾选后批量添加</small>
+                                  <button
+                                    type="button"
+                                    className="form-btn llm-remote-open"
+                                    disabled={llmBusy || pickerBusy}
+                                    title="再次打开「选择模型」弹框（使用已获取的列表，不重新请求上游）"
+                                    onClick={() => setPickerOpen(true)}
+                                  >
+                                    选择模型{pickerSel.size > 0 ? `（已选 ${pickerSel.size}）` : ""}
+                                  </button>
+                                </div>
+                              ) : (
+                                <small className="llm-field__hint">填写 Base URL 与 API Key 后，点「获取模型」可拉取上游可用模型并批量选择</small>
+                              )}
                             </div>
-                            <label className="llm-field">
-                              <span>API 协议</span>
-                              <select
-                                value={draft.protocol ?? "chat_completions"}
-                                title="API 协议：OpenAI 兼容 = Chat Completions 通用接口；Responses = OpenAI 新协议"
-                                onChange={(e) => setEditDraft((d) => ({ ...d, protocol: e.target.value }))}
-                              >
-                                <option value="chat_completions">OpenAI 兼容（通用）</option>
-                                <option value="responses">OpenAI Responses（新）</option>
-                              </select>
-                            </label>
-                            <label className="llm-field">
-                              <span>思考等级</span>
-                              <select
-                                value={draft.reasoning_effort ?? ""}
-                                onChange={(e) => setEditDraft((d) => ({ ...d, reasoning_effort: e.target.value }))}
-                              >
-                                <option value="none">默认（关闭思考）</option>
-                                <option value="minimal">minimal（最少量）</option>
-                                <option value="low">low（低）</option>
-                                <option value="medium">medium（中）</option>
-                                <option value="high">high（高）</option>
-                                <option value="xhigh">xhigh（极高）</option>
-                                <option value="max">max（最大）</option>
-                              </select>
-                            </label>
-                            <label className="llm-field">
-                              <span>支持图片输入</span>
-                              <label className="llm-vision-check" title="勾选后，使用该模型的全局 Agent 对话可以附加图片（视觉理解）；不勾选时图片附件会被拒绝">
-                                <input
-                                  type="checkbox"
-                                  checked={draft.vision === true}
-                                  onChange={(e) => setEditDraft((d) => ({ ...d, vision: e.target.checked }))}
-                                />
-                                <span>Agent 对话可发送图片</span>
-                              </label>
-                              <small className="llm-field__hint">勾选后 Agent 对话可发图片；不勾选时图片附件会被拒绝</small>
-                            </label>
-                            <label className="llm-field">
-                              <span>最大输入 tokens</span>
-                              <input
-                                type="number"
-                                min={0}
-                                step={1024}
-                                placeholder="0 = 不发送"
-                                value={draft.max_input_tokens ?? 0}
-                                onChange={(e) => setEditDraft((d) => ({
-                                  ...d,
-                                  max_input_tokens: e.target.value === "" ? "" : Number(e.target.value),
-                                }))}
-                              />
-                              <small className="llm-field__hint">
-                                {String(draft.protocol ?? "chat_completions") === "responses"
-                                  ? "Responses 无标准输入上限字段：此值仅保存，不会随请求发送"
-                                  : "0 表示不发送；填写后作为 max_input_tokens 发送，上游不支持时请保持 0"}
-                              </small>
-                            </label>
-                            <label className="llm-field">
-                              <span>最大输出 tokens</span>
-                              <input
-                                type="number"
-                                min={1}
-                                step={128}
-                                value={draft.max_tokens ?? 4096}
-                                onChange={(e) => setEditDraft((d) => ({
-                                  ...d,
-                                  max_tokens: e.target.value === "" ? "" : Number(e.target.value),
-                                }))}
-                              />
-                              <small className="llm-field__hint">对应 Chat 的 max_tokens / Responses 的 max_output_tokens</small>
-                            </label>
-                            <label className="llm-field llm-field--wide">
-                              <span>温度 {Number(draft.temperature ?? 0.7).toFixed(2)}</span>
-                              <input
-                                className="llm-range"
-                                type="range"
-                                min={0}
-                                max={2}
-                                step={0.05}
-                                value={draft.temperature ?? 0.7}
-                                onChange={(e) => setEditDraft((d) => ({ ...d, temperature: Number(e.target.value) }))}
-                              />
-                            </label>
                           </div>
+
+                          {/* 模型目录：组内每个模型各一行（上游模型 ID + 别名 + 展开高级设置 + 删除） */}
+                          {g.models.map((m) => {
+                            const isBuiltin = m.id === "deepseek" || m.id === "openai";
+                            const rd: Partial<ModelEditDraft> = rowDrafts[m.id] ?? {};
+                            const merged = { ...m, ...rd };
+                            const advOpen = rowAdvancedOpen === m.id;
+                            const efforts = Array.isArray(rd.reasoning_efforts) ? rd.reasoning_efforts : [];
+                            return (
+                              <div className="llm-field llm-field--wide" key={m.id}>
+                                <div className="llm-model-row">
+                                  <div className="llm-model-row__head">
+                                    <input
+                                      className="llm-model-row__id"
+                                      value={String(rd.model ?? m.model ?? "")}
+                                      spellCheck={false}
+                                      placeholder="上游模型 ID"
+                                      title="上游模型 ID（实际请求使用）"
+                                      onChange={(e) => patchRow(m.id, { model: e.target.value })}
+                                    />
+                                    <input
+                                      className="llm-model-row__alias"
+                                      value={String(rd.display_name ?? m.display_name ?? "")}
+                                      spellCheck={false}
+                                      maxLength={80}
+                                      placeholder="留空则显示模型名称或 ID"
+                                      title="显示名称 / 别名"
+                                      onChange={(e) => patchRow(m.id, { display_name: e.target.value })}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="llm-model-row__toggle"
+                                      title={advOpen ? "收起模型设置" : "展开模型设置"}
+                                      onClick={() => setRowAdvancedOpen((v) => (v === m.id ? null : m.id))}
+                                    >
+                                      <ChevronRight
+                                        size={14}
+                                        className={"llm-model-row__chevron" + (advOpen ? " is-open" : "")}
+                                      />
+                                    </button>
+                                    {!isBuiltin ? (
+                                      <button
+                                        type="button"
+                                        className="llm-model-row__delete"
+                                        title="从当前服务商中删除该模型"
+                                        disabled={llmBusy}
+                                        onClick={() => void removeModel(m.id)}
+                                      >
+                                        <Trash2 size={13} />
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                  {advOpen ? (
+                                    <div className="llm-model-row__body llm-grid llm-grid--model">
+                                      <div className="llm-field llm-field--wide">
+                                        <span>输入类型</span>
+                                        <div className="llm-input-types">
+                                          <label className="llm-vision-check" title="文本输入为默认能力，始终可用">
+                                            <input type="checkbox" checked disabled />
+                                            <span>文本</span>
+                                          </label>
+                                          <label className="llm-vision-check" title="勾选后，使用该模型的 Agent 对话可以附加图片（视觉理解）；不勾选时图片附件会被拒绝">
+                                            <input
+                                              type="checkbox"
+                                              checked={merged.vision === true}
+                                              onChange={(e) => patchRow(m.id, { vision: e.target.checked })}
+                                            />
+                                            <span>图片</span>
+                                          </label>
+                                        </div>
+                                        <small className="llm-field__hint">不勾选「图片」时，Agent 对话中的图片附件会被拒绝</small>
+                                      </div>
+                                      <label className="llm-field">
+                                        <span>上下文窗口（最大输入 tokens）</span>
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step={1024}
+                                          placeholder="0 = 不发送"
+                                          value={Number(rd.max_input_tokens ?? m.max_input_tokens ?? 0)}
+                                          onChange={(e) => patchRow(m.id, {
+                                            max_input_tokens: e.target.value === "" ? "" : Number(e.target.value),
+                                          })}
+                                        />
+                                        <small className="llm-field__hint">
+                                          {String(sharedDraft.protocol ?? "chat_completions") === "responses"
+                                            ? "Responses 无标准输入上限字段：此值仅保存，不会随请求发送"
+                                            : "0 表示不发送；填写后作为 max_input_tokens 发送，上游不支持时请保持 0"}
+                                        </small>
+                                      </label>
+                                      <label className="llm-field">
+                                        <span>最大输出 token 数</span>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          step={128}
+                                          value={rd.max_tokens === undefined ? Number(m.max_tokens ?? 4096) : rd.max_tokens}
+                                          onChange={(e) => patchRow(m.id, {
+                                            max_tokens: e.target.value === "" ? "" : Number(e.target.value),
+                                          })}
+                                        />
+                                        <small className="llm-field__hint">对应 Chat 的 max_tokens / Responses 的 max_output_tokens</small>
+                                      </label>
+                                      <div className="llm-field llm-field--wide">
+                                        <div className="llm-effort-head">
+                                          <span>推理等级</span>
+                                          <label
+                                            className={"settings-switch" + (efforts.length > 0 ? " is-on" : "")}
+                                            title="开启后可配置该模型支持的思考档位"
+                                          >
+                                            <input
+                                              type="checkbox"
+                                              checked={efforts.length > 0}
+                                              onChange={(e) => patchRow(m.id, {
+                                                reasoning_efforts: e.target.checked
+                                                  ? (efforts.length > 0 ? efforts : ["low", "medium", "high"])
+                                                  : [],
+                                              })}
+                                            />
+                                            <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
+                                          </label>
+                                        </div>
+                                        {efforts.length > 0 ? (
+                                          <div className="llm-effort-table">
+                                            <div className="llm-effort-table__head">
+                                              <span>档位</span>
+                                              <span>API 参数值</span>
+                                              <span />
+                                            </div>
+                                            {efforts.map((level, idx) => (
+                                              <div className="llm-effort-row" key={`${level}-${idx}`}>
+                                                <select
+                                                  value={level}
+                                                  onChange={(e) => {
+                                                    const next = efforts.map((v, i) => (i === idx ? e.target.value : v));
+                                                    patchRow(m.id, { reasoning_efforts: next.filter((v, i) => next.indexOf(v) === i) });
+                                                  }}
+                                                >
+                                                  {MODEL_REASONING_EFFORTS.map((v) => (
+                                                    <option key={v} value={v}>{v === "none" ? "默认（关闭思考）" : v}</option>
+                                                  ))}
+                                                </select>
+                                                <input
+                                                  className="llm-effort-value"
+                                                  value={level}
+                                                  readOnly
+                                                  tabIndex={-1}
+                                                  title="该档位随请求发送的 reasoning_effort 参数值"
+                                                />
+                                                <button
+                                                  type="button"
+                                                  className="llm-effort-remove"
+                                                  title="删除该档位"
+                                                  onClick={() => patchRow(m.id, {
+                                                    reasoning_efforts: efforts.filter((_, i) => i !== idx),
+                                                  })}
+                                                >
+                                                  <Trash2 size={13} />
+                                                </button>
+                                              </div>
+                                            ))}
+                                            <button
+                                              type="button"
+                                              className="form-btn llm-effort-add"
+                                              onClick={() => {
+                                                const next = MODEL_REASONING_EFFORTS.find((v) => !efforts.includes(v));
+                                                patchRow(m.id, { reasoning_efforts: next ? [...efforts, next] : efforts });
+                                              }}
+                                            >
+                                              <Plus size={13} /> 添加档位
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <small className="llm-field__hint">未开启：对话时不限制该模型的思考档位</small>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ) : null}
+                                </div>
+                              </div>
+                            );
+                          })}
+
                           <div className="llm-actions">
                             <span className="llm-actions__spacer" />
-                            <button className="form-btn" disabled={llmBusy || remoteLoading} onClick={() => void testEditModel()}>
+                            <button className="form-btn" disabled={llmBusy || remoteLoading} onClick={() => void testEditGroup(g)}>
                               <Activity size={14} /> 测试连接
                             </button>
-                            <button className="form-btn primary" disabled={llmBusy || remoteLoading} onClick={() => void saveEditModel()}>
+                            <button className="form-btn primary" disabled={llmBusy || remoteLoading} onClick={() => void saveEditGroup(g)}>
                               <Save size={14} /> 保存配置
                             </button>
                           </div>
@@ -1905,6 +2261,19 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     }
                   }}
                 />
+                <select
+                  value={newProviderSel}
+                  onChange={(e) => setNewProviderSel(e.target.value)}
+                >
+                  {groupModelsByBaseUrl(llmList?.models ?? []).map((g) => (
+                    <option key={g.key} value={g.key} title={g.baseUrl}>
+                      {groupVendorName(g)}
+                    </option>
+                  ))}
+                  <option value="__custom__" title="自定义 Base URL 与 API Key">
+                    自定义（填 Base URL）
+                  </option>
+                </select>
                 <button
                   className="form-btn primary"
                   disabled={llmBusy || !newModelName.trim()}
@@ -1912,6 +2281,24 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 >
                   <Plus size={14} /> 添加模型提供商
                 </button>
+                {newProviderSel === "__custom__" ? (
+                  <div className="model-list__add-custom">
+                    <input
+                      type="text"
+                      value={newCustomBaseUrl}
+                      placeholder="Base URL（https://api.xxx.com/v1）"
+                      spellCheck={false}
+                      onChange={(e) => setNewCustomBaseUrl(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      value={newCustomApiKey}
+                      placeholder="API Key（留空则稍后在卡片中填写）"
+                      spellCheck={false}
+                      onChange={(e) => setNewCustomApiKey(e.target.value)}
+                    />
+                  </div>
+                ) : null}
               </div>
 
               {/* 全局 AI 能力开关 */}
@@ -2093,6 +2480,66 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
             onPointerDown={onGripPointerDown}
             title="拖动拉伸（最小 680x420）"
           />
+        ) : null}
+
+        {/* 「选择模型」弹框：勾选多个上游模型后批量入库（覆盖在模型管理页之上） */}
+        {pickerOpen && remoteModels.length > 0 ? (
+          <div className="model-picker" role="dialog" aria-modal="true">
+            <div className="model-picker__panel">
+              <div className="model-picker__head">
+                <h4 className="model-picker__title">选择模型</h4>
+                <button type="button" className="model-picker__close" title="关闭" onClick={() => setPickerOpen(false)}>
+                  <X size={16} />
+                </button>
+              </div>
+              <p className="model-picker__desc">以下是模型提供商的可用模型，勾选的模型即为模型列表。</p>
+              <div className="model-picker__search">
+                <input
+                  type="text"
+                  value={pickerQuery}
+                  placeholder="搜索模型"
+                  spellCheck={false}
+                  onChange={(e) => setPickerQuery(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="model-picker__select-all"
+                  title={pickerAllSelected ? "取消选中当前列表全部模型" : "选中当前列表全部模型"}
+                  onClick={() => togglePickerAll()}
+                >
+                  {pickerAllSelected ? "全不选" : "全选"}
+                </button>
+              </div>
+              <div className="model-picker__list">
+                {pickerFiltered.length > 0 ? pickerFiltered.map((id) => (
+                  <label key={id} className={"model-picker__item" + (pickerSel.has(id) ? " is-on" : "")}>
+                    <input
+                      type="checkbox"
+                      checked={pickerSel.has(id)}
+                      onChange={(e) => togglePickerModel(id, e.target.checked)}
+                    />
+                    <span className="model-picker__name" title={id}>{id}</span>
+                  </label>
+                )) : (
+                  <div className="model-picker__empty">无匹配的模型</div>
+                )}
+              </div>
+              <div className="model-picker__foot">
+                <span className="model-picker__count">已选 {pickerSel.size} / {remoteModels.length}</span>
+                <button type="button" className="form-btn" disabled={pickerBusy} onClick={() => setPickerOpen(false)}>
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="form-btn primary"
+                  disabled={pickerBusy || pickerSel.size === 0}
+                  onClick={() => void savePickerModels()}
+                >
+                  <Save size={14} /> 保存
+                </button>
+              </div>
+            </div>
+          </div>
         ) : null}
       </div>
     </div>

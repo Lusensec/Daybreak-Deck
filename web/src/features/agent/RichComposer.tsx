@@ -14,6 +14,8 @@ export type RichComposerHandle = {
   insertSkill: (skill: ComposerSkill, start: number, end: number) => void;
   /** 插入换行（Shift + Enter） */
   insertLineBreak: () => void;
+  /** 在光标处插入纯文本（+ 菜单触发 / 技能选择用） */
+  insertText: (text: string) => void;
   getText: () => string;
   getSkills: () => ComposerSkill[];
 };
@@ -336,6 +338,22 @@ export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichC
       const br = document.createElement("br");
       range.insertNode(br);
       setCaretAfter(br);
+      emit();
+    },
+    insertText: (text) => {
+      const el = editorRef.current;
+      if (!el) return;
+      el.focus();
+      // 光标不在编辑器内（如刚点过外部按钮）时，落到内容末尾
+      const sel = window.getSelection();
+      if (!sel || !sel.rangeCount || !el.contains(sel.anchorNode)) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+      insertPlainText(text);
       emit();
     },
     getText: () => (editorRef.current ? serialize(editorRef.current) : ""),

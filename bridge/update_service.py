@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.90"
+APP_VERSION = "3.1.91"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.91":
+"""
+LLM 模型批量入库与 Agent 自动执行模式；发布构建种子文件入库：
+1、批量添加 LLM 模型：新增 llm.batch_add RPC 与 add_models_batch（多条目原子写一次落盘）；「选择模型」弹框勾选多个上游模型批量入库，继承分组共享的 Base URL / API Key / 服务商 / 协议；模型列表按服务商（provider + Base URL 主机）分组建模
+2、Agent 对话自动执行模式：切换到自动执行首次确认（说明免审批语义），确认后 localStorage 记住标记不再提示；历史弹层 / 富输入框细节修正
+3、新增 packaging/windows/config-seed/（config.json 默认导航结构 + update.json 更新源仓库）作为发布构建种子文件，CI 环境无需本地 config/ 也能产出安装包
+""",
     "v3.1.90":
 """
 Agent 详情页「迁移模型」排他门控（AgentDetailGate）与对话目录（大纲）：

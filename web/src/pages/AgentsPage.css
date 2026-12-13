@@ -251,6 +251,7 @@ body.agents-resizing {
   cursor: pointer;
 }
 
+
 .agents-workspace {
   display: flex;
   gap: 6px;
@@ -324,6 +325,14 @@ body.agents-resizing {
   color: var(--text);
   font-size: 13px;
   font-weight: 650;
+  min-width: 0;
+}
+
+/* 会话名过长（最多 48 字）时省略号截断，避免挤掉右侧按钮组；hover 由 title 属性显示全名 */
+.agents-chat__title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agents-chat__head > :nth-last-child(1) {
@@ -1409,6 +1418,101 @@ body.agents-resizing {
   min-width: 0;
 }
 
+/* ---- 左下角 + 菜单：按钮常驻，菜单以输入卡片为基准向上展开 ---- */
+/* 保持 static，让内部绝对定位的菜单以 composer-box 为基准 */
+.agents-chat__plus-wrap {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.agents-chat__plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.agents-chat__plus:hover,
+.agents-chat__plus[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--accent-lo);
+  color: var(--text);
+}
+
+.agents-chat__plus-menu {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(100% + 8px);
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 97%, black 3%);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.38);
+  animation: agents-mode-in 0.13s ease-out;
+}
+
+.agents-chat__plus-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.agents-chat__plus-item:hover:not(:disabled) {
+  background: var(--entry-bg);
+}
+
+.agents-chat__plus-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.agents-chat__plus-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.agents-chat__plus-name {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.agents-chat__plus-desc {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .agents-chat__model-wrap {
   position: relative;
   display: inline-flex;
@@ -1450,29 +1554,6 @@ body.agents-resizing {
   transform: rotate(180deg);
 }
 
-.agents-chat-model-menu__section {
-  padding: 8px 12px 2px;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-}
-
-.agents-chat-model-menu__section + .agents-chat-model-menu__section {
-  padding-top: 8px;
-}
-
-.agents-chat-mode-menu__item.is-disabled {
-  opacity: 0.55;
-}
-
-.agents-chat-mode-menu__empty {
-  padding: 10px 12px;
-  color: var(--muted);
-  font-size: 11.5px;
-  text-align: center;
-}
-
 .agents-chat__model-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1488,12 +1569,82 @@ body.agents-resizing {
   font-weight: 600;
 }
 
+/* 胶囊下拉根页：模型 / 推理等级 两行（标签左、值右、箭头随值） */
+.agents-chat__picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.agents-chat__picker-row:hover {
+  background: var(--entry-bg);
+}
+
+.agents-chat__picker-label {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.agents-chat__picker-value {
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--accent);
+  font-weight: 550;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents-chat__picker-caret {
+  flex: 0 0 auto;
+  opacity: 0.65;
+}
+
+/* 子页顶部返回行：箭头 + 当前页名 */
+.agents-chat__menu-back {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px 3px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agents-chat__menu-back:hover {
+  color: var(--text);
+}
+
+.agents-chat-mode-menu__empty {
+  padding: 10px 12px;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-align: center;
+}
+
 .agents-chat__mode-wrap {
   position: relative;
   flex: 0 0 auto;
 }
 
-/* 两种模式固定同宽，避免切换时输入栏左右跳动 */
+/* 执行策略胶囊：显示当前模式，点击直接切换；两种模式固定同宽，避免切换时输入栏左右跳动 */
 .agents-chat__mode {
   display: inline-flex;
   align-items: center;
@@ -1521,6 +1672,7 @@ body.agents-resizing {
   color: color-mix(in srgb, var(--accent) 72%, var(--text));
 }
 
+/* 自动执行：警示色，提示会直接运行工具 */
 .agents-chat__mode.is-warn {
   border-color: color-mix(in srgb, var(--warn) 38%, var(--border));
   color: color-mix(in srgb, var(--warn) 78%, var(--text));
@@ -1531,14 +1683,171 @@ body.agents-resizing {
   text-align: left;
 }
 
-.agents-chat__mode-caret {
-  flex: 0 0 auto;
-  opacity: 0.7;
-  transition: transform 0.15s;
+/* 首次切换自动执行：轻确认气泡，以分段控件为基准向上展开 */
+.agents-chat__mode-confirm {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 60;
+  width: 264px;
+  padding: 11px 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel) 96%, black 4%);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.38);
+  animation: agents-mode-in 0.13s ease-out;
 }
 
-.agents-chat__mode-caret.is-open {
-  transform: rotate(180deg);
+.agents-chat__mode-confirm p {
+  margin: 0 0 10px;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.agents-chat__mode-confirm__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.agents-chat__mode-confirm__cancel,
+.agents-chat__mode-confirm__ok {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.agents-chat__mode-confirm__cancel {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+}
+
+.agents-chat__mode-confirm__cancel:hover {
+  color: var(--text);
+}
+
+.agents-chat__mode-confirm__ok {
+  border: 0;
+  background: var(--accent);
+  color: #fff;
+}
+
+/* 模型菜单：位于输入栏右侧，向右对齐向上展开，避免超出窗口 */
+.agents-chat-mode-menu.agents-chat__model-menu {
+  right: 0;
+  left: auto;
+  bottom: calc(100% + 6px);
+  width: 100%;
+  min-width: 200px;
+  max-width: 320px;
+}
+
+.agents-chat__model-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.agents-chat__model-item:hover {
+  background: var(--entry-bg);
+}
+
+.agents-chat__model-item.is-active {
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel));
+}
+
+.agents-chat__model-item.is-disabled {
+  opacity: 0.55;
+}
+
+.agents-chat__model-item__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agents-chat__model-item__text strong {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents-chat__model-item__text > span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents-chat__model-item > svg {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+/* 推理等级菜单：两列紧凑网格（7 项 = 4 行） */
+.agents-chat__effort-menu {
+  width: 224px;
+}
+
+.agents-chat__effort-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.agents-chat__effort-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.1s, color 0.1s;
+}
+
+.agents-chat__effort-item:hover {
+  background: var(--entry-bg);
+}
+
+.agents-chat__effort-item.is-active {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.agents-chat__effort-item > svg {
+  flex: 0 0 auto;
+  color: var(--accent);
 }
 
 /* 图3风格：图标 + 标题/说明 + 勾选 的卡片式下拉，向上展开 */
@@ -1591,11 +1900,6 @@ body.agents-resizing {
   background: color-mix(in srgb, var(--accent) 15%, var(--panel));
 }
 
-.agents-chat-mode-menu__item.is-warn.is-active {
-  border-color: color-mix(in srgb, var(--warn) 26%, transparent);
-  background: color-mix(in srgb, var(--warn) 12%, var(--panel));
-}
-
 .agents-chat-mode-menu__icon {
   display: inline-flex;
   align-items: center;
@@ -1606,11 +1910,6 @@ body.agents-resizing {
   border-radius: 10px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
-}
-
-.agents-chat-mode-menu__item.is-warn .agents-chat-mode-menu__icon {
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-  color: var(--warn);
 }
 
 .agents-chat-mode-menu__text {
@@ -1636,10 +1935,6 @@ body.agents-resizing {
   display: inline-flex;
   flex: 0 0 auto;
   color: var(--accent);
-}
-
-.agents-chat-mode-menu__item.is-warn .agents-chat-mode-menu__check {
-  color: var(--warn);
 }
 
 /* ---- 危险工具审批卡片（输入框上方） ---- */

@@ -18,6 +18,8 @@ interface AgentHistoryPopoverProps {
   currentSessionId: string;
   onSelect: (sessionId: string) => void;
   onClose: () => void;
+  /** 手动改名 / AI 命名生效后上报新标题（父级据此同步对话区左上角，仅当前会话需要） */
+  onRenamed?: (sessionId: string, title: string) => void;
 }
 
 function errText(e: unknown): string {
@@ -56,6 +58,7 @@ export function AgentHistoryPopover({
   agentId,
   currentSessionId,
   onSelect,
+  onRenamed,
   onClose,
 }: AgentHistoryPopoverProps) {
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([]);
@@ -114,6 +117,7 @@ export function AgentHistoryPopover({
       if (title) {
         setSessions((cur) => cur.map((s) =>
           s.session_id === item.session_id ? { ...s, title } : s));
+        onRenamed?.(item.session_id, title);
       }
       toast.ok(`已命名为「${title}」`);
     } catch (e) {
@@ -134,6 +138,7 @@ export function AgentHistoryPopover({
       const title = String(r.title ?? t.trim());
       setSessions((cur) => cur.map((s) =>
         s.session_id === item.session_id ? { ...s, title } : s));
+      onRenamed?.(item.session_id, title);
       toast.ok(`已重命名为「${title}」`);
     } catch (e) {
       toast.err(`重命名失败：${errText(e)}`);

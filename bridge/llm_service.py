@@ -60,10 +60,13 @@ _MODEL_FIELD_DEFAULTS: Dict[str, Any] = {
     "api_key": "",
     "model": "",
     "display_name": "",
+    "vendor_name": "",
     "temperature": 0.7,
     "max_tokens": 4096,
     "max_input_tokens": 0,
     "reasoning_effort": "",
+    # 该模型可选用的思考档位（如 low / medium / high）；空列表表示不限制
+    "reasoning_efforts": [],
     "protocol": "chat_completions",
     # 该模型是否支持图片输入（视觉理解）；勾选后 Agent 对话才能附加图片
     "vision": False,
@@ -87,6 +90,7 @@ _BUILTIN: List[Dict[str, Any]] = [
         "max_tokens": 4096,
         "max_input_tokens": 0,
         "reasoning_effort": "",
+        "reasoning_efforts": [],
         "protocol": "chat_completions",
         "system_prompt": "",
     },
@@ -102,6 +106,7 @@ _BUILTIN: List[Dict[str, Any]] = [
         "max_tokens": 4096,
         "max_input_tokens": 0,
         "reasoning_effort": "",
+        "reasoning_efforts": [],
         "protocol": "chat_completions",
         "system_prompt": "",
     },
@@ -206,7 +211,7 @@ def _load_all() -> dict:
             if not isinstance(m, dict):
                 continue
             for key, default in _MODEL_FIELD_DEFAULTS.items():
-                m.setdefault(key, default)
+                m.setdefault(key, list(default) if isinstance(default, list) else default)
             m["display_name"] = str(m.get("display_name") or "")
             if m.get("protocol") not in _API_PROTOCOLS:
                 m["protocol"] = "chat_completions"
@@ -310,6 +315,15 @@ def _coerce(key: str, value: Any) -> Any:
                 raise LLMError("LLM_INVALID", "max_input_tokens 不能小于 0")
             return int(number)
         return number
+    if key == "reasoning_efforts":
+        if not isinstance(value, (list, tuple)):
+            raise LLMError("LLM_INVALID", "reasoning_efforts 需要数组")
+        levels: List[str] = []
+        for item in value:
+            level = _reasoning_effort(item)
+            if level and level not in levels:
+                levels.append(level)
+        return levels
     if not isinstance(value, str):
         raise LLMError("LLM_INVALID", f"配置项 {key} 需要字符串")
     text = value.strip()
@@ -325,7 +339,7 @@ def _coerce(key: str, value: Any) -> Any:
         return text.rstrip("/") if text else text
     if key == "model" and not text:
         raise LLMError("LLM_INVALID", "model 不能为空")
-    if key == "display_name":
+    if key in ("display_name", "vendor_name"):
         return text[:80]
     return value if key == "system_prompt" else text
 
@@ -359,37 +373,79 @@ def list_all() -> dict:
     }
 
 
-def add_model(entry: dict) -> dict:
-    """新增一个模型条目，返回完整模型列表。"""
+def _construct_model(entry: dict) -> tuple[str, dict]:
+    """由前端传入的字段构造一个完整模型条目；返回 (model_id, new_model)。
+
+    字段缺省值与 add_model 保持一致；_coerce 校验失败会抛 LLMError。
+    """
     if not isinstance(entry, dict):
         raise LLMError("LLM_INVALID", "model 必须为对象")
     model_id = str(entry.get("id") or uuid.uuid4().hex[:12])
     name = str(entry.get("name") or "Custom Model").strip() or "Custom Model"
     provider = str(entry.get("provider") or "custom").strip()
+    new_model = {
+        "id": model_id,
+        "name": name,
+        "provider": provider,
+        "base_url": _coerce("base_url", str(entry.get("base_url") or "")),
+        "api_key": _coerce("api_key", str(entry.get("api_key") or "")),
+        "model": _coerce("model", str(entry.get("model") or name)),
+        "display_name": _coerce("display_name", str(entry.get("display_name") or "")),
+        "vendor_name": _coerce("vendor_name", str(entry.get("vendor_name") or "")),
+        "temperature": _coerce("temperature", entry.get("temperature", 0.7)),
+        "max_tokens": _coerce("max_tokens", entry.get("max_tokens", 4096)),
+        "max_input_tokens": _coerce("max_input_tokens", entry.get("max_input_tokens", 0)),
+        "reasoning_effort": _coerce("reasoning_effort", str(entry.get("reasoning_effort") or "")),
+        "reasoning_efforts": _coerce("reasoning_efforts", entry.get("reasoning_efforts") or []),
+        "protocol": _coerce("protocol", str(entry.get("protocol") or "chat_completions")),
+        "vision": _coerce("vision", entry.get("vision", False)),
+        "system_prompt": _coerce("system_prompt", str(entry.get("system_prompt") or "")),
+    }
+    return model_id, new_model
+
+
+def add_model(entry: dict) -> dict:
+    """新增一个模型条目，返回完整模型列表。"""
+    model_id, new_model = _construct_model(entry)
     with _WRITE_GUARD:
         data = _load_all()
         # 检查 ID 不重复
         if _find_model(data, model_id):
             raise LLMError("LLM_ID_EXISTS", f"模型 ID {model_id} 已存在")
-        new_model = {
-            "id": model_id,
-            "name": name,
-            "provider": provider,
-            "base_url": _coerce("base_url", str(entry.get("base_url") or "")),
-            "api_key": _coerce("api_key", str(entry.get("api_key") or "")),
-            "model": _coerce("model", str(entry.get("model") or name)),
-            "display_name": _coerce("display_name", str(entry.get("display_name") or "")),
-            "temperature": _coerce("temperature", entry.get("temperature", 0.7)),
-            "max_tokens": _coerce("max_tokens", entry.get("max_tokens", 4096)),
-            "max_input_tokens": _coerce("max_input_tokens", entry.get("max_input_tokens", 0)),
-            "reasoning_effort": _coerce("reasoning_effort", str(entry.get("reasoning_effort") or "")),
-            "protocol": _coerce("protocol", str(entry.get("protocol") or "chat_completions")),
-            "vision": _coerce("vision", entry.get("vision", False)),
-            "system_prompt": _coerce("system_prompt", str(entry.get("system_prompt") or "")),
-        }
         data["models"].append(new_model)
         _save_all(data)
     return list_all()
+
+
+def add_models_batch(entries: list) -> dict:
+    """批量新增模型条目（原子写一次），返回 {"added": n, **list_all()}。
+
+    用于「获取模型」弹框中勾选多个上游模型后一次性入库；
+    已存在的 (base_url, model) 会被跳过，避免产生重复卡片。
+    """
+    if not isinstance(entries, (list, tuple)) or not entries:
+        raise LLMError("LLM_INVALID", "models 必须为非空数组")
+    with _WRITE_GUARD:
+        data = _load_all()
+        existing_ids = {str(m.get("id")) for m in data["models"]}
+        seen_keys = {
+            (str(m.get("base_url") or "").rstrip("/"), str(m.get("model") or ""))
+            for m in data["models"]
+        }
+        added = 0
+        for entry in entries:
+            model_id, new_model = _construct_model(entry)
+            key = (str(new_model.get("base_url") or "").rstrip("/"), str(new_model.get("model") or ""))
+            if model_id in existing_ids or key in seen_keys:
+                continue
+            data["models"].append(new_model)
+            existing_ids.add(model_id)
+            seen_keys.add(key)
+            added += 1
+        _save_all(data)
+    out = list_all()
+    out["added"] = added
+    return out
 
 
 def update_model(model_id: str, patch: dict) -> dict:

@@ -1160,9 +1160,76 @@
   cursor: pointer;
 }
 .llm-key__eye:hover { background: var(--heading-active); color: var(--text); }
-.llm-range { padding: 0 !important; accent-color: var(--accent); }
-.model-fetch-row { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
-.model-fetch-row input { flex: 1 1 auto; min-width: 0; }
+
+/* 上游模型列表：左标签 + 右「获取模型」按钮 */
+.llm-fetch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* 模型行：模型 ID + 显示名 + 展开箭头；展开后显示能力设置 */
+.llm-model-row {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--entry-bg);
+  overflow: hidden;
+}
+.llm-model-row__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+}
+.llm-model-row__head input {
+  width: auto;
+  flex: 1 1 0;
+  min-width: 0;
+}
+.llm-model-row__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s;
+}
+.llm-model-row__toggle:hover { color: var(--accent); border-color: var(--accent); }
+.llm-model-row__delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.llm-model-row__delete:hover:not(:disabled) {
+  color: var(--danger, #e5484d);
+  border-color: color-mix(in srgb, var(--danger, #e5484d) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger, #e5484d) 8%, transparent);
+}
+.llm-model-row__delete:disabled { opacity: 0.5; cursor: not-allowed; }
+.llm-model-row__chevron { transition: transform 0.14s; }
+.llm-model-row__chevron.is-open { transform: rotate(90deg); }
+.llm-model-row__body {
+  margin-top: 0;
+  padding: 12px;
+  border-top: 1px dashed var(--border);
+  background: color-mix(in srgb, var(--heading-active) 45%, transparent);
+}
 .model-fetch-btn {
   flex: 0 0 auto;
   white-space: nowrap;
@@ -1170,8 +1237,323 @@
   font-size: 12px;
 }
 .model-fetch-btn .is-spinning { animation: model-spin 0.9s linear infinite; }
-.model-remote-select { margin-top: 2px; }
 @keyframes model-spin { to { transform: rotate(360deg); } }
+
+/* 上游模型列表：已获取后的摘要 + 重新打开「选择模型」弹框 */
+.llm-remote-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.llm-remote-open {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+/* 「选择模型」弹框：勾选多个上游模型后批量入库（覆盖在模型管理页之上） */
+.model-picker {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(8, 10, 14, 0.55);
+  animation: model-picker-in 0.16s ease;
+}
+@keyframes model-picker-in { from { opacity: 0; } to { opacity: 1; } }
+.model-picker__panel {
+  display: flex;
+  flex-direction: column;
+  width: min(540px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, 0.38);
+}
+.model-picker__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.model-picker__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.model-picker__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.model-picker__close:hover { background: var(--heading-bg); color: var(--text); }
+.model-picker__desc {
+  margin: 0;
+  padding: 12px 16px 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.model-picker__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px 0;
+}
+.model-picker__search input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 13px;
+  font-family: var(--font-ui);
+  outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.model-picker__search input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.model-picker__select-all {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s;
+}
+.model-picker__select-all:hover { color: var(--accent); border-color: var(--accent); }
+.model-picker__list {
+  flex: 1;
+  min-height: 140px;
+  max-height: 38vh;
+  overflow-y: auto;
+  margin-top: 6px;
+  padding: 8px;
+}
+.model-picker__item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+  user-select: none;
+  transition: background 0.1s;
+}
+.model-picker__item:hover { background: var(--heading-bg); }
+.model-picker__item.is-on { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.model-picker__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 12.5px;
+}
+.model-picker__empty {
+  padding: 24px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.model-picker__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border);
+}
+.model-picker__count {
+  flex: 1;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 弹框内自绘复选框（与「输入类型」一致：实心强调色 + 白色对勾，选中缩放弹出） */
+.model-picker__item input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid color-mix(in srgb, var(--border) 70%, var(--muted));
+  border-radius: 4px;
+  background: var(--entry-bg);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.model-picker__item input[type="checkbox"]:hover { border-color: var(--accent); }
+.model-picker__item input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+.model-picker__item input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) scale(0);
+  transform-origin: center;
+  opacity: 0;
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.3, 1), opacity 0.1s ease;
+}
+.model-picker__item input[type="checkbox"]:checked::after {
+  transform: rotate(45deg) scale(1);
+  opacity: 1;
+}
+.model-picker__item input[type="checkbox"]:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* 输入类型（文本 / 图片） */
+.llm-input-types {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-height: 32px;
+}
+
+/* 输入类型勾选：自绘复选框（选中为实心强调色 + 白色对勾） */
+.llm-input-types .llm-vision-check {
+  gap: 7px;
+  font-size: 13px;
+  color: var(--text);
+  user-select: none;
+}
+.llm-input-types .llm-vision-check input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1.5px solid color-mix(in srgb, var(--border) 70%, var(--muted));
+  border-radius: 4px;
+  background: var(--entry-bg);
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.llm-input-types .llm-vision-check input[type="checkbox"]:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.llm-input-types .llm-vision-check input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+/* 对勾常驻在框内，未选中时透明；选中时缩放弹出，形成平滑过渡 */
+.llm-input-types .llm-vision-check input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) scale(0);
+  transform-origin: center;
+  opacity: 0;
+  transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.3, 1), opacity 0.1s ease;
+}
+.llm-input-types .llm-vision-check input[type="checkbox"]:checked::after {
+  transform: rotate(45deg) scale(1);
+  opacity: 1;
+}
+.llm-input-types .llm-vision-check input[type="checkbox"]:focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+/* 常显的「文本」框（disabled 且 checked）与「图片」框视觉完全一致，不淡出 */
+.llm-input-types .llm-vision-check input[type="checkbox"]:disabled {
+  cursor: default;
+}
+.llm-input-types .llm-vision-check input[type="checkbox"]:disabled:not(:checked) {
+  opacity: 0.55;
+}
+
+/* 推理等级：标题 + 开关 + 档位表格 */
+.llm-effort-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.llm-effort-table {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.llm-effort-table__head,
+.llm-effort-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr 30px;
+  gap: 8px;
+  align-items: center;
+}
+.llm-effort-table__head span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.llm-effort-value {
+  opacity: 0.7;
+  cursor: default;
+}
+.llm-effort-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.llm-effort-remove:hover {
+  color: var(--danger, #e5484d);
+  border-color: color-mix(in srgb, var(--danger, #e5484d) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger, #e5484d) 8%, transparent);
+}
+.llm-effort-add {
+  align-self: flex-start;
+  padding: 6px 11px;
+  font-size: 12px;
+}
 .llm-actions {
   display: flex;
   align-items: center;
@@ -1345,6 +1727,72 @@
   color: var(--error, #ef4444);
 }
 
+.model-card__count {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--heading-active);
+  padding: 1.5px 7px;
+  border-radius: 10px;
+  white-space: nowrap;
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+
+.model-card__rows {
+  border-top: 1px solid var(--border);
+}
+
+.model-card__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  min-height: 40px;
+}
+.model-card__row + .model-card__row {
+  border-top: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
+}
+.model-card__row:hover {
+  background: var(--heading-active);
+}
+
+.model-card__row-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.model-card__row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.model-card__row-info .model-card__model-id {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-card__row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
 .model-card__form {
   padding: 0 14px 14px;
   border-top: 1px solid var(--border);
@@ -1358,7 +1806,7 @@
 }
 .model-list__add input {
   flex: 1;
-  min-width: 0;
+  min-width: 120px;
   padding: 7px 9px;
   border: 1px dashed var(--border);
   border-radius: 8px;
@@ -1369,12 +1817,50 @@
   outline: none;
   transition: border-color 0.12s;
 }
+.model-list__add select {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 180px;
+  max-width: 300px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 13px;
+  font-family: var(--font-ui);
+  outline: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.model-list__add select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+}
 .model-list__add input:focus {
   border-color: var(--accent);
   border-style: solid;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .model-list__add input::placeholder { color: var(--muted); }
+/* 选「自定义」时展开的 Base URL / API Key 输入：整行铺满，与现有 llm-field 视觉一致 */
+.model-list__add-custom {
+  flex: 1 1 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.model-list__add-custom input {
+  flex: none;
+  min-width: 0;
+  width: 100%;
+  border-style: solid;
+}
+@media (max-width: 720px) {
+  .model-list__add-custom { grid-template-columns: 1fr; }
+}
 
 /* ================= 命令搜索路径（command_env_paths） ================= */
 .cmd-env-paths {
@@ -1458,7 +1944,8 @@
   .model-card__header { align-items: flex-start; }
   .model-card__info { flex-wrap: wrap; }
   .model-card__title { flex-basis: 100%; }
-  .model-fetch-row { flex-direction: column; }
+  .llm-model-row__head { flex-direction: column; align-items: stretch; }
+  .llm-model-row__toggle { align-self: flex-end; }
   .model-fetch-btn { justify-content: center; }
   .cmd-env-paths__input { flex-direction: column; align-items: stretch; }
   .cmd-env-paths__input input { width: 100%; }

@@ -156,6 +156,9 @@ const CHAT_MODES: Array<{
   { value: "auto", label: "自动执行", short: "自动", desc: "校验通过后直接运行所有已启用工具", icon: Zap, warn: true },
 ];
 
+/** localStorage 键：首次切换到自动执行的确认标记（确认后不再提示） */
+const AUTO_MODE_CONFIRM_KEY = "daybreak.deck.agents.autoModeConfirmed";
+
 /** 思考等级下拉选项：默认 = none */
 const REASONING_EFFORTS: Array<{ value: string; label: string; desc: string }> = [
   { value: "none", label: "默认", desc: "关闭思考" },
@@ -176,6 +179,8 @@ interface ChatModelEntry {
   enabled?: boolean;
   /** 该模型支持图片输入（视觉理解）；未勾选时禁止附加图片 */
   vision?: boolean;
+  /** 该模型可选的思考档位；空/未配置表示不限制 */
+  reasoning_efforts?: string[];
 }
 
 /** JSON / 数组结果美化：可解析时按缩进展示，其余原样返回 */
@@ -962,6 +967,8 @@ export function AgentDetailPage() {
   );
   const [historyOpen, setHistoryOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
+  // 对话区左上角标题跟随当前会话名（历史列表同源）；空则回落「对话 / 节点调试对话」
+  const [sessionTitle, setSessionTitle] = useState("");
   // ---- 聊天区链接右键菜单 / 左键内打开 ----
   // 主窗（pywebview）生产模式禁用了 WebView2 原生右键菜单，正文没有原生「选择/复制」入口，
   // 链接左键又会把整个应用导航走（主 WebView 直接访问外部页）；这里统一补上应用内交互：
@@ -1102,11 +1109,11 @@ export function AgentDetailPage() {
     return acc;
   }, []), [messages]);
   const [chatMode, setChatMode] = useState<ChatMode>("manual");
-  const [modeOpen, setModeOpen] = useState(false);
+  // 首次切到自动执行时的轻确认气泡（确认标记存 localStorage，之后直接生效）
+  const [modeConfirmOpen, setModeConfirmOpen] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [resolvingApproval, setResolvingApproval] = useState("");
   const modeWrapRef = useRef<HTMLDivElement | null>(null);
-  const modeMenuRef = useRef<HTMLDivElement | null>(null);
   // ---- 模型 + 思考等级合并下拉（持久化到 Agent 档案 JSON，重启可恢复）----
   const [chatModels, setChatModels] = useState<ChatModelEntry[]>([]);
   // 全局默认（激活）模型 ID：请求未指定模型时按它判断是否支持图片
@@ -1116,6 +1123,11 @@ export function AgentDetailPage() {
   const [modelOpen, setModelOpen] = useState(false);
   const modelWrapRef = useRef<HTMLDivElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  // 左下角 + 菜单（附件 / 技能 / 模型 / 权限 / 优化 / 历史 / 用量）
+  const [plusOpen, setPlusOpen] = useState(false);
+  const plusWrapRef = useRef<HTMLDivElement | null>(null);
+  // 胶囊下拉的当前页：根页（模型 / 推理等级 两行）→ 模型列表 / 推理等级列表
+  const [menuView, setMenuView] = useState<"root" | "model" | "effort">("root");
   // Agent 标签切换时路由按 id 重新挂载（见 App.tsx 的 AgentDetailRoute），此处的同步逻辑
   // 用于同一实例内的数据刷新（如会话切换后重新载入档案）
   const approvalTimersRef = useRef<number[]>([]);
@@ -1513,17 +1525,14 @@ export function AgentDetailPage() {
     approvalTimersRef.current.forEach((timer) => window.clearTimeout(timer));
   }, []);
 
-  // 模式下拉：点击外部 / Esc 关闭
+  // 首次切自动执行的确认气泡：点击外部 / Esc 关闭
   useEffect(() => {
-    if (!modeOpen) return;
+    if (!modeConfirmOpen) return;
     const onDown = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (!modeWrapRef.current?.contains(target) && !modeMenuRef.current?.contains(target)) {
-        setModeOpen(false);
-      }
+      if (!modeWrapRef.current?.contains(e.target as Node)) setModeConfirmOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setModeOpen(false);
+      if (e.key === "Escape") setModeConfirmOpen(false);
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -1531,7 +1540,7 @@ export function AgentDetailPage() {
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [modeOpen]);
+  }, [modeConfirmOpen]);
 
   // 模型下拉：点击外部 / Esc 关闭
   useEffect(() => {
@@ -1553,12 +1562,64 @@ export function AgentDetailPage() {
     };
   }, [modelOpen]);
 
+  // + 菜单：点击外部 / Esc 关闭
+  useEffect(() => {
+    if (!plusOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!plusWrapRef.current?.contains(e.target as Node)) setPlusOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPlusOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [plusOpen]);
+
+  /** + 菜单：插入 / 唤起技能选择 */
+  function startSkillMention() {
+    setPlusOpen(false);
+    inputRef.current?.focus();
+    inputRef.current?.insertText("/");
+  }
+
   function changeChatMode(next: ChatMode) {
     setChatMode(next);
-    setModeOpen(false);
     setModelOpen(false);
     // 同步到档案 JSON（mode），按 Agent 分别持久化，重启/切换后可恢复
     patch({ mode: next });
+  }
+
+  /** localStorage 不可用时跳过确认，避免挡住切换 */
+  function autoModeConfirmed(): boolean {
+    try {
+      return window.localStorage.getItem(AUTO_MODE_CONFIRM_KEY) === "1";
+    } catch {
+      return true;
+    }
+  }
+
+  /** 胶囊点击：首次切自动执行先弹轻确认；切手动直接生效 */
+  function selectChatMode(next: ChatMode) {
+    if (next === chatMode) return;
+    if (next === "auto" && !autoModeConfirmed()) {
+      setModeConfirmOpen(true);
+      return;
+    }
+    changeChatMode(next);
+  }
+
+  function confirmAutoMode() {
+    setModeConfirmOpen(false);
+    try {
+      window.localStorage.setItem(AUTO_MODE_CONFIRM_KEY, "1");
+    } catch {
+      // 标记持久化失败不影响本次切换
+    }
+    changeChatMode("auto");
   }
 
   /** 展开/收起时间线中的思考块或工具行 */
@@ -1615,6 +1676,12 @@ export function AgentDetailPage() {
     ? selectedChatModel
     : chatModels.find((m) => m.id === (doc?.model_override || chatModelActiveId));
   const chatVisionOk = visionModelEntry?.vision === true;
+
+  // 当前生效模型配置的思考档位：配置了档位时对话选择器只展示这些档位
+  const supportedEfforts = visionModelEntry?.reasoning_efforts;
+  const chatEffortOptions = Array.isArray(supportedEfforts) && supportedEfforts.length > 0
+    ? REASONING_EFFORTS.filter((o) => supportedEfforts.includes(o.value))
+    : REASONING_EFFORTS;
   const IMAGE_EXT_SET = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
 
   const loadAgent = useCallback(async () => {
@@ -1637,6 +1704,8 @@ export function AgentDetailPage() {
         ? (u.references as AgentReference[]).filter((x) => x && x.workflow_id)
         : []);
       const s = await sendCommand("agent.session", { id, session_id: sessionId });
+      // 面板左上角标题与会话列表同源：命名/首条消息标题，空则回落固定文案
+      setSessionTitle(typeof s.title === "string" ? s.title : "");
       // 载入历史会话时强制跟随到底
       forceScrollRef.current = true;
       const historyMsgs = Array.isArray(s.messages)
@@ -2046,6 +2115,7 @@ export function AgentDetailPage() {
     setChatEffort(next);
     chatEffortRef.current = next;
     setModelOpen(false);
+    setMenuView("root");
     // 同步到档案 JSON（reasoning_effort），重启后可恢复
     patch({ reasoning_effort: next });
   }
@@ -2268,7 +2338,6 @@ export function AgentDetailPage() {
     // 同步互斥：防止同一渲染周期内二次调用（Enter 双击 / IME 确认等）
     if (sendingLockRef.current) return;
     sendingLockRef.current = true;
-    setModeOpen(false);
     setApprovals([]);
     const sentAttachments = attachments;
     // 技能胶囊已在输入框里，发送时把其 id 走请求级 skills 通道（后端仅本轮并入挂载集）；
@@ -2703,6 +2772,7 @@ export function AgentDetailPage() {
       await sendCommand("agent.session.reset", { id, session_id: sessionId });
       setMessages([]);
       setChatError("");
+      setSessionTitle(""); // 会话文件已删，回落「对话 / 节点调试对话」，新消息落盘后随 loadAgent 更新
       toast.ok("已开始新对话");
     } catch (e) {
       toast.err(`重置会话失败：${errText(e)}`);
@@ -3531,8 +3601,14 @@ export function AgentDetailPage() {
                 <ChevronRight size={13} />
               </button>
             ) : null}
-            <span className="agents-chat__title">
-              <Sparkles size={14} /> {debugMode ? "节点调试对话" : "对话"}
+            <span
+              className="agents-chat__title"
+              title={sessionTitle || undefined}
+            >
+              <Sparkles size={14} />
+              <span className="agents-chat__title-text">
+                {sessionTitle || (debugMode ? "节点调试对话" : "对话")}
+              </span>
             </span>
             <div className="agents-chat__actions">
               <div className="agents-chat__history">
@@ -3556,6 +3632,9 @@ export function AgentDetailPage() {
                     onSelect={(next) => {
                       setSessionId(next);
                       setChatError("");
+                    }}
+                    onRenamed={(sid, title) => {
+                      if (sid === sessionId) setSessionTitle(title);
                     }}
                     onClose={closeHistory}
                   />
@@ -3961,36 +4040,155 @@ export function AgentDetailPage() {
                     void addFiles(files);
                   }}
                 />
-                <div className="agents-chat__model-wrap" ref={modelWrapRef}>
+                <div className="agents-chat__plus-wrap" ref={plusWrapRef}>
                   <button
                     type="button"
-                    className="agents-chat__model-chip"
-                    title={chatModel
-                      ? `本 Agent 已切换模型：${chatModelLabel}${chatEffort ? `（思考 ${chatEffortLabel}）` : ""}`
-                      : `使用全局默认模型${modelDisplay ? `（${modelDisplay || model}）` : ""}，点击切换模型与思考等级`}
-                    onClick={() => setModelOpen((v) => !v)}
+                    className="agents-chat__plus"
+                    title="更多操作"
                     aria-haspopup="menu"
-                    aria-expanded={modelOpen}
+                    aria-expanded={plusOpen}
+                    onClick={() => {
+                      setModelOpen(false);
+                      setPlusOpen((v) => !v);
+                    }}
                   >
-                    <Bot size={12} />
-                    <span className="agents-chat__model-name">{chatModelLabel}</span>
-                    {chatEffort ? <span className="agents-chat__badge">{chatEffortLabel}</span> : null}
-                    <ChevronDown size={11} className={"agents-chat__model-caret" + (modelOpen ? " is-open" : "")} />
+                    <Plus size={15} />
                   </button>
+                  {plusOpen ? (
+                    <div className="agents-chat__plus-menu" role="menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="agents-chat__plus-item"
+                        onClick={() => {
+                          setPlusOpen(false);
+                          fileRef.current?.click();
+                        }}
+                      >
+                        <span className="agents-chat__plus-icon"><Paperclip size={13} /></span>
+                        <span className="agents-chat__plus-name">文件</span>
+                        <span className="agents-chat__plus-desc">添加图片或文档到本条消息</span>
+                      </button>
+                      <button type="button" role="menuitem" className="agents-chat__plus-item" onClick={startSkillMention}>
+                        <span className="agents-chat__plus-icon"><Wrench size={13} /></span>
+                        <span className="agents-chat__plus-name">技能</span>
+                        <span className="agents-chat__plus-desc">插入已挂载的技能</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="agents-chat__plus-item"
+                        onClick={() => {
+                          setPlusOpen(false);
+                          setMenuView("root");
+                          setModelOpen(true);
+                        }}
+                      >
+                        <span className="agents-chat__plus-icon"><Bot size={13} /></span>
+                        <span className="agents-chat__plus-name">模型</span>
+                        <span className="agents-chat__plus-desc">选择本会话使用的模型</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="agents-chat__plus-item"
+                        onClick={() => {
+                          setPlusOpen(false);
+                          setMenuView("effort");
+                          setModelOpen(true);
+                        }}
+                      >
+                        <span className="agents-chat__plus-icon"><Brain size={13} /></span>
+                        <span className="agents-chat__plus-name">推理等级</span>
+                        <span className="agents-chat__plus-desc">设置模型的思考深度</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="agents-chat__plus-item"
+                        onClick={() => {
+                          setPlusOpen(false);
+                          selectChatMode(chatMode === "auto" ? "manual" : "auto");
+                        }}
+                      >
+                        <span className="agents-chat__plus-icon"><ShieldCheck size={13} /></span>
+                        <span className="agents-chat__plus-name">权限</span>
+                        <span className="agents-chat__plus-desc">
+                          切换手动审批与自动执行（当前：{currentChatMode.label}）
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="agents-chat__plus-item"
+                        disabled={!input.trim() || sending}
+                        onClick={() => {
+                          setPlusOpen(false);
+                          setTaskOptimizeOpen(true);
+                        }}
+                      >
+                        <span className="agents-chat__plus-icon"><Sparkles size={13} /></span>
+                        <span className="agents-chat__plus-name">AI 优化</span>
+                        <span className="agents-chat__plus-desc">优化当前提示词</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="agents-chat__plus-item"
+                        onClick={() => {
+                          setPlusOpen(false);
+                          setHistoryOpen(true);
+                        }}
+                      >
+                        <span className="agents-chat__plus-icon"><History size={13} /></span>
+                        <span className="agents-chat__plus-name">历史对话</span>
+                        <span className="agents-chat__plus-desc">查看并恢复历史会话</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="agents-chat__plus-item"
+                        onClick={() => {
+                          setPlusOpen(false);
+                          setUsageOpen(true);
+                        }}
+                      >
+                        <span className="agents-chat__plus-icon"><Activity size={13} /></span>
+                        <span className="agents-chat__plus-name">用量</span>
+                        <span className="agents-chat__plus-desc">查看 Token 消耗统计</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
                 <div className="agents-chat__mode-wrap" ref={modeWrapRef}>
                   <button
                     type="button"
                     className={"agents-chat__mode" + (chatMode === "auto" ? " is-warn" : " is-manual")}
-                    onClick={() => setModeOpen((cur) => !cur)}
-                    aria-expanded={modeOpen}
-                    aria-haspopup="menu"
-                    title={currentChatMode.desc}
+                    title={chatMode === "auto"
+                      ? "当前：自动执行，点击切换为「手动审批」"
+                      : "当前：手动审批，点击切换为「自动执行」"}
+                    onClick={() => selectChatMode(chatMode === "auto" ? "manual" : "auto")}
                   >
                     <CurrentModeIcon size={12} />
                     <span className="agents-chat__mode-label">{currentChatMode.label}</span>
-                    <ChevronDown size={11} className={"agents-chat__mode-caret" + (modeOpen ? " is-open" : "")} />
                   </button>
+                  {modeConfirmOpen ? (
+                    <div className="agents-chat__mode-confirm" role="alertdialog" aria-label="确认切换为自动执行">
+                      <p>切换为「自动执行」后，已启用工具校验通过即直接运行，危险操作不再逐次确认。</p>
+                      <div className="agents-chat__mode-confirm__actions">
+                        <button
+                          type="button"
+                          className="agents-chat__mode-confirm__cancel"
+                          onClick={() => setModeConfirmOpen(false)}
+                        >
+                          取消
+                        </button>
+                        <button type="button" className="agents-chat__mode-confirm__ok" onClick={confirmAutoMode}>
+                          确认切换
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
                 <div className="agents-chat__bar-spacer" />
                 <button
@@ -4012,6 +4210,128 @@ export function AgentDetailPage() {
                 >
                   {uploading ? <Loader2 size={14} className="spin" /> : <Paperclip size={15} />}
                 </button>
+                <div className="agents-chat__model-wrap" ref={modelWrapRef}>
+                  <button
+                    type="button"
+                    className="agents-chat__model-chip"
+                    title={chatModel
+                      ? `本 Agent 已切换模型：${chatModelLabel}${chatEffort ? `（思考 ${chatEffortLabel}）` : ""}`
+                      : `使用全局默认模型${modelDisplay ? `（${modelDisplay || model}）` : ""}，点击切换模型与思考等级`}
+                    onClick={() => {
+                      setMenuView("root");
+                      setModelOpen((v) => !v);
+                    }}
+                    aria-haspopup="menu"
+                    aria-expanded={modelOpen}
+                  >
+                    <Bot size={12} />
+                    <span className="agents-chat__model-name">{chatModelLabel}</span>
+                    {chatEffort ? <span className="agents-chat__badge">{chatEffortLabel}</span> : null}
+                    <ChevronDown size={11} className={"agents-chat__model-caret" + (modelOpen ? " is-open" : "")} />
+                  </button>
+              {modelOpen ? (
+                <div className="agents-chat-mode-menu agents-chat__model-menu" ref={modelMenuRef} role="menu">
+                  {menuView === "root" ? (
+                    <>
+                      <button
+                        type="button"
+                        className="agents-chat__picker-row"
+                        onClick={() => setMenuView("model")}
+                      >
+                        <span className="agents-chat__picker-label">模型</span>
+                        <span className="agents-chat__picker-value">{chatModelLabel}</span>
+                        <ChevronRight size={12} className="agents-chat__picker-caret" />
+                      </button>
+                      <button
+                        type="button"
+                        className="agents-chat__picker-row"
+                        onClick={() => setMenuView("effort")}
+                      >
+                        <span className="agents-chat__picker-label">推理等级</span>
+                        <span className="agents-chat__picker-value">{chatEffortLabel}</span>
+                        <ChevronRight size={12} className="agents-chat__picker-caret" />
+                      </button>
+                    </>
+                  ) : null}
+                  {menuView === "model" ? (
+                    <>
+                      <button
+                        type="button"
+                        className="agents-chat__menu-back"
+                        onClick={() => setMenuView("root")}
+                      >
+                        <ChevronLeft size={12} /> 模型
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={!chatModel}
+                        className={"agents-chat__model-item" + (!chatModel ? " is-active" : "")}
+                        onClick={() => pickChatModel("")}
+                      >
+                        <span className="agents-chat__model-item__text">
+                          <strong>全局默认</strong>
+                          <span>使用当前激活的全局模型{modelDisplay ? `（${modelDisplay || model}）` : ""}</span>
+                        </span>
+                        {!chatModel ? <Check size={14} /> : null}
+                      </button>
+                      {chatModels.map((entry) => (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={chatModel === entry.id}
+                          className={"agents-chat__model-item"
+                            + (chatModel === entry.id ? " is-active" : "")
+                            + (entry.enabled === false ? " is-disabled" : "")}
+                          onClick={() => pickChatModel(entry.id)}
+                        >
+                          <span className="agents-chat__model-item__text">
+                            <strong>{modelMenuLabel(entry)}</strong>
+                            <span>{entry.model || entry.name}{entry.enabled === false ? " · 已停用" : ""}</span>
+                          </span>
+                          {chatModel === entry.id ? <Check size={14} /> : null}
+                        </button>
+                      ))}
+                      {chatModels.length === 0 ? (
+                        <div className="agents-chat-mode-menu__empty">
+                          暂无模型条目，可在「设置 · 模型管理」中添加
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
+                  {menuView === "effort" ? (
+                    <>
+                      <button
+                        type="button"
+                        className="agents-chat__menu-back"
+                        onClick={() => setMenuView("root")}
+                      >
+                        <ChevronLeft size={12} /> 推理等级
+                      </button>
+                      <div className="agents-chat__effort-grid">
+                        {chatEffortOptions.map((option) => {
+                          const active = (chatEffort || "none") === option.value;
+                          return (
+                            <button
+                              key={option.value}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={active}
+                              className={"agents-chat__effort-item" + (active ? " is-active" : "")}
+                              onClick={() => pickChatEffort(option.value)}
+                            >
+                              <span>{option.value === "none" ? "默认" : option.label}</span>
+                              {active ? <Check size={12} /> : null}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+                </div>
                 <button
                   className={"agents-chat__send" + (sending && stopping ? " is-stopping" : "")}
                   onClick={() => (sending ? void stopRun() : void send())}
@@ -4025,102 +4345,6 @@ export function AgentDetailPage() {
                     : <ArrowUp size={16} />}
                 </button>
               </div>
-              {modeOpen ? (
-                <div className="agents-chat-mode-menu" ref={modeMenuRef} role="menu">
-                  {CHAT_MODES.map((option) => {
-                    const Icon = option.icon;
-                    const active = chatMode === option.value;
-                    return (
-                      <button
-                        key={option.value}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={active}
-                        className={"agents-chat-mode-menu__item"
-                          + (active ? " is-active" : "")
-                          + (option.warn ? " is-warn" : "")}
-                        onClick={() => changeChatMode(option.value)}
-                      >
-                        <span className="agents-chat-mode-menu__icon"><Icon size={16} /></span>
-                        <span className="agents-chat-mode-menu__text">
-                          <strong>{option.label}</strong>
-                          <span>{option.desc}</span>
-                        </span>
-                        <span className="agents-chat-mode-menu__check">
-                          {active ? <Check size={15} /> : null}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : null}
-              {modelOpen ? (
-                <div className="agents-chat-mode-menu" ref={modelMenuRef} role="menu">
-                  <div className="agents-chat-model-menu__section">模型</div>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={!chatModel}
-                    className={"agents-chat-mode-menu__item" + (!chatModel ? " is-active" : "")}
-                    onClick={() => pickChatModel("")}
-                  >
-                    <span className="agents-chat-mode-menu__icon"><Bot size={16} /></span>
-                    <span className="agents-chat-mode-menu__text">
-                      <strong>全局默认</strong>
-                      <span>使用当前激活的全局模型{modelDisplay ? `（${modelDisplay || model}）` : ""}</span>
-                    </span>
-                    <span className="agents-chat-mode-menu__check">
-                      {!chatModel ? <Check size={15} /> : null}
-                    </span>
-                  </button>
-                  {chatModels.map((entry) => (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={chatModel === entry.id}
-                      className={"agents-chat-mode-menu__item"
-                        + (chatModel === entry.id ? " is-active" : "")
-                        + (entry.enabled === false ? " is-disabled" : "")}
-                      onClick={() => pickChatModel(entry.id)}
-                    >
-                      <span className="agents-chat-mode-menu__icon"><Bot size={16} /></span>
-                      <span className="agents-chat-mode-menu__text">
-                        <strong>{modelMenuLabel(entry)}</strong>
-                        <span>{entry.model || entry.name}{entry.enabled === false ? " · 已停用" : ""}</span>
-                      </span>
-                      <span className="agents-chat-mode-menu__check">
-                        {chatModel === entry.id ? <Check size={15} /> : null}
-                      </span>
-                    </button>
-                  ))}
-                  {chatModels.length === 0 ? (
-                    <div className="agents-chat-mode-menu__empty">
-                      暂无模型条目，可在「设置 · 模型管理」中添加
-                    </div>
-                  ) : null}
-                  <div className="agents-chat-model-menu__section">思考等级</div>
-                  {REASONING_EFFORTS.map((option) => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={chatEffort === option.value}
-                      className={"agents-chat-mode-menu__item" + (chatEffort === option.value ? " is-active" : "")}
-                      onClick={() => pickChatEffort(option.value)}
-                    >
-                      <span className="agents-chat-mode-menu__icon"><Brain size={16} /></span>
-                      <span className="agents-chat-mode-menu__text">
-                        <strong>{option.value === "none" ? "默认" : option.label}</strong>
-                        <span>{option.desc}</span>
-                      </span>
-                      <span className="agents-chat-mode-menu__check">
-                        {chatEffort === option.value ? <Check size={15} /> : null}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
             </div>
           </div>
         </div>
