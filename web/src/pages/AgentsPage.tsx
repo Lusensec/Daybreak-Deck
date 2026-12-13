@@ -2183,6 +2183,10 @@ export function AgentDetailPage() {
     timelineExpandedRef.current = {};
     streamMsgIdRef.current = assistantId;
     setInput("");
+    // 附件/选文件的转移点是「发送」而非「任务完成」：sentAttachments/sentFiles
+    // 已先行捕获进用户气泡，此处立即清空输入区，避免执行期内残留 chip 诱导重复发送
+    setAttachments([]);
+    setPickedFiles([]);
     setPickedSkillIds(new Set());
     setMention(null);
     setMentionIndex(0);
@@ -2497,8 +2501,6 @@ export function AgentDetailPage() {
           expanded: timelineExpandedRef.current,
         });
       }
-      if (sentAttachments.length) setAttachments([]);
-      if (sentFiles.length) setPickedFiles([]);
     } catch (e) {
       timelineRef.current.forEach((item) => {
         if (item.kind === "tool" && (item.tool.status === "running" || item.tool.status === "waiting")) {

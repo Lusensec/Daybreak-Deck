@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.86"
+APP_VERSION = "3.1.87"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.87":
+"""
+Agent 详情页输入区附件 / 选文件残留修复（转移点前移）：
+1、附件（sentAttachments）与选文件（sentFiles）的清空时点从「任务完成后」前移到「点击发送时」：内容已先行捕获进用户气泡，发送后立即清空输入区，避免执行期内 chip 残留诱导重复发送（上一轮 c1eb757 的 SettingsModal 浮动窗口适配亦随本版进入发行版）
+""",
     "v3.1.86":
 """
 Agent 内置工具 pick_file（原生文件选择 + 按类型内容分流）与浮动窗口最小化：
