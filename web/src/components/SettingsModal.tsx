@@ -41,6 +41,15 @@ type LlmConfig = {
   enabled: boolean;
 };
 
+type LlmVendor = {
+  id: string;
+  name: string;
+  provider: string;
+  protocol: string;
+  base_url: string;
+  api_key: string;
+};
+
 type LlmModelEntry = {
   id: string;
   name: string;
@@ -51,6 +60,8 @@ type LlmModelEntry = {
   display_name?: string;
   /** 供应商名称（卡片大标题；留空回落模型名 name） */
   vendor_name?: string;
+  /** 归属的供应商 ID（指向 vendors 集合；空 = 未归属，按 Base URL 兜底分组） */
+  vendor_id?: string;
   temperature: number;
   max_tokens: number;
   max_input_tokens?: number;
@@ -71,15 +82,20 @@ type ModelEditDraft = Partial<Omit<LlmModelEntry, "max_tokens" | "max_input_toke
 type LlmListResult = {
   enabled: boolean;
   active_id: string;
+  vendors: LlmVendor[];
   models: LlmModelEntry[];
 };
 
 /** 思考档位选项（与后端 llm_service._REASONING_EFFORTS 保持一致） */
 const MODEL_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** 供应商分组：按归一化 Base URL 归并同一供应商下的多个模型 */
+/** 供应商分组：独立供应商实体出卡（可 0 模型）；未归属模型按归一化 Base URL 兜底分组 */
 interface ProviderGroup {
   key: string;
+  /** 归属的供应商 ID；"" = Base URL 兜底组 */
+  vendorId: string;
+  /** 供应商实体名称（实体组用；兜底组为空，回落组内 vendor_name / 主机名） */
+  vendorName: string;
   provider: string;
   baseUrl: string;
   models: LlmModelEntry[];
@@ -93,19 +109,56 @@ function providerGroupKey(m: Pick<LlmModelEntry, "base_url" | "provider">): stri
   return raw.replace(/\/+$/, "").toLowerCase();
 }
 
-function groupModelsByBaseUrl(models: LlmModelEntry[]): ProviderGroup[] {
+/** 供应商实体 key */
+function vendorGroupKey(vendorId: string): string {
+  return `v:${vendorId}`;
+}
+
+/** 卡片列表 = 供应商实体卡（0 模型也出卡）+ 未归属模型的 Base URL 兜底组 */
+function buildProviderGroups(models: LlmModelEntry[], vendors: LlmVendor[] = []): ProviderGroup[] {
   const groups = new Map<string, ProviderGroup>();
   const order: string[] = [];
-  for (const m of models) {
-    const raw = String(m.base_url ?? "").trim();
-    const key = providerGroupKey(m);
-    let g = groups.get(key);
-    if (!g) {
-      g = { key, provider: String(m.provider ?? "custom"), baseUrl: raw, models: [] };
-      groups.set(key, g);
-      order.push(key);
+  const ensure = (g: ProviderGroup) => {
+    if (!groups.has(g.key)) {
+      groups.set(g.key, g);
+      order.push(g.key);
     }
-    g.models.push(m);
+    return g;
+  };
+  // 1) 供应商实体：即使 0 个模型也出卡片
+  for (const v of vendors) {
+    ensure({
+      key: vendorGroupKey(String(v.id ?? "")),
+      vendorId: String(v.id ?? ""),
+      vendorName: String(v.name ?? "").trim(),
+      provider: String(v.provider ?? "custom"),
+      baseUrl: String(v.base_url ?? ""),
+      models: [],
+    });
+  }
+  // 2) 模型先挂到其归属供应商组（供应商不存在则落入兜底）
+  const owned = new Set<string>();
+  for (const m of models) {
+    const vid = String(m.vendor_id ?? "").trim();
+    if (vid && groups.has(vendorGroupKey(vid))) {
+      ensure(groups.get(vendorGroupKey(vid))!).models.push(m);
+      owned.add(m.id);
+    }
+  }
+  // 3) 未归属模型回落 Base URL 分组
+  for (const m of models) {
+    if (owned.has(m.id)) continue;
+    const key = providerGroupKey(m);
+    ensure(
+      groups.get(key) ?? {
+        key,
+        vendorId: "",
+        vendorName: "",
+        provider: String(m.provider ?? "custom"),
+        baseUrl: String(m.base_url ?? "").trim(),
+        models: [],
+      },
+    ).models.push(m);
   }
   return order.map((k) => groups.get(k)!);
 }
@@ -121,8 +174,13 @@ function baseUrlHost(baseUrl: string): string {
   }
 }
 
-/** 组卡片标题：组内任一非空 vendor_name → Base URL 主机名 → 未命名供应商 */
+/** 组卡片标题：供应商实体名 → 组内任一非空 vendor_name → Base URL 主机名 → 未命名供应商 */
 function groupVendorName(g: ProviderGroup): string {
+  if (g.vendorId) {
+    if (g.vendorName) return g.vendorName;
+    const host = baseUrlHost(g.baseUrl);
+    return host || "未命名供应商";
+  }
   const vn = g.models.find((m) => String(m.vendor_name ?? "").trim());
   if (vn?.vendor_name) return String(vn.vendor_name).trim();
   const host = baseUrlHost(g.baseUrl);
@@ -240,11 +298,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [pickerQuery, setPickerQuery] = useState("");
   const [pickerSel, setPickerSel] = useState<Set<string>>(new Set());
   const [pickerBusy, setPickerBusy] = useState(false);
-  const [newModelName, setNewModelName] = useState("");
-  /** 添加新模型时选择的所属供应商分组 key；"__custom__" = 自定义（手动填 Base URL / API Key） */
-  const [newProviderSel, setNewProviderSel] = useState<string>("__custom__");
-  const [newCustomBaseUrl, setNewCustomBaseUrl] = useState("");
-  const [newCustomApiKey, setNewCustomApiKey] = useState("");
+  /** 供应商卡编辑区内「手动加模型行」输入框 */
+  const [rowAddModelId, setRowAddModelId] = useState("");
   const [mcp, setMcp] = useState<McpInfo | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
   // 打开定位参数（store 提供，打开后消费一次）：指定标签页 + 工具管理内预选 菜单栏/导航栏
@@ -652,9 +707,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         if (!alive) return;
         const list = (r && typeof r === "object" ? r : {}) as LlmListResult;
         if (list.models && Array.isArray(list.models)) {
-          setLlmList(list);
+          setLlmList({ ...list, vendors: Array.isArray(list.vendors) ? list.vendors : [] });
         } else {
-          setLlmList({ enabled: false, active_id: "deepseek", models: [] });
+          setLlmList({ enabled: false, active_id: "", vendors: [], models: [] });
         }
       })
       .catch((e) => {
@@ -821,20 +876,32 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       setRowAdvancedOpen(null);
       setLlmResult(null);
       setRemoteModels([]);
+      setRowAddModelId("");
       return;
     }
     const first = g.models[0];
+    // 供应商实体组：共享字段取自 vendors 集合；兜底组：取组内第一个模型
+    const vendorEnt = g.vendorId
+      ? (llmList?.vendors ?? []).find((v) => v.id === g.vendorId)
+      : undefined;
     setSharedDraft({
-      vendor_name: String(first?.vendor_name ?? ""),
-      provider: String(first?.provider ?? "custom"),
-      protocol: String(first?.protocol ?? "chat_completions"),
-      base_url: String(first?.base_url ?? ""),
-      api_key: String(first?.api_key ?? ""),
+      vendor_name: vendorEnt
+        ? String(vendorEnt.name ?? "")
+        : String(first?.vendor_name ?? ""),
+      provider: vendorEnt
+        ? String(vendorEnt.provider ?? "custom")
+        : String(first?.provider ?? "custom"),
+      protocol: vendorEnt
+        ? String(vendorEnt.protocol ?? "chat_completions")
+        : String(first?.protocol ?? "chat_completions"),
+      base_url: vendorEnt ? String(vendorEnt.base_url ?? "") : String(first?.base_url ?? ""),
+      api_key: vendorEnt ? String(vendorEnt.api_key ?? "") : String(first?.api_key ?? ""),
     });
     setRowDrafts({});
     setRowAdvancedOpen(null);
     setLlmResult(null);
     setRemoteModels([]);
+    setRowAddModelId("");
     setEditingGroupId(g.key);
   }
 
@@ -851,7 +918,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       return null;
     }
     return {
-      vendor_name: String(sharedDraft.vendor_name ?? "").trim(),
+      /** 供应商名称：实体组 → vendor.name；兜底组 → 回落为组内各模型 vendor_name */
+      name: String(sharedDraft.vendor_name ?? "").trim(),
       provider: String(sharedDraft.provider ?? "custom"),
       base_url: baseUrl,
       api_key: String(sharedDraft.api_key ?? "").trim(),
@@ -945,6 +1013,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
     setPickerBusy(true);
     try {
+      // 弹框只能从某张卡片的编辑区打开：归属当前正在编辑的供应商实体（兜底组 = ""）
+      const vendorId = editingGroupId?.startsWith("v:") ? editingGroupId.slice(2) : "";
       const entries = ids.map((id) => ({
         name: id,
         provider,
@@ -953,6 +1023,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         model: id,
         display_name: "",
         protocol,
+        vendor_id: vendorId,
         // 其余字段（token 上限 / 视觉 / 思考档位）用默认值，各卡片可再单独调整
       }));
       const r = await sendCommand("llm.batch_add", { models: entries }) as (LlmListResult & { added?: number });
@@ -989,11 +1060,40 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
     setLlmBusy(true);
     try {
+      // 供应商实体组：先保存 vendor 字段（后端同步把连接字段下推到其下模型）
+      if (g.vendorId) {
+        const r = await sendCommand("llm.vendor_update", {
+          vendor_id: g.vendorId,
+          patch: {
+            name: shared.name,
+            provider: shared.provider,
+            base_url: shared.base_url,
+            api_key: shared.api_key,
+            protocol: shared.protocol,
+          },
+        }) as LlmListResult;
+        setLlmList(r);
+      }
       for (const m of g.models) {
         const rowDraft = rowDrafts[m.id];
         const model = String(rowDraft?.model ?? m.model ?? "").trim();
         const displayName = String(rowDraft?.display_name ?? m.display_name ?? "").trim();
-        const patch: Record<string, unknown> = { ...shared, model, display_name: displayName };
+        const patch: Record<string, unknown> = { model, display_name: displayName };
+        if (g.vendorId) {
+          // 实体组：模型继承供应商共享连接字段 + 写明归属关系
+          patch.vendor_id = g.vendorId;
+          patch.provider = shared.provider;
+          patch.base_url = shared.base_url;
+          patch.api_key = shared.api_key;
+          patch.protocol = shared.protocol;
+        } else {
+          // 兜底组：沿用旧行为，共享字段直接写在每个模型上
+          patch.vendor_name = shared.name;
+          patch.provider = shared.provider;
+          patch.base_url = shared.base_url;
+          patch.api_key = shared.api_key;
+          patch.protocol = shared.protocol;
+        }
         if (rowDraft && (rowDraft.max_tokens !== undefined || rowDraft.max_input_tokens !== undefined
             || rowDraft.vision !== undefined || rowDraft.reasoning_efforts !== undefined)) {
             if (rowDraft.max_tokens === undefined || rowDraft.max_tokens === "") {
@@ -1032,7 +1132,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       setRowDrafts({});
       setRowAdvancedOpen(null);
       setRemoteModels([]);
-      toast.ok(g.models.length > 1 ? `已保存 ${g.models.length} 个模型的配置` : "模型配置已保存");
+      setRowAddModelId("");
+      toast.ok(g.models.length > 1 ? `已保存 ${g.models.length} 个模型的配置`
+        : g.models.length === 1 ? "模型配置已保存" : "供应商配置已保存");
     } catch (e) {
       toast.err(`保存失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -1045,6 +1147,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (llmBusy || remoteLoading) return;
     const shared = buildGroupSharedPatch();
     if (!shared) return;
+    if (g.models.length === 0) {
+      toast.err("请先添加至少一个模型，再测试连接");
+      return;
+    }
     const first = g.models[0];
     const firstRow = rowDrafts[first.id];
     const model = String(firstRow?.model ?? first.model ?? "").trim();
@@ -1089,24 +1195,24 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     try {
       const r = await sendCommand("llm.remove", { model_id: modelId }) as LlmListResult;
       setLlmList(r);
-      // 若被删模型属于正在编辑的组：清该行草稿；组内删空则结束编辑
+      // 若被删模型属于正在编辑的组：清该行草稿；
+      // 兜底组删空后卡片消失（结束编辑）；供应商实体组 0 模型仍留在编辑态
       if (editingGroupId) {
-        const g = groupModelsByBaseUrl(r.models ?? []).find((x) => x.key === editingGroupId);
-        if (g) {
+        const g = buildProviderGroups(r.models ?? [], r.vendors ?? []).find((x) => x.key === editingGroupId);
+        if (!g) {
+          setEditingGroupId(null);
+          setSharedDraft({});
+          setRowDrafts({});
+          setRowAdvancedOpen(null);
+          setRemoteModels([]);
+          setRowAddModelId("");
+        } else {
           setRowDrafts((prev) => {
             const next = { ...prev };
             delete next[modelId];
             return next;
           });
           setRowAdvancedOpen((v) => (v === modelId ? null : v));
-          // g 基于删除后的 r.models，g.models 已不含被删项；组内删空则结束编辑
-          if (g.models.length === 0) {
-            setEditingGroupId(null);
-            setSharedDraft({});
-            setRowDrafts({});
-            setRowAdvancedOpen(null);
-            setRemoteModels([]);
-          }
         }
       }
       toast.ok("模型已删除");
@@ -1132,45 +1238,26 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  /** 添加新模型（按所选供应商组继承 Base URL / API Key / 服务商 / 协议，或自定义填写） */
-  async function addNewModel() {
+  /** 底栏「添加模型提供商」：新建一张供应商卡片（可 0 个模型），并自动展开编辑态 */
+  async function addNewVendor() {
     if (llmBusy) return;
-    const name = newModelName.trim();
-    if (!name) return;
-    const groups = groupModelsByBaseUrl(llmList?.models ?? []);
-    let baseUrl = "";
-    let apiKey = "";
-    let provider = "custom";
-    let protocol = "chat_completions";
-    if (newProviderSel === "__custom__") {
-      baseUrl = newCustomBaseUrl.trim();
-      apiKey = newCustomApiKey.trim();
-    } else {
-      const g = groups.find((x) => x.key === newProviderSel);
-      if (g) {
-        baseUrl = g.baseUrl;
-        apiKey = String(g.models[0]?.api_key ?? "");
-        provider = g.provider;
-        protocol = String(g.models[0]?.protocol ?? "chat_completions") || "chat_completions";
-      }
-    }
     setLlmBusy(true);
     try {
-      const r = await sendCommand("llm.add", {
-        model: {
-          name,
-          model: name,
-          provider,
-          base_url: baseUrl,
-          api_key: apiKey,
-          protocol,
-        },
-      }) as LlmListResult;
+      const prevIds = new Set((llmList?.vendors ?? []).map((v) => v.id));
+      const r = await sendCommand("llm.vendor_add", { vendor: {} }) as LlmListResult;
       setLlmList(r);
-      setNewModelName("");
-      setNewCustomBaseUrl("");
-      setNewCustomApiKey("");
-      toast.ok(`已添加模型：${name}`);
+      const fresh = (r.vendors ?? []).find((v) => !prevIds.has(v.id));
+      if (fresh) {
+        // 自动展开新卡片编辑区，提示用户填写 Base URL / API Key 等
+        setEditingGroupId(`v:${fresh.id}`);
+        setSharedDraft({ vendor_name: "", provider: "custom", protocol: "chat_completions", base_url: "", api_key: "" });
+        setRowDrafts({});
+        setRowAdvancedOpen(null);
+        setLlmResult(null);
+        setRemoteModels([]);
+        setRowAddModelId("");
+      }
+      toast.ok("已添加供应商，请完善配置");
     } catch (e) {
       toast.err(`添加失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
@@ -1178,16 +1265,64 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  /** 切换全局 AI 能力开关 */
-  async function setLlmEnabled(next: boolean) {
-    if (llmBusy) return;
+  /** 删除供应商卡片（其下模型保留，vendor_id 清空后回落 Base URL 兜底分组） */
+  async function removeVendor(g: ProviderGroup) {
+    if (!g.vendorId || llmBusy) return;
+    const ok = await confirmOpen({
+      title: "删除该模型提供商？",
+      message: g.models.length > 0
+        ? `其下 ${g.models.length} 个模型将保留，并回落至 Base URL 默认分组。`
+        : "该供应商卡片将被删除。",
+      danger: true,
+      confirmText: "确认删除",
+    });
+    if (!ok) return;
     setLlmBusy(true);
     try {
-      const r = await sendCommand("llm.set_enabled", { enabled: next }) as LlmListResult;
+      const r = await sendCommand("llm.vendor_remove", { vendor_id: g.vendorId }) as LlmListResult;
       setLlmList(r);
-      toast.ok(next ? "AI 能力已启用" : "AI 能力已关闭");
+      if (editingGroupId === g.key) {
+        setEditingGroupId(null);
+        setSharedDraft({});
+        setRowDrafts({});
+        setRowAdvancedOpen(null);
+        setRemoteModels([]);
+        setRowAddModelId("");
+      }
+      toast.ok("供应商已删除");
     } catch (e) {
-      toast.err(`操作失败：${e instanceof Error ? e.message : String(e)}`);
+      toast.err(`删除失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setLlmBusy(false);
+    }
+  }
+
+  /** 供应商卡编辑区内手动添加一个模型行（继承组共享连接字段 + 归属 vendor_id） */
+  async function addRowModel(g: ProviderGroup) {
+    if (llmBusy) return;
+    const modelId = rowAddModelId.trim();
+    if (!modelId) return;
+    const shared = buildGroupSharedPatch();
+    if (!shared) return;
+    setLlmBusy(true);
+    try {
+      const r = await sendCommand("llm.add", {
+        model: {
+          name: modelId,
+          model: modelId,
+          provider: shared.provider,
+          base_url: shared.base_url,
+          api_key: shared.api_key,
+          protocol: shared.protocol,
+          vendor_id: g.vendorId,
+          vendor_name: shared.name,
+        },
+      }) as LlmListResult;
+      setLlmList(r);
+      setRowAddModelId("");
+      toast.ok(`已添加模型：${modelId}`);
+    } catch (e) {
+      toast.err(`添加失败：${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setLlmBusy(false);
     }
@@ -1887,10 +2022,16 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               </h3>
 
               <div className="model-list">
-                {groupModelsByBaseUrl(llmList?.models ?? []).map((g) => {
+                {buildProviderGroups(llmList?.models ?? [], llmList?.vendors ?? []).map((g) => {
                   const isEditing = editingGroupId === g.key;
                   const groupActive = g.models.some((m) => llmList?.active_id === m.id);
-                  const statusOk = g.models.every((m) => Boolean((m.api_key ?? "").trim()));
+                  // 供应商实体组：API Key 状态以 vendors 集合为准；兜底组：看组内模型
+                  const vendorEnt = g.vendorId
+                    ? (llmList?.vendors ?? []).find((v) => v.id === g.vendorId)
+                    : undefined;
+                  const statusOk = vendorEnt
+                    ? Boolean(String(vendorEnt.api_key ?? "").trim())
+                    : g.models.every((m) => Boolean(String(m.api_key ?? "").trim()));
                   const vendorTitle = groupVendorName(g);
                   return (
                     <div key={g.key} className={"model-card" + (isEditing ? " is-editing" : "") + (groupActive ? " is-active" : "")}>
@@ -1904,7 +2045,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                               </code>
                             ) : null}
                           </span>
-                          {g.models.length > 1 ? <span className="model-card__count">{g.models.length} 个模型</span> : null}
+                          {g.models.length !== 1 ? <span className="model-card__count">{g.models.length} 个模型</span> : null}
                           {g.provider === "custom" ? <span className="model-card__badge">自定义</span> : null}
                           {groupActive ? <span className="model-card__badge model-card__badge--active">默认</span> : null}
                           <span className={"model-card__dot " + (statusOk ? "is-ok" : "is-err")} title={statusOk ? "已配置 API Key" : "未配置 API Key"} />
@@ -1913,14 +2054,32 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                           <button className="model-card__btn" disabled={llmBusy} onClick={() => toggleEditGroup(g)}>
                             <Pencil size={13} /> {isEditing ? "收起" : "编辑"}
                           </button>
+                          {g.vendorId ? (
+                            <button
+                              className="model-card__btn model-card__btn--danger"
+                              disabled={llmBusy}
+                              title="删除该供应商卡片（其下模型保留，回落 Base URL 分组）"
+                              onClick={() => void removeVendor(g)}
+                            >
+                              删除
+                            </button>
+                          ) : null}
                         </div>
                       </div>
 
-                      {/* 折叠态：组内每个模型一行 */}
+                      {/* 折叠态：组内每个模型一行；0 模型供应商显示空提示 */}
                       {!isEditing ? (
                         <div className="model-card__rows">
-                          {g.models.map((m) => {
-                            const isBuiltin = m.id === "deepseek" || m.id === "openai";
+                          {g.models.length === 0 ? (
+                            <div className="model-card__row model-card__row--empty">
+                              <div className="model-card__row-info">
+                                <span className="model-card__row-name">暂无模型</span>
+                              </div>
+                              <div className="model-card__row-actions">
+                                <span className="llm-field__hint">点「编辑」添加模型</span>
+                              </div>
+                            </div>
+                          ) : g.models.map((m) => {
                             const isActive = llmList?.active_id === m.id;
                             const modelName = String(m.display_name || m.model || m.name).trim();
                             const realModel = String(m.model || "").trim();
@@ -1937,7 +2096,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                                   {isActive ? <span className="model-card__badge model-card__badge--active">默认</span> : (
                                     <button className="model-card__btn" disabled={llmBusy} onClick={() => void activateModel(m.id)}>设为默认</button>
                                   )}
-                                  {!isBuiltin ? <button className="model-card__btn model-card__btn--danger" disabled={llmBusy} onClick={() => void removeModel(m.id)}><Trash2 size={13} /></button> : null}
+                                  <button className="model-card__btn model-card__btn--danger" disabled={llmBusy} onClick={() => void removeModel(m.id)}><Trash2 size={13} /></button>
                                 </div>
                               </div>
                             );
@@ -2047,7 +2206,6 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
                           {/* 模型目录：组内每个模型各一行（上游模型 ID + 别名 + 展开高级设置 + 删除） */}
                           {g.models.map((m) => {
-                            const isBuiltin = m.id === "deepseek" || m.id === "openai";
                             const rd: Partial<ModelEditDraft> = rowDrafts[m.id] ?? {};
                             const merged = { ...m, ...rd };
                             const advOpen = rowAdvancedOpen === m.id;
@@ -2084,17 +2242,15 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                                         className={"llm-model-row__chevron" + (advOpen ? " is-open" : "")}
                                       />
                                     </button>
-                                    {!isBuiltin ? (
-                                      <button
-                                        type="button"
-                                        className="llm-model-row__delete"
-                                        title="从当前服务商中删除该模型"
-                                        disabled={llmBusy}
-                                        onClick={() => void removeModel(m.id)}
-                                      >
-                                        <Trash2 size={13} />
-                                      </button>
-                                    ) : null}
+                                    <button
+                                      type="button"
+                                      className="llm-model-row__delete"
+                                      title="从当前服务商中删除该模型"
+                                      disabled={llmBusy}
+                                      onClick={() => void removeModel(m.id)}
+                                    >
+                                      <Trash2 size={13} />
+                                    </button>
                                   </div>
                                   {advOpen ? (
                                     <div className="llm-model-row__body llm-grid llm-grid--model">
@@ -2227,6 +2383,33 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                             );
                           })}
 
+                          {/* 手动加模型行（继承组共享连接字段 + 归属当前供应商） */}
+                          <div className="llm-field llm-field--wide">
+                            <div className="llm-model-addrow">
+                              <input
+                                className="llm-model-row__id"
+                                value={rowAddModelId}
+                                placeholder="手动添加模型：填写上游模型 ID"
+                                spellCheck={false}
+                                onChange={(e) => setRowAddModelId(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !e.nativeEvent.isComposing && rowAddModelId.trim()) {
+                                    e.preventDefault();
+                                    void addRowModel(g);
+                                  }
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="form-btn llm-model-addrow__btn"
+                                disabled={llmBusy || !rowAddModelId.trim()}
+                                onClick={() => void addRowModel(g)}
+                              >
+                                <Plus size={14} /> 添加模型
+                              </button>
+                            </div>
+                          </div>
+
                           <div className="llm-actions">
                             <span className="llm-actions__spacer" />
                             <button className="form-btn" disabled={llmBusy || remoteLoading} onClick={() => void testEditGroup(g)}>
@@ -2246,72 +2429,16 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 })}
               </div>
 
-              {/* 添加新模型 */}
+              {/* 添加模型提供商：新建供应商卡片（可 0 模型），自动展开编辑态 */}
               <div className="model-list__add">
-                <input
-                  type="text"
-                  value={newModelName}
-                  placeholder="输入模型名称…"
-                  spellCheck={false}
-                  onChange={(e) => setNewModelName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing && newModelName.trim()) {
-                      e.preventDefault();
-                      void addNewModel();
-                    }
-                  }}
-                />
-                <select
-                  value={newProviderSel}
-                  onChange={(e) => setNewProviderSel(e.target.value)}
-                >
-                  {groupModelsByBaseUrl(llmList?.models ?? []).map((g) => (
-                    <option key={g.key} value={g.key} title={g.baseUrl}>
-                      {groupVendorName(g)}
-                    </option>
-                  ))}
-                  <option value="__custom__" title="自定义 Base URL 与 API Key">
-                    自定义（填 Base URL）
-                  </option>
-                </select>
                 <button
-                  className="form-btn primary"
-                  disabled={llmBusy || !newModelName.trim()}
-                  onClick={() => void addNewModel()}
+                  className="model-list__add-vendor"
+                  disabled={llmBusy}
+                  title="添加一张新的供应商卡片；先建卡再填 Base URL / API Key 并往里添加模型"
+                  onClick={() => void addNewVendor()}
                 >
                   <Plus size={14} /> 添加模型提供商
                 </button>
-                {newProviderSel === "__custom__" ? (
-                  <div className="model-list__add-custom">
-                    <input
-                      type="text"
-                      value={newCustomBaseUrl}
-                      placeholder="Base URL（https://api.xxx.com/v1）"
-                      spellCheck={false}
-                      onChange={(e) => setNewCustomBaseUrl(e.target.value)}
-                    />
-                    <input
-                      type="text"
-                      value={newCustomApiKey}
-                      placeholder="API Key（留空则稍后在卡片中填写）"
-                      spellCheck={false}
-                      onChange={(e) => setNewCustomApiKey(e.target.value)}
-                    />
-                  </div>
-                ) : null}
-              </div>
-
-              {/* 全局 AI 能力开关 */}
-              <div className="llm-actions">
-                <label className="llm-enable">
-                  <input
-                    type="checkbox"
-                    checked={llmList?.enabled ?? false}
-                    disabled={llmBusy}
-                    onChange={(e) => void setLlmEnabled(e.target.checked)}
-                  />
-                  <span>启用 AI 能力</span>
-                </label>
               </div>
             </div>
           ) : null}

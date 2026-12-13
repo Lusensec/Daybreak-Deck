@@ -1191,14 +1191,6 @@ def _register_builtin_commands() -> None:
         except _llm_service.LLMError as e:
             raise BridgeError(e.code, e.message)
 
-    async def _llm_set_enabled(p, _ws):
-        try:
-            r = await asyncio.to_thread(_llm_service.set_enabled, bool(p.get("enabled")))
-            await _bus.broadcast("llm.changed", {})
-            return r
-        except _llm_service.LLMError as e:
-            raise BridgeError(e.code, e.message)
-
     async def _llm_remote_models(p, _ws):
         try:
             override = {
@@ -1209,6 +1201,34 @@ def _register_builtin_commands() -> None:
         except _llm_service.LLMError as e:
             raise BridgeError(e.code, e.message)
 
+    async def _llm_vendor_add(p, _ws):
+        try:
+            r = await asyncio.to_thread(_llm_service.vendor_add, p.get("vendor") or {})
+            await _bus.broadcast("llm.changed", {})
+            return r
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _llm_vendor_update(p, _ws):
+        try:
+            r = await asyncio.to_thread(
+                _llm_service.vendor_update,
+                str(p.get("vendor_id") or ""),
+                p.get("patch") or {},
+            )
+            await _bus.broadcast("llm.changed", {})
+            return r
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
+    async def _llm_vendor_remove(p, _ws):
+        try:
+            r = await asyncio.to_thread(_llm_service.vendor_remove, str(p.get("vendor_id") or ""))
+            await _bus.broadcast("llm.changed", {})
+            return r
+        except _llm_service.LLMError as e:
+            raise BridgeError(e.code, e.message)
+
     _bus.register("llm.remote_models", _llm_remote_models)
     _bus.register("llm.list", _llm_list)
     _bus.register("llm.add", _llm_add)
@@ -1216,7 +1236,9 @@ def _register_builtin_commands() -> None:
     _bus.register("llm.update", _llm_update)
     _bus.register("llm.remove", _llm_remove)
     _bus.register("llm.activate", _llm_activate)
-    _bus.register("llm.set_enabled", _llm_set_enabled)
+    _bus.register("llm.vendor_add", _llm_vendor_add)
+    _bus.register("llm.vendor_update", _llm_vendor_update)
+    _bus.register("llm.vendor_remove", _llm_vendor_remove)
 
     # ---- 提示词优化（使用全局 AI 模型配置）----
     async def _prompt_optimize(p, _ws):

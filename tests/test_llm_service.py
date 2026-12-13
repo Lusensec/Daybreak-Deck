@@ -22,10 +22,11 @@ def iso_root(tmp_path):
 
 def test_missing_file_defaults(iso_root):
     cfg = llm_service.get_config()
-    assert cfg["provider"] == "deepseek"
-    assert cfg["base_url"] == "https://api.deepseek.com/v1"
-    assert cfg["model"] == "deepseek-chat"
-    assert cfg["enabled"] is False
+    # 无内置默认供应商/模型：空配置回落为自定义空模板
+    assert cfg["provider"] == "custom"
+    assert cfg["base_url"] == ""
+    assert cfg["model"] == ""
+    assert cfg["enabled"] is True
     assert cfg["temperature"] == 0.7
 
 
@@ -80,7 +81,7 @@ def test_corrupt_file_falls_back(iso_root):
     path = iso_root / "config" / "llm.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{not json", encoding="utf-8")
-    assert llm_service.get_config()["provider"] == "deepseek"
+    assert llm_service.get_config()["provider"] == "custom"
     assert llm_service.save_config({"model": "gpt-4o"})["model"] == "gpt-4o"
 
 
@@ -499,7 +500,7 @@ def test_update_model_persists_all_new_fields(iso_root):
     assert entry["protocol"] == "responses"
 
     cfg = llm_service.get_config()
-    assert cfg["model"] == "deepseek-chat"  # 未激活，不影响当前模型
+    assert cfg["model"] == "real-id"  # 无内置默认条目，激活回落到首个模型
     llm_service.set_active(mid)
     assert llm_service.get_config()["model_display"] == "对外助手"
 

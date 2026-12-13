@@ -1804,62 +1804,41 @@
   gap: 8px;
   margin-top: 12px;
 }
-.model-list__add input {
+/* 底栏「添加模型提供商」：整宽虚线按钮（新建 0 模型供应商卡并自动展开编辑态） */
+.model-list__add-vendor {
   flex: 1;
-  min-width: 120px;
-  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
   border: 1px dashed var(--border);
   border-radius: 8px;
   background: var(--entry-bg);
-  color: var(--text);
+  color: var(--muted);
   font-size: 13px;
   font-family: var(--font-ui);
-  outline: none;
-  transition: border-color 0.12s;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s;
 }
-.model-list__add select {
-  flex: 0 0 auto;
-  width: auto;
-  min-width: 180px;
-  max-width: 300px;
-  padding: 7px 9px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--entry-bg);
+.model-list__add-vendor:hover:not(:disabled) {
+  border-color: var(--accent);
   color: var(--text);
-  font-size: 13px;
-  font-family: var(--font-ui);
-  outline: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  transition: border-color 0.12s, box-shadow 0.12s;
 }
-.model-list__add select:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.model-list__add input:focus {
-  border-color: var(--accent);
-  border-style: solid;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-}
-.model-list__add input::placeholder { color: var(--muted); }
-/* 选「自定义」时展开的 Base URL / API Key 输入：整行铺满，与现有 llm-field 视觉一致 */
-.model-list__add-custom {
-  flex: 1 1 100%;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+.model-list__add-vendor:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* 供应商卡编辑区内的「手动加模型行」 */
+.llm-model-addrow {
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
-.model-list__add-custom input {
-  flex: none;
+.llm-model-addrow input {
+  flex: 1 1 0;
   min-width: 0;
-  width: 100%;
-  border-style: solid;
 }
-@media (max-width: 720px) {
-  .model-list__add-custom { grid-template-columns: 1fr; }
+.llm-model-addrow__btn {
+  flex: 0 0 auto;
 }
 
 /* ================= 命令搜索路径（command_env_paths） ================= */

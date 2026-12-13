@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.91"
+APP_VERSION = "3.1.92"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.92":
+"""
+LLM 配置升级为「供应商实体」模型（vendors 顶层集合 + 下推连接字段）：
+1、配置结构升级：新增顶层 vendors 供应商集合（可 0 个模型独立存在），模型条目挂 vendor_id；旧扁平格式自动迁移（只迁移实际使用的模型条目，不再注入默认内置卡片，原内置 deepseek / openai 条目与内置卡片删除保护一并移除）
+2、新增 llm.vendor_add / vendor_update / vendor_remove RPC 与 service 层实现：供应商卡片增改删；vendor_update 的连接字段（Base URL / API Key / 服务商 / 协议）同步下推给其下模型；vendor_remove 删卡片保留模型，vendor_id 清空后回落 Base URL 兜底分组；llm.set_enabled 随结构简化移除
+3、前端 LLM 设置页按供应商实体出卡（独立供应商卡片 + 未归属模型按归一化 Base URL 兜底分组），供应商字段编辑直接作用于实体卡片
+""",
     "v3.1.91":
 """
 LLM 模型批量入库与 Agent 自动执行模式；发布构建种子文件入库：

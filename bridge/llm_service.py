@@ -61,6 +61,8 @@ _MODEL_FIELD_DEFAULTS: Dict[str, Any] = {
     "model": "",
     "display_name": "",
     "vendor_name": "",
+    # 归属的供应商 ID（指向顶层 vendors 集合；空 = 未归属，前端按 Base URL 兜底分组）
+    "vendor_id": "",
     "temperature": 0.7,
     "max_tokens": 4096,
     "max_input_tokens": 0,
@@ -76,7 +78,16 @@ _MODEL_FIELD_DEFAULTS: Dict[str, Any] = {
 # 目前实际实现的两种 OpenAI 系协议；不展示无法工作的占位协议
 _API_PROTOCOLS = ("chat_completions", "responses")
 
-# 内置提供商（始终存在，不可删除；首次加载时自动创建）
+# 供应商实体字段（顶层 vendors 集合；供应商可 0 个模型独立存在）
+_VENDOR_FIELD_DEFAULTS: Dict[str, Any] = {
+    "name": "",
+    "provider": "custom",
+    "protocol": "chat_completions",
+    "base_url": "",
+    "api_key": "",
+}
+
+# 内置提供商模板（仅用于旧格式迁移起点；不再自动注入配置、不可再删除保护的默认卡片）
 _BUILTIN: List[Dict[str, Any]] = [
     {
         "id": "deepseek",
@@ -157,11 +168,11 @@ def _raw() -> dict:
 
 
 def _migrate(old: dict) -> dict:
-    """旧格式（扁平）→ 新格式（models 列表）。"""
+    """旧格式（扁平）→ 新格式（models 列表）。只迁移旧配置实际使用的模型条目，不再注入默认内置卡片。"""
     provider = str(old.get("provider") or "deepseek").strip() or "deepseek"
     if provider not in _BUILTIN_IDS:
         provider = "custom"
-    # 取内置或自定义模板
+    # 取内置或自定义模板（内置模板仅作迁移起点，不自动追加其他默认条目）
     if provider in _BUILTIN_IDS:
         template = dict(next(m for m in _BUILTIN if m["id"] == provider))
     else:
@@ -175,20 +186,11 @@ def _migrate(old: dict) -> dict:
     for key in _MODEL_FIELD_DEFAULTS:
         if key in old:
             template[key] = old[key]
-    models = [dict(m) for m in _BUILTIN]
-    # 如果 provider 是内置的，更新对应条目的字段
-    for m in models:
-        if m["id"] == provider:
-            for key in _MODEL_FIELD_DEFAULTS:
-                if key in old:
-                    m[key] = old[key]
-    # 如果 provider 是 custom，追加自定义条目
-    if provider not in _BUILTIN_IDS:
-        models.append(template)
     return {
-        "enabled": old.get("enabled", False),
-        "active_id": provider if provider in _BUILTIN_IDS else "custom_default",
-        "models": models,
+        "enabled": old.get("enabled", True),
+        "active_id": template["id"],
+        "vendors": [],
+        "models": [template],
     }
 
 
@@ -197,15 +199,11 @@ def _load_all() -> dict:
     raw = _raw()
     if "models" in raw and isinstance(raw.get("models"), list):
         data = dict(raw)
-        # 确保内置条目始终存在
-        existing_ids = {m.get("id") for m in data["models"] if isinstance(m, dict)}
-        for b in _BUILTIN:
-            if b["id"] not in existing_ids:
-                data["models"].append(dict(b))
+        # 不再自动补内置默认条目；模型列表可以为空
         if "active_id" not in data:
-            data["active_id"] = data["models"][0]["id"] if data["models"] else "deepseek"
+            data["active_id"] = data["models"][0]["id"] if data["models"] else ""
         if "enabled" not in data:
-            data["enabled"] = False
+            data["enabled"] = True
         # 旧版本配置：只补内存默认值，保存时自然落盘，不做强制迁移
         for m in data["models"]:
             if not isinstance(m, dict):
@@ -215,13 +213,32 @@ def _load_all() -> dict:
             m["display_name"] = str(m.get("display_name") or "")
             if m.get("protocol") not in _API_PROTOCOLS:
                 m["protocol"] = "chat_completions"
+        # vendors 集合（独立供应商实体；补默认值 + 清理非 dict 条目）
+        vendors = data.get("vendors")
+        if not isinstance(vendors, list):
+            vendors = []
+            data["vendors"] = vendors
+        for v in list(vendors):
+            if not isinstance(v, dict):
+                vendors.remove(v)
+                continue
+            v["id"] = str(v.get("id") or uuid.uuid4().hex[:12])
+            for key, default in _VENDOR_FIELD_DEFAULTS.items():
+                v.setdefault(key, default)
+            v["name"] = str(v.get("name") or "")
+            if str(v.get("provider") or "custom") not in ("deepseek", "openai", "custom"):
+                v["provider"] = "custom"
+            if str(v.get("protocol") or "") not in _API_PROTOCOLS:
+                v["protocol"] = "chat_completions"
         return data
     # 旧格式迁移
     if not raw:
+        # 无任何配置：空模型列表，不预置默认供应商/模型
         return {
-            "enabled": False,
-            "active_id": "deepseek",
-            "models": [dict(m) for m in _BUILTIN],
+            "enabled": True,
+            "active_id": "",
+            "vendors": [],
+            "models": [],
         }
     return _migrate(raw)
 
@@ -237,6 +254,22 @@ def _find_model(data: dict, model_id: str) -> dict | None:
     return None
 
 
+def _find_vendor(data: dict, vendor_id: str) -> dict | None:
+    for v in data.get("vendors") or []:
+        if isinstance(v, dict) and str(v.get("id") or "") == vendor_id:
+            return v
+    return None
+
+
+def _coerce_vendor(key: str, value: Any) -> Any:
+    """校验/收敛供应商字段；name 截断 80 字符，其余走模型字段同款校验。"""
+    if key not in _VENDOR_FIELD_DEFAULTS:
+        raise LLMError("LLM_INVALID", f"未知供应商配置项 {key}")
+    if key == "name":
+        return str(value or "").strip()[:80]
+    return _coerce(key, str(value))
+
+
 def _get_active(data: dict) -> dict:
     active_id = str(data.get("active_id") or "")
     m = _find_model(data, active_id)
@@ -246,7 +279,8 @@ def _get_active(data: dict) -> dict:
     models = data.get("models") or []
     if models:
         return models[0]
-    return dict(_BUILTIN[0])
+    # 无模型条目：返回空配置（model 为空），调用方按 LLM_NO_MODEL 处理
+    return {**_MODEL_FIELD_DEFAULTS, "id": "", "name": "", "provider": "custom"}
 
 
 # ── 公开 API（保持旧接口兼容）─────────────────────────────────────────
@@ -256,8 +290,8 @@ def get_config() -> dict:
     data = _load_all()
     m = _get_active(data)
     out: Dict[str, Any] = {k: m.get(k, _MODEL_FIELD_DEFAULTS.get(k, "")) for k in _MODEL_FIELD_DEFAULTS}
-    out["enabled"] = data.get("enabled", False)
-    out["provider"] = m.get("provider", "deepseek")
+    out["enabled"] = data.get("enabled", True)
+    out["provider"] = m.get("provider") or "custom"
     out["id"] = m.get("id", "")
     out["name"] = m.get("name", "")
     out["display_name"] = str(m.get("display_name") or "")
@@ -351,7 +385,13 @@ def save_config(patch: dict) -> dict:
         raise LLMError("LLM_INVALID", "config 必须为非空对象")
     with _WRITE_GUARD:
         data = _load_all()
-        m = _get_active(data)
+        if not data.get("models"):
+            # 无模型条目：创建自定义条目承接保存（不再预置内置模型）
+            m = {**_MODEL_FIELD_DEFAULTS, "id": "custom_default", "name": "Custom Model", "provider": "custom"}
+            data["models"].append(m)
+            data["active_id"] = m["id"]
+        else:
+            m = _get_active(data)
         for k, v in patch.items():
             if k == "enabled":
                 data["enabled"] = bool(v)
@@ -364,11 +404,12 @@ def save_config(patch: dict) -> dict:
 # ── 多模型 API ──────────────────────────────────────────────────────
 
 def list_all() -> dict:
-    """返回所有模型 + 全局设置。"""
+    """返回所有模型 + 供应商集合 + 全局设置。"""
     data = _load_all()
     return {
-        "enabled": data.get("enabled", False),
+        "enabled": data.get("enabled", True),
         "active_id": data.get("active_id", ""),
+        "vendors": [dict(v) for v in data.get("vendors") or [] if isinstance(v, dict)],
         "models": [dict(m) for m in data.get("models") or [] if isinstance(m, dict)],
     }
 
@@ -392,6 +433,8 @@ def _construct_model(entry: dict) -> tuple[str, dict]:
         "model": _coerce("model", str(entry.get("model") or name)),
         "display_name": _coerce("display_name", str(entry.get("display_name") or "")),
         "vendor_name": _coerce("vendor_name", str(entry.get("vendor_name") or "")),
+        # 归属供应商（可选）；供应商删除后此值会被后端清空，模型本身保留
+        "vendor_id": str(entry.get("vendor_id") or "").strip(),
         "temperature": _coerce("temperature", entry.get("temperature", 0.7)),
         "max_tokens": _coerce("max_tokens", entry.get("max_tokens", 4096)),
         "max_input_tokens": _coerce("max_input_tokens", entry.get("max_input_tokens", 0)),
@@ -448,6 +491,65 @@ def add_models_batch(entries: list) -> dict:
     return out
 
 
+def vendor_add(entry: dict) -> dict:
+    """新增一个供应商卡片（可 0 个模型），返回完整模型 + 供应商列表。"""
+    if not isinstance(entry, dict):
+        raise LLMError("LLM_INVALID", "vendor 必须为对象")
+    vendor_id = str(entry.get("id") or uuid.uuid4().hex[:12]).strip()
+    with _WRITE_GUARD:
+        data = _load_all()
+        if _find_vendor(data, vendor_id):
+            raise LLMError("LLM_ID_EXISTS", f"供应商 ID {vendor_id} 已存在")
+        vendors = data.setdefault("vendors", [])
+        vendors.append({
+            "id": vendor_id,
+            "name": _coerce_vendor("name", str(entry.get("name") or "")),
+            "provider": _coerce_vendor("provider", str(entry.get("provider") or "custom")),
+            "protocol": _coerce_vendor("protocol", str(entry.get("protocol") or "chat_completions")),
+            "base_url": _coerce_vendor("base_url", str(entry.get("base_url") or "")),
+            "api_key": _coerce_vendor("api_key", str(entry.get("api_key") or "")),
+        })
+        _save_all(data)
+    return list_all()
+
+
+def vendor_update(vendor_id: str, patch: dict) -> dict:
+    """更新供应商字段；连接字段（Base URL/API Key/服务商/协议）同步下推给其下模型，
+    保证 get_config（按激活模型取连接参数）行为一致。"""
+    if not isinstance(patch, dict) or not patch:
+        raise LLMError("LLM_INVALID", "patch 必须为非空对象")
+    with _WRITE_GUARD:
+        data = _load_all()
+        v = _find_vendor(data, vendor_id)
+        if not v:
+            raise LLMError("VENDOR_NOT_FOUND", f"供应商 {vendor_id} 不存在")
+        for k, val in patch.items():
+            v[str(k)] = _coerce_vendor(str(k), val)
+        # 连接字段下推给该供应商下的模型
+        for m in data.get("models") or []:
+            if isinstance(m, dict) and str(m.get("vendor_id") or "") == vendor_id:
+                for k in ("provider", "base_url", "api_key", "protocol"):
+                    m[k] = v.get(k, _MODEL_FIELD_DEFAULTS.get(k, ""))
+        _save_all(data)
+    return list_all()
+
+
+def vendor_remove(vendor_id: str) -> dict:
+    """删除供应商卡片；其下模型保留，vendor_id 清空后回落 Base URL 兜底分组。"""
+    with _WRITE_GUARD:
+        data = _load_all()
+        if not _find_vendor(data, vendor_id):
+            raise LLMError("VENDOR_NOT_FOUND", f"供应商 {vendor_id} 不存在")
+        data["vendors"] = [
+            v for v in data.get("vendors") or [] if str(v.get("id") or "") != vendor_id
+        ]
+        for m in data.get("models") or []:
+            if isinstance(m, dict) and str(m.get("vendor_id") or "") == vendor_id:
+                m["vendor_id"] = ""
+        _save_all(data)
+    return list_all()
+
+
 def update_model(model_id: str, patch: dict) -> dict:
     """更新指定模型的配置，返回完整模型列表。"""
     if not isinstance(patch, dict) or not patch:
@@ -464,17 +566,15 @@ def update_model(model_id: str, patch: dict) -> dict:
 
 
 def remove_model(model_id: str) -> dict:
-    """删除指定模型（内置模型不可删除），返回完整模型列表。"""
-    if model_id in _BUILTIN_IDS:
-        raise LLMError("LLM_NOT_DELETABLE", "内置模型不可删除")
+    """删除指定模型（含原内置 deepseek / openai 条目，均可删除），返回完整模型列表。"""
     with _WRITE_GUARD:
         data = _load_all()
         if not _find_model(data, model_id):
             raise LLMError("LLM_NOT_FOUND", f"模型 {model_id} 不存在")
         data["models"] = [m for m in data.get("models") or [] if m.get("id") != model_id]
-        # 如果删除的是激活模型，切到第一个
+        # 如果删除的是激活模型，切到第一个（列表为空则清空激活）
         if data.get("active_id") == model_id:
-            data["active_id"] = data["models"][0]["id"] if data["models"] else "deepseek"
+            data["active_id"] = data["models"][0]["id"] if data["models"] else ""
         _save_all(data)
     return list_all()
 
@@ -486,17 +586,6 @@ def set_active(model_id: str) -> dict:
         if not _find_model(data, model_id):
             raise LLMError("LLM_NOT_FOUND", f"模型 {model_id} 不存在")
         data["active_id"] = model_id
-        _save_all(data)
-    return list_all()
-
-
-def set_enabled(enabled: bool) -> dict:
-    """设置全局 AI 能力开关，返回完整模型列表。"""
-    if not isinstance(enabled, bool):
-        raise LLMError("LLM_INVALID", "enabled 需要布尔值")
-    with _WRITE_GUARD:
-        data = _load_all()
-        data["enabled"] = enabled
         _save_all(data)
     return list_all()
 
