@@ -666,10 +666,10 @@ function normalizeDoc(raw: unknown): AgentDoc {
     reasoning_effort: String(data.reasoning_effort ?? ""),
     model_override: String(data.model_override ?? ""),
     mode: String(data.mode ?? "manual") === "auto" ? "auto" : "manual",
-    max_steps: Number(data.max_steps ?? 20),
+    max_steps: Number(data.max_steps ?? 50),
     // 缺省开：旧档案无该字段时按 true 处理（与后端 _normalize 缺省一致）
     auto_memory: data.auto_memory === undefined ? true : data.auto_memory === true,
-    timeout: Number(data.timeout ?? 60),
+    timeout: Number(data.timeout ?? 600),
     tools: list(data.tools),
     tool_params: (data.tool_params && typeof data.tool_params === "object"
       ? data.tool_params as Record<string, Record<string, unknown>>
@@ -2194,7 +2194,7 @@ export function AgentDetailPage() {
     // 否则客户端会先于后端放弃，误报「cmd agent.chat timeout」并留下仍在跑的后台任务。
     const rpcTimeoutMs = Math.max(
       600_000,
-      (Math.max(1, Number(doc.timeout) || 60) + 660) * 1000,
+      (Math.max(1, Number(doc.timeout) || 600) + 660) * 1000,
     );
     streamBufferRef.current = "";
     streamStatusRef.current = "";

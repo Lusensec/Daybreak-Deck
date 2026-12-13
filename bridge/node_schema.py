@@ -12,6 +12,27 @@ from pathlib import Path
 
 _CATEGORIES = ("preferred", "system", "tool", "ai", "browser")
 
+# ---- 内置工具清单（Agent 档案 / 工作流 Agent 节点的默认勾选）----
+# 与 agent_service._BUILTIN_TOOLS 注册表对账（tests/test_node_schema.py）：
+# 注册表里的每个 builtin 必须出现在 DEFAULT 或 OPTIONAL 两份之一，新增工具漏登记即测试红。
+#
+# 默认勾选：读取/查询与通用执行类（手动审批策略下无逐次确认打扰）
+_BUILTIN_DEFAULT_TOOLS = [
+    "builtin:run_command",
+    "builtin:read_file",
+    "builtin:write_file",
+    "builtin:list_files",
+    "builtin:http_request",
+]
+# 可选工具：新建 Agent 默认不勾选，按需在白名单显式开启（有意排除，非遗漏）：
+#  - save_memory：记忆默认走 auto_memory 自动沉淀；且其在手动审批策略下每次调用都要弹窗确认
+#  - pick_file：弹原生文件选择对话框的交互型工具，默认不带、需要时再开
+_BUILTIN_OPTIONAL_TOOLS = [
+    "builtin:save_memory",
+    "builtin:pick_file",
+]
+
+
 # 节点顺序同时决定前端添加面板的展示顺序。
 NODE_SCHEMA: list[dict] = [
     {
@@ -26,8 +47,7 @@ NODE_SCHEMA: list[dict] = [
             "temperature": 0.7, "max_tokens": 65536, "max_input_tokens": 456704,
             "reasoning_effort": "", "max_steps": 20, "timeout": 300, "tool_params": {},
             "tools": [
-                "builtin:run_command", "builtin:read_file", "builtin:write_file",
-                "builtin:list_files", "builtin:http_request",
+                *_BUILTIN_DEFAULT_TOOLS,
                 "browser:browser_open", "browser:browser_wait", "browser:browser_click",
                 "browser:browser_input", "browser:browser_extract", "browser:browser_js",
                 "browser:browser_screenshot",

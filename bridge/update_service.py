@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.88"
+APP_VERSION = "3.1.89"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.89":
+"""
+Agent 档案默认预算放宽（max_steps 20→50 / timeout 60s→600s）与内置工具清单注册表化：
+1、新建 Agent 档案默认 max_steps 20→50、默认 timeout 60s→600s（旧档案已存值不受影响；前端 normalizeDoc / rpcTimeoutMs 兜底同步为 50 / 600，档案内仍可单独调小）
+2、node_schema 内置工具清单注册表化：_BUILTIN_DEFAULT_TOOLS（读取/查询与通用执行 5 件默认勾选）与 _BUILTIN_OPTIONAL_TOOLS（save_memory 走 auto_memory 自动沉淀且手动审批下逐次弹窗、pick_file 为交互型工具，均有意默认不勾）拆分命名，与 agent_service._BUILTIN_TOOLS 注册表对账单测——新增工具漏登记即测试红
+""",
     "v3.1.88":
 """
 跨窗口跳转 window.navigate 与 Agent 子窗口体验完善（只读横幅 / AI 结果内联预览）：

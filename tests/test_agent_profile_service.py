@@ -47,7 +47,8 @@ def test_create_and_get_defaults(iso_root):
     assert doc["revision"] == 1
     assert "builtin:read_file" in doc["tools"]
     assert doc["temperature"] == 0.7
-    assert doc["max_steps"] == 20
+    assert doc["max_steps"] == 50
+    assert doc["timeout"] == 600.0
     # 定义不保存模型密钥
     assert "model" not in doc and "api_key" not in doc
 
