@@ -35,6 +35,8 @@
 .mem-mgr__sec {
   display: flex;
   flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
   gap: 6px;
   padding: 14px;
   border: 1px solid var(--border);
@@ -115,6 +117,8 @@
 
 .mem-mgr__text {
   width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -123,7 +127,7 @@
   font-size: 13px;
   line-height: 1.7;
   font-family: var(--font-ui);
-  resize: vertical;
+  resize: none;
   outline: none;
 }
 .mem-mgr__text:focus {

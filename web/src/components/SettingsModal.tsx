@@ -21,7 +21,7 @@ import "./SettingsModal.css";
 
 export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "memory" | "update";
 
-const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins", "memory"]);
+const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins", "memory", "tools", "update"]);
 
 type LlmConfig = {
   provider: string;

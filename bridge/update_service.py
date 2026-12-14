@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.94"
+APP_VERSION = "3.1.95"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.95":
+"""
+设置页体验精修（填充式全屏 + LLM 模型卡片白底统一）：
+1、FILL_TABS 扩展 tools / update：工具管理与更新检查页在填充模式下撑满全屏（mgmt-table 内部滚动、嵌入记忆面板同步拉伸），消除下方固定留白
+2、LLM 模型卡片 / 模型选择器统一白底深字（.model-card、.model-picker 去 CSS 变量改固定配色，卡片内 input/select/textarea 同步白底），嵌入模式下视觉一致
+3、记忆面板嵌入模式：.mem-mgr__sec / .mem-mgr__text flex 拉伸、textarea 禁手动 resize 随容器；插件库侧栏「已配置」列表紧凑左对齐
+""",
     "v3.1.94":
 """
 知识库「追加导入 + 文件写回 + 目录树浏览」与浏览器工具超时分级：

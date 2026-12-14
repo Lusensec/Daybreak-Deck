@@ -3270,6 +3270,9 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-pluginlib__nav:hover { background: var(--panel); color: var(--text); }
 .wf-pluginlib__nav.is-active { background: var(--accent-lo); color: var(--accent); }
+/* 侧栏「已配置」列表贴左：名称 + 徽标紧凑左对齐，消除 space-between 造成的居中观感 */
+.wf-pluginlib__side .wf-pluginlib__nav { justify-content: flex-start; }
+.wf-pluginlib__side .wf-pluginlib__nav > span { flex: 0 1 auto; }
 .wf-pluginlib__main {
   display: flex; flex-direction: column; flex: 1; min-width: 0;
   padding: 12px 14px 8px;
