@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.98"
+APP_VERSION = "3.1.99"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.99":
+"""
+Agent 悬浮面板重构为原生 detach 子窗口（替换 v3.1.98 页内浮动面板）：
+1、悬浮按钮改走既有 detach 链路：detachToFloat({kind:"agent", target:id}) 弹出原生子窗口（默认 640x480），位置/大小由 detachStore（detached["agent::id"]）记忆；页内 500+ 行浮动面板逻辑（floatMode/floatRect/八向拉伸/几何 clamp）与 256 行配套 CSS 全部移除
+2、已 detach 的 Agent 悬浮按钮状态联动（detached 键存在时高亮）
+""",
     "v3.1.98":
 """
 Agent 页「浮动模式」：设置+对话合成悬浮面板：

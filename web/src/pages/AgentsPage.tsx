@@ -38,6 +38,8 @@ import {
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import { ProfileManager, type BrowserProfile } from "../features/browser/ProfileManager";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
+import { detachToFloat } from "../features/floating/floatClient";
+import { useDetachStore } from "../features/floating/detachStore";
 import {
   useLiveRun, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
 } from "../features/agent/liveRun";
@@ -1293,155 +1295,41 @@ export function AgentDetailPage() {
     setSidebarResizing(false);
   }
 
-  // 浮动模式：设置+对话合成悬浮面板，工作区铺满（agents.floatMode / floatRect 持久化）
-  const [floatMode, setFloatMode] = useState(() => localStorage.getItem("agents.floatMode") === "1");
-  // 面板几何：{x, y} = 相对默认右上停靠的偏移，w = 宽，h = 高（null 表示贴底撑满）
-  // 面板 CSS：absolute，top: 10+y、right: 10+x、width: w、h 为 null 时 bottom: 10
-  const [floatRect, setFloatRect] = useState<{ x: number; y: number; w: number; h: number | null }>(() => {
-    try {
-      const s = JSON.parse(localStorage.getItem("agents.floatRect") ?? "null");
-      if (s && typeof s.x === "number" && typeof s.y === "number" && typeof s.w === "number") {
-        return {
-          x: s.x,
-          y: s.y,
-          w: s.w,
-          h: typeof s.h === "number" ? s.h : null,
-        };
-      }
-    } catch { /* 隐私模式下 localStorage 不可用或解析失败，回退默认值 */ }
-    return { x: 0, y: 0, w: 640, h: null };
-  });
-  const [floatResizing, setFloatResizing] = useState(false); // 拖拽/调宽中，挂起原生 WebView2
-  const floatRootRef = useRef<HTMLDivElement>(null); // agents-detail__body（clamp 参照容器）
-  const floatRectRef = useRef(floatRect);             // 拖拽中跟踪最新值
+  // 悬浮按钮：调既有 detach 链路弹出原生子窗口（kind=agent, target=id, 默认 640x480）；
+  // 主窗口该 Agent 路由自动进入 AgentDetailGate「已脱离」占位，子窗口关闭后恢复完整详情页。
+  // 子窗口位置/大小由 detachStore（detached["agent::id"].{x,y,w,h}）记忆，不再走 agents.floatMode / floatRect
+  const agentFloatKey = `agent::${id}`;
+  const isFloatDetached = useDetachStore((s) => agentFloatKey !== "" && agentFloatKey in s.detached);
 
-  // 落盘 helper：松手/双击时更新上述 localStorage 键（与 agents.configWidth 的现有写法同源）
-  const persistFloatMode = (v: boolean) => {
-    try { localStorage.setItem("agents.floatMode", v ? "1" : "0"); } catch { /* ignore */ }
-  };
-  const persistFloatRect = (r: { x: number; y: number; w: number; h: number | null }) => {
-    try { localStorage.setItem("agents.floatRect", JSON.stringify(r)); } catch { /* ignore */ }
-  };
-
-  // 计算面板几何 clamp 边界：maxW/maxH（容器 - 20 默认边距），x/y 合法区间（4px 安全边距）
-  const floatClamp = () => {
-    const root = floatRootRef.current;
-    if (!root) return null;
-    const r = root.getBoundingClientRect();
-    const cur = floatRectRef.current;
-    const minW = configCollapsed ? 320 : configWidth + 320; // 展开态对话列保底 320，面板最小宽 = 设置列宽 + 320；折叠后允许收窄到 320
-    const maxW = Math.max(minW, r.width - 20);
-    const maxH = Math.max(320, r.height - 20);
-    const w = Math.min(maxW, Math.max(minW, cur.w));
-    const h = cur.h == null ? maxH : Math.min(maxH, Math.max(320, cur.h));
-    // 设置列最大宽：面板宽 - 对话列保底 320（下限 200，区间退化时不可拖）
-    const maxCfgW = Math.max(200, w - 320);
-    // 面板不越出容器（4px 安全边距）：right 锚定下 右缘 = 容器右 - (10+x)、下缘 = 10+y+h
-    const xMin = -6;                       // 面板右缘距容器右缘 ≥ 4px
-    const xMax = r.width - 10 - w - 4;     // 面板左缘距容器左缘 ≥ 4px
-    const yMin = -6;                       // 面板上缘距容器上缘 ≥ 4px
-    const yMax = r.height - 10 - h - 4;    // 面板下缘距容器下缘 ≥ 4px
-    return { maxW, maxH, w, h, minW, maxCfgW, xMin, xMax, yMin, yMax };
-  };
-
-  // 面板头部拖动（offset）：照搬 AgentChatPanel.startMove，参照容器换成 floatRootRef.current
-  // 注意 right 锚定模型：右移 = 右缘距容器右缘变近 = x 减小（旧 transform 模型是 x 增大）
-  function startFloatMove(e: ReactPointerEvent<HTMLElement>) {
-    if ((e.target as HTMLElement).closest("button, input, textarea, a")) return; // 头部内有按钮不触发
-    e.preventDefault();
-    const panel = (e.currentTarget as HTMLElement).closest(".agents-float__panel") as HTMLElement | null;
-    if (!panel || !floatRootRef.current) return;
-    const c = floatClamp();
-    if (!c) return;
-    const startX = e.clientX, startY = e.clientY;
-    const base = floatRectRef.current;
-    document.body.classList.add("agents-moving");
-    setFloatResizing(true); // 挂起原生 WebView2
-    const onMove = (ev: PointerEvent) => {
-      const next = {
-        ...base,
-        x: Math.min(c.xMax, Math.max(c.xMin, base.x - (ev.clientX - startX))),
-        y: Math.min(c.yMax, Math.max(c.yMin, base.y + (ev.clientY - startY))),
-      };
-      floatRectRef.current = next;
-      setFloatRect(next);
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      document.body.classList.remove("agents-moving");
-      setFloatResizing(false);
-      persistFloatRect(floatRectRef.current);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+  async function openFloatWindow() {
+    const vw = window.innerWidth;
+    const x = Math.round(vw * 0.5); // 主窗口视口中心附近
+    const y = 100;
+    const ok = await detachToFloat({
+      key: agentFloatKey,
+      label: doc?.name || "Agent",
+      kind: "agent",
+      menu: "",
+      nav: "",
+      x, y,
+      width: 640,
+      height: 480,
+      target: id,
+    });
+    if (!ok) toast.err("原生子窗口不可用（非窗口模式）");
   }
 
-  // 八向拉伸：dir ∈ left/right/top/bottom/topleft/topright/bottomleft/bottomright
-  // 面板为 right 锚定（right: 10+x）：调 w 时同步平移 x/y 保持被拖的屏幕边/角不动
-  function startFloatResize(e: ReactPointerEvent<HTMLDivElement>, dir: "left" | "right" | "top" | "bottom" | "topleft" | "topright" | "bottomleft" | "bottomright") {
-    e.preventDefault();
-    const c = floatClamp();
-    const cur = floatRectRef.current;
-    if (!c || !floatRootRef.current) return;
-    const startX = e.clientX, startY = e.clientY;
-    const startW = c.w;
-    const startH = c.h; // h 为 null 时已由 floatClamp 物化为撑满值
-    const { maxW, maxH, minW, xMin, xMax, yMin, yMax } = c;
-    const hasLeft = dir === "left" || dir === "topleft" || dir === "bottomleft";
-    const hasRight = dir === "right" || dir === "topright" || dir === "bottomright";
-    const hasTop = dir === "top" || dir === "topleft" || dir === "topright";
-    const hasBottom = dir === "bottom" || dir === "bottomleft" || dir === "bottomright";
-    document.body.classList.add("agents-resizing");
-    setFloatResizing(true); // 挂起原生 WebView2
-    // 拖拽中指针可能离开把手，body 光标跟随方向
-    document.body.style.cursor =
-      dir === "top" || dir === "bottom" ? "row-resize"
-      : dir === "topleft" || dir === "bottomright" ? "nwse-resize"
-      : dir === "topright" || dir === "bottomleft" ? "nesw-resize"
-      : "col-resize";
-    const onMove = (ev: PointerEvent) => {
-      const dX = ev.clientX - startX;
-      const dY = ev.clientY - startY;
-      let w = startW;
-      let h = startH;
-      let x = cur.x;
-      let y = cur.y;
-      if (hasLeft) w = Math.min(maxW, Math.max(minW, startW - dX));      // 向左拖变宽
-      if (hasRight) w = Math.min(maxW, Math.max(minW, startW + dX));    // 向右拖变宽
-      if (hasTop) h = Math.min(maxH, Math.max(320, startH - dY));      // 上缘下拖变矮（下缘不动）
-      if (hasBottom) h = Math.min(maxH, Math.max(320, startH + dY));   // 下缘下拖变高（上缘不动）
-      // 保持被拖的屏幕右缘/上缘位置：右缘随 w 联动平移 x，上缘随 h 联动平移 y
-      if (hasRight) x -= w - startW;
-      if (hasTop) y += startH - h;
-      x = Math.min(xMax, Math.max(xMin, x)); // 夹回合法区间
-      y = Math.min(yMax, Math.max(yMin, y));
-      const next = { x, y, w, h };
-      floatRectRef.current = next;
-      setFloatRect(next);
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      document.body.classList.remove("agents-resizing");
-      document.body.style.cursor = "";
-      setFloatResizing(false);
-      persistFloatRect(floatRectRef.current);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  }
-
-  // 面板头部与设置/对话列之间的分隔条拖拽：实时改 configWidth（设置列宽），对话列自动填满剩余
-  // 钳制区间 [200, 面板w - 320]（对话列保底 320；面板过窄时区间退化不可拖）；
-  // 松手后由既有 agents.configWidth effect 落盘，无需自写
+  // 设置/对话列之间的分隔条：子窗口（.float-shell__body--page）内无既有 .agents-detail__divider，
+  // 用 startFloatDividerDrag 直接读容器宽做 clamp；主窗口走 onDividerDown/Move/Up（Pointer Events + 既有 body.agents-resizing）
   function startFloatDividerDrag(e: ReactPointerEvent<HTMLDivElement>) {
     e.preventDefault();
-    const c = floatClamp();
-    const maxCfg = c ? Math.max(200, c.w - 320) : Infinity;
+    const container =
+      document.querySelector(".float-shell__body--page") ??
+      document.querySelector(".agents-detail__body");
+    const panelW = container ? container.getBoundingClientRect().width : 1200;
+    const maxCfg = Math.max(200, panelW - 320);
     const startW = configWidth;
     document.body.classList.add("agents-resizing");
-    setFloatResizing(true); // 挂起原生 WebView2
     document.body.style.cursor = "col-resize";
     const onMove = (ev: PointerEvent) => {
       const dX = ev.clientX - e.clientX;
@@ -1452,85 +1340,10 @@ export function AgentDetailPage() {
       window.removeEventListener("pointerup", onUp);
       document.body.classList.remove("agents-resizing");
       document.body.style.cursor = "";
-      setFloatResizing(false);
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   }
-
-  // 双击面板标题行：复位默认位置（右上停靠）、宽度 640、贴底撑满，覆盖记忆值；设置列宽同步复位默认
-  function resetFloatPanel() {
-    const base = { x: 0, y: 0, w: 640, h: null as number | null };
-    floatRectRef.current = base;
-    setFloatRect(base);
-    persistFloatRect(base);
-    setConfigWidth(430);
-  }
-
-  // 展开/折叠设置区时联动面板几何（仅浮动模式）：
-  // right 锚定下右缘屏幕位置 = 容器宽 - (10 + x)，与 w 无关——x 不动右缘即不动
-  // 折叠按当前设置列宽（configWidth）收窄、展开对称扩展，保证展开/折叠不改对话列宽度
-  function adjustFloatForSettings(nextCollapsed: boolean) {
-    if (!floatMode) return;
-    const c = floatClamp();
-    if (!c) return;
-    const cur = floatRectRef.current;
-    const w = nextCollapsed ? Math.max(320, cur.w - configWidth) : Math.min(c.maxW, cur.w + configWidth);
-    const next = { ...cur, w };
-    floatRectRef.current = next;
-    setFloatRect(next);
-    persistFloatRect(next);
-  }
-
-  // 切换浮动模式：开启/关闭 + 落盘
-  function toggleFloatMode() {
-    const next = !floatMode;
-    setFloatMode(next);
-    persistFloatMode(next);
-  }
-
-  // 窗口 resize / ResizeObserver 越界夹回（照搬 AgentChatPanel L564-L590 结构）
-  useEffect(() => {
-    if (!floatMode) return;
-    let raf = 0;
-    const apply = () => {
-      window.cancelAnimationFrame(raf);
-      raf = window.requestAnimationFrame(() => {
-        const root = floatRootRef.current;
-        if (!root) return;
-        const c = floatClamp();
-        if (!c) return;
-        const cur = floatRectRef.current;
-        const next = {
-          x: Math.min(c.xMax, Math.max(c.xMin, cur.x)),
-          y: Math.min(c.yMax, Math.max(c.yMin, cur.y)),
-          w: c.w,
-          h: c.h,
-        };
-        if (next.x === cur.x && next.y === cur.y && next.w === cur.w && next.h === cur.h) return;
-        floatRectRef.current = next;
-        setFloatRect(next);
-        // 面板收窄后同步夹设置列宽：configWidth ≤ 面板w - 320（下限 200，区间退化时取 200）
-        setConfigWidth((v) => (v > next.w - 320 ? Math.max(200, next.w - 320) : v));
-        persistFloatRect(next);
-      });
-    };
-    apply();
-    window.addEventListener("resize", apply);
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(apply) : null;
-    if (ro && floatRootRef.current) ro.observe(floatRootRef.current);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener("resize", apply);
-      ro?.disconnect();
-    };
-  }, [floatMode, configCollapsed]);
-
-  // 卸载时清理 body class
-  useEffect(() => () => {
-    document.body.classList.remove("agents-moving");
-    document.body.classList.remove("agents-resizing");
-  }, []);
 
   const skills = useSkillStore((s) => s.skills);
   const skillsLoading = useSkillStore((s) => s.loading);
@@ -3213,79 +3026,9 @@ export function AgentDetailPage() {
         document.body,
       ) : null}
       {profileMgrOpen ? <ProfileManager onClose={() => setProfileMgrOpen(false)} /> : null}
-      <div className={"agents-detail__body" + (floatMode ? " agents-detail__body--float" : "")} ref={floatRootRef}>
-        {floatMode ? (
-          <>
-            {/* 底层：工作区铺满（浮动模式下工作区强制存在） */}
-            <div className="agents-float__workspace">
-              <AgentSidebar
-                width={99999}
-                agentId={id}
-                workspace={doc.workspace}
-                suspended={historyOpen || usageOpen || sidebarResizing || floatResizing}
-                onClose={() => {}}
-              />
-            </div>
-            {/* 顶层：设置+对话悬浮面板（几何由 floatRect 驱动：top/right/width/height 或 bottom） */}
-            <div
-              className="agents-float__panel"
-              style={{
-                top: 10 + floatRect.y,
-                right: 10 + floatRect.x,
-                width: floatRect.w,
-                height: floatRect.h ?? undefined,
-                bottom: floatRect.h == null ? 10 : undefined,
-              }}
-            >
-              {/* 八向拉伸把手：边 7px 命中区 + 角 12x12（左缘既有 + 新增 7 个） */}
-              <div
-                className="agents-float__resizer agents-float__rs--left"
-                title="拖动调整宽度"
-                onPointerDown={(e) => startFloatResize(e, "left")}
-              >
-                <span className="agents-float__grip" />
-              </div>
-              <div
-                className="agents-float__resizer agents-float__rs--top"
-                title="拖动调整高度"
-                onPointerDown={(e) => startFloatResize(e, "top")}
-              />
-              <div
-                className="agents-float__resizer agents-float__rs--right"
-                title="拖动调整宽度"
-                onPointerDown={(e) => startFloatResize(e, "right")}
-              />
-              <div
-                className="agents-float__resizer agents-float__rs--bottom"
-                title="拖动调整高度"
-                onPointerDown={(e) => startFloatResize(e, "bottom")}
-              />
-              <div
-                className="agents-float__resizer agents-float__rs--topleft"
-                title="拖动调整大小"
-                onPointerDown={(e) => startFloatResize(e, "topleft")}
-              />
-              <div
-                className="agents-float__resizer agents-float__rs--topright"
-                title="拖动调整大小"
-                onPointerDown={(e) => startFloatResize(e, "topright")}
-              />
-              <div
-                className="agents-float__resizer agents-float__rs--bottomleft"
-                title="拖动调整大小"
-                onPointerDown={(e) => startFloatResize(e, "bottomleft")}
-              />
-              <div
-                className="agents-float__resizer agents-float__rs--bottomright"
-                title="拖动调整大小"
-                onPointerDown={(e) => startFloatResize(e, "bottomright")}
-              />
-              <div
-                className="agents-float__settings"
-                style={configCollapsed ? { display: "none" } : { width: configWidth, flex: "0 0 auto" }}
-              >
-                {configCollapsed ? null : (
-        <div className="agents-detail__config">
+      <div className="agents-detail__body">
+        {configCollapsed ? null : (
+        <div className="agents-detail__config" style={{ width: configWidth }}>
           {debugMode ? (
             <div className="agents-debug-banner">
               正在调试工作流「{debugWorkflowName || "未命名工作流"}」的 Agent 节点，使用独立调试会话；消息不会写入主会话。
@@ -3304,7 +3047,6 @@ export function AgentDetailPage() {
                 title="收起配置栏"
                 onClick={() => {
                   setConfigCollapsed(true);
-                  adjustFloatForSettings(true); // 浮动模式：面板向右收窄 280（左缘右移）
                 }}
               >
                 <ChevronLeft size={13} />
@@ -3965,37 +3707,32 @@ export function AgentDetailPage() {
           </section>
         </div>
                 )}
-              </div>
-              {!configCollapsed ? (
-                <div
-                  className="agents-float__divider"
-                  title="拖动调整设置列宽度"
-                  onPointerDown={startFloatDividerDrag}
-                >
-                  <span className="agents-float__divider-grip" />
-                </div>
-              ) : null}
-              <div
-                className="agents-float__chat"
-                style={{ flex: 1, minWidth: 0 }}
-              >
+
+        {/* 可拖拽分隔条：双击复位到 430px；折叠时与左栏一起隐藏 */}
+        {configCollapsed ? null : (
+        <div
+          className="agents-detail__divider"
+          role="separator"
+          aria-orientation="vertical"
+          title="拖拽调整左右宽度，双击复位"
+          onPointerDown={isFloatWindow ? startFloatDividerDrag : onDividerDown}
+          onPointerMove={isFloatWindow ? undefined : onDividerMove}
+          onPointerUp={isFloatWindow ? undefined : onDividerUp}
+          onPointerCancel={isFloatWindow ? undefined : onDividerUp}
+          onDoubleClick={() => setConfigWidth(430)}
+        >
+          <span className="agents-detail__divider-grip" />
+        </div>
+        )}
+
         <div className="agents-detail__chat">
-          {/* 浮动模式：头部行是面板拖拽把手（内部按钮经 startFloatMove 的 target 检查跳过）；
-              双击标题复位位置/宽度。不挂在对话列整体上，避免点消息/选词误触发 */}
-          <div
-            className="agents-chat__head"
-            onPointerDown={startFloatMove}
-            onDoubleClick={resetFloatPanel}
-          >
+          <div className="agents-chat__head">
             {configCollapsed ? (
               <button
                 type="button"
                 className="agents-config-collapse"
                 title="展开配置栏"
-                onClick={() => {
-                  setConfigCollapsed(false);
-                  adjustFloatForSettings(false); // 浮动模式：面板向左扩展 280（右缘不动）
-                }}
+                onClick={() => setConfigCollapsed(false)}
               >
                 <ChevronRight size={13} />
               </button>
@@ -4060,10 +3797,10 @@ export function AgentDetailPage() {
               </button>
               <button
                 type="button"
-                className={"wf-btn wf-btn--sm agents-float-toggle" + (floatMode ? " is-active" : "")}
-                onClick={toggleFloatMode}
+                className={"wf-btn wf-btn--sm agents-float-toggle" + (isFloatDetached ? " is-active" : "")}
+                onClick={() => void openFloatWindow()}
                 title="悬浮在工作区上方（工作区全铺）"
-                aria-pressed={floatMode}
+                aria-pressed={isFloatDetached}
               >
                 <Layers size={12} />
               </button>
@@ -4072,7 +3809,7 @@ export function AgentDetailPage() {
                 onClick={() => setSidebarOpen((cur) => !cur)}
                 title="侧边栏"
                 aria-pressed={sidebarOpen}
-                disabled={floatMode}
+                disabled={isFloatWindow}
               >
                 <PanelRight size={12} />
               </button>
@@ -4757,11 +4494,7 @@ export function AgentDetailPage() {
             </div>
           </div>
         </div>
-              </div>
-            </div>
-          </>
-        ) : (
-          <>
+
         {configCollapsed ? null : (
         <div className="agents-detail__config" style={{ width: configWidth }}>
           {debugMode ? (
@@ -5448,10 +5181,10 @@ export function AgentDetailPage() {
           role="separator"
           aria-orientation="vertical"
           title="拖拽调整左右宽度，双击复位"
-          onPointerDown={onDividerDown}
-          onPointerMove={onDividerMove}
-          onPointerUp={onDividerUp}
-          onPointerCancel={onDividerUp}
+          onPointerDown={isFloatWindow ? startFloatDividerDrag : onDividerDown}
+          onPointerMove={isFloatWindow ? undefined : onDividerMove}
+          onPointerUp={isFloatWindow ? undefined : onDividerUp}
+          onPointerCancel={isFloatWindow ? undefined : onDividerUp}
           onDoubleClick={() => setConfigWidth(430)}
         >
           <span className="agents-detail__divider-grip" />
@@ -5530,10 +5263,10 @@ export function AgentDetailPage() {
               </button>
               <button
                 type="button"
-                className={"wf-btn wf-btn--sm agents-float-toggle" + (floatMode ? " is-active" : "")}
-                onClick={toggleFloatMode}
+                className={"wf-btn wf-btn--sm agents-float-toggle" + (isFloatDetached ? " is-active" : "")}
+                onClick={() => void openFloatWindow()}
                 title="悬浮在工作区上方（工作区全铺）"
-                aria-pressed={floatMode}
+                aria-pressed={isFloatDetached}
               >
                 <Layers size={12} />
               </button>
@@ -5542,7 +5275,7 @@ export function AgentDetailPage() {
                 onClick={() => setSidebarOpen((cur) => !cur)}
                 title="侧边栏"
                 aria-pressed={sidebarOpen}
-                disabled={floatMode}
+                disabled={isFloatWindow}
               >
                 <PanelRight size={12} />
               </button>
@@ -6228,7 +5961,7 @@ export function AgentDetailPage() {
           </div>
         </div>
 
-        {sidebarOpen ? (
+        {sidebarOpen && !isFloatWindow ? (
           <>
             {/* 对话区与右侧侧边栏之间的拖拽分隔条 */}
             <div
@@ -6254,8 +5987,6 @@ export function AgentDetailPage() {
           </>
         ) : null}
 
-          </>
-        )}
       </div>
     </div>
   );
