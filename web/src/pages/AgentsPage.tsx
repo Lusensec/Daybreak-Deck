@@ -38,7 +38,7 @@ import {
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import { ProfileManager, type BrowserProfile } from "../features/browser/ProfileManager";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
-import { detachToFloat } from "../features/floating/floatClient";
+import { detachToFloat, closeFloat } from "../features/floating/floatClient";
 import { useDetachStore } from "../features/floating/detachStore";
 import {
   useLiveRun, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
@@ -1300,6 +1300,13 @@ export function AgentDetailPage() {
   // 子窗口位置/大小由 detachStore（detached["agent::id"].{x,y,w,h}）记忆，不再走 agents.floatMode / floatRect
   const agentFloatKey = `agent::${id}`;
   const isFloatDetached = useDetachStore((s) => agentFloatKey !== "" && agentFloatKey in s.detached);
+
+  /**
+   * 主窗口 + 该 Agent 已 detach 为子窗口（isFloatDetached）→「工作区全铺 + 让位」形态：
+   * 不渲染设置列/分隔条/对话列（子窗口独占档案编辑与对话，避免双写），工作区全铺并保留原生浏览器；
+   * 顶部提示条提供「收回主窗口」入口。子窗口内（isFloatWindow）不受此影响，仍渲染全量页面。
+   */
+  const isDetachedHost = isFloatDetached && !isFloatWindow;
 
   async function openFloatWindow() {
     const vw = window.innerWidth;
@@ -3026,8 +3033,21 @@ export function AgentDetailPage() {
         document.body,
       ) : null}
       {profileMgrOpen ? <ProfileManager onClose={() => setProfileMgrOpen(false)} /> : null}
+      {/* detach 让位提示条：该 Agent 已在子窗口打开，主窗口只保留工作区全铺 */}
+      {isDetachedHost ? (
+        <div className="agents-detached-bar">
+          <span>该 Agent 已在子窗口中打开 · 主窗口保留工作区全铺，编辑与对话请在子窗口进行</span>
+          <button
+            type="button"
+            className="wf-btn wf-btn--sm"
+            onClick={() => closeFloat(agentFloatKey)}
+          >
+            收回主窗口
+          </button>
+        </div>
+      ) : null}
       <div className="agents-detail__body">
-        {configCollapsed ? null : (
+        {isDetachedHost ? null : configCollapsed ? null : (
         <div className="agents-detail__config" style={{ width: configWidth }}>
           {debugMode ? (
             <div className="agents-debug-banner">
@@ -3707,7 +3727,7 @@ export function AgentDetailPage() {
         )}
 
         {/* 可拖拽分隔条：双击复位到 430px；折叠时与左栏一起隐藏 */}
-        {configCollapsed ? null : (
+        {isDetachedHost ? null : configCollapsed ? null : (
         <div
           className="agents-detail__divider"
           role="separator"
@@ -3723,6 +3743,7 @@ export function AgentDetailPage() {
         </div>
         )}
 
+        {isDetachedHost ? null : (
         <div className="agents-detail__chat">
           <div className="agents-chat__head">
             {configCollapsed ? (
@@ -4492,8 +4513,22 @@ export function AgentDetailPage() {
             </div>
           </div>
         </div>
+        )}
 
-        {sidebarOpen && !isFloatWindow ? (
+        {isDetachedHost ? (
+          // detach 让位：主窗口只保留工作区全铺（AgentSidebar 宽 100%，原生浏览器正常 attach）
+          <div className="agents-detail__workspace-full">
+            <AgentSidebar
+              width={99999}
+              agentId={id}
+              workspace={doc.workspace}
+              suspended={historyOpen || usageOpen}
+              onClose={() => {}}
+            />
+          </div>
+        ) : null}
+
+        {sidebarOpen && !isFloatWindow && !isDetachedHost ? (
           <>
             {/* 对话区与右侧侧边栏之间的拖拽分隔条 */}
             <div

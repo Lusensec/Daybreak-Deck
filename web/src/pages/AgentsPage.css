@@ -82,12 +82,40 @@ body.agents-resizing {
   flex: 0 0 auto;
 }
 
-/* 主窗口「已脱离」占位（Agent 已拖出为子窗口时详情页让位，见 AgentDetailGate） */
+/* 主窗口「已脱离」占位（保留备用；方案 C 下 AgentDetailPage 内部 isDetachedHost 条件渲染接管） */
 .agents-gate {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
+}
+
+/* detach 让位提示条：该 Agent 已在子窗口打开，主窗口只保留工作区全铺 */
+.agents-detached-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
+  color: var(--muted);
+  font-size: 12px;
+  flex: 0 0 auto;
+}
+
+/* detach 让位：工作区全铺容器（AgentSidebar width=99999 撑满，原生浏览器正常 attach） */
+.agents-detail__workspace-full {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.agents-detail__workspace-full > .agent-sidebar {
+  width: 100% !important;
+  height: 100%;
 }
 .agents-gate__body {
   flex: 1 1 auto;

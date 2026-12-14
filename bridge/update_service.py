@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.100"
+APP_VERSION = "3.1.101"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.101":
+"""
+Agent detach 让位模型升级（主窗口保留工作区全铺）：
+1、AgentDetailGate 门控占位卡片下沉至 AgentDetailPage 内部（isDetachedHost = 主窗口 && 已 detach）：让位时不渲染设置列/分隔条/对话列（子窗口独占档案编辑与对话，避免双写），工作区全铺并保留原生浏览器，顶部提示条提供「收回主窗口」；子窗口内不受影响仍全量渲染；Gate 回归纯路由包装
+""",
     "v3.1.100":
 """
 Agent 详情页死代码清理（-1468 行）：
