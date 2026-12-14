@@ -1,2 +1,2 @@
-#define AppVersion "v3.1.93"
-#define AppVerNum  "3.1.93"
+#define AppVersion "v3.1.94"
+#define AppVerNum  "3.1.94"

@@ -1056,12 +1056,11 @@ def _register_builtin_commands() -> None:
         await _bus.broadcast("knowledge.changed", {})
         return {"ok": True, "base": base}
 
-    async def _knowledge_import(p, _ws) -> dict:
-        """导入文件/文件夹/zip：仅复制可检索文本文件到 data/knowledge，源文件可删除"""
+    async def _knowledge_import_into(p, _ws) -> dict:
+        """往已存在的本地知识库追加导入 文件/文件夹/zip（合并，同名覆盖）"""
         result = await asyncio.to_thread(
-            _knowledge_call, knowledge_service.import_base,
-            str(p.get("name", "")), str(p.get("source", "")),
-            str(p.get("description", "")))
+            _knowledge_call, knowledge_service.import_into,
+            str(p.get("id", "")), str(p.get("source", "")))
         await _bus.broadcast("knowledge.changed", {})
         return result
 
@@ -1092,13 +1091,20 @@ def _register_builtin_commands() -> None:
             _knowledge_call, knowledge_service.read_base_file,
             str(p.get("id", "")), str(p.get("path", "")))
 
+    async def _knowledge_save_file(p, _ws) -> dict:
+        """把编辑后的内容写回知识库内文本文件（仅本地库，防越界）"""
+        return await asyncio.to_thread(
+            _knowledge_call, knowledge_service.save_base_file,
+            str(p.get("id", "")), str(p.get("path", "")), str(p.get("content", "")))
+
     _bus.register("knowledge.list", _knowledge_list)
     _bus.register("knowledge.save", _knowledge_save)
     _bus.register("knowledge.create", _knowledge_create)
-    _bus.register("knowledge.import", _knowledge_import)
+    _bus.register("knowledge.import_into", _knowledge_import_into)
     _bus.register("knowledge.delete", _knowledge_delete)
     _bus.register("knowledge.files", _knowledge_files)
     _bus.register("knowledge.read_file", _knowledge_read_file)
+    _bus.register("knowledge.save_file", _knowledge_save_file)
 
     # ---- Agent 记忆（全局共享 + 单 Agent 专属）----
     def _memory_call(fn, *a, **kw):

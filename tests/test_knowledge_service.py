@@ -128,9 +128,48 @@ def test_save_base_dedupes_by_name(tmp_path, monkeypatch):
     assert len(ks.list_bases()) == 1
 
 
-# ============================ 本地副本导入（import_base）============================
+def test_save_base_local_copy_keeps_local(tmp_path, monkeypatch):
+    """编辑（save_base）本地副本库后仍保留 local 标记，避免前端误判为外部引用。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("本地库")["base"]
+    assert base["local"] is True
+    updated = ks.save_base(
+        {"id": base["id"], "name": "本地库", "path": base["path"], "description": "新说明"})
+    assert updated["local"] is True
+    assert updated["description"] == "新说明"
 
-def test_import_base_folder_copies_text_only(tmp_path, monkeypatch):
+
+def test_save_base_file_writes_back(tmp_path, monkeypatch):
+    """save_base_file：把编辑内容写回库内文本文件。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("编辑库")["base"]
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.md").write_text("旧", encoding="utf-8")
+    ks.import_into(base["id"], str(src))
+    target = Path(base["path"])
+    r = ks.save_base_file(base["id"], "a.md", "新内容")
+    assert r["ok"] is True
+    assert (target / "a.md").read_text(encoding="utf-8") == "新内容"
+
+
+def test_save_base_file_rejects_out_of_range(tmp_path, monkeypatch):
+    """save_base_file：越界路径（../）不得写出库目录。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("越界库")["base"]
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.md").write_text("x", encoding="utf-8")
+    ks.import_into(base["id"], str(src))
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.save_base_file(base["id"], "../../evil.md", "hack")
+    assert exc.value.code in ("KNOWLEDGE_FILE_INVALID", "KNOWLEDGE_FILE_NOT_FOUND")
+    assert not (tmp_path / "evil.md").exists()
+
+
+# ============================ 本地知识库追加导入（import_into）============================
+
+def test_import_into_folder_copies_text_only(tmp_path, monkeypatch):
     monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
     src = tmp_path / "src"
     (src / "sub").mkdir(parents=True)
@@ -141,11 +180,11 @@ def test_import_base_folder_copies_text_only(tmp_path, monkeypatch):
     skip.mkdir()
     (skip / "d.md").write_text("skip", encoding="utf-8")
 
-    result = ks.import_base("文档库", str(src))
+    base = ks.create_base("文档库")["base"]
+    result = ks.import_into(base["id"], str(src))
     assert result["files"] == 2  # 只复制 a.md 与 sub/b.txt（png、node_modules 跳过）
-    base = result["base"]
-    assert base["local"] is True
-    target = Path(base["path"])
+    assert result["base"]["local"] is True
+    target = Path(result["base"]["path"])
     assert target.relative_to(tmp_path / "data" / "knowledge")
     assert (target / "a.md").is_file()
     assert (target / "sub" / "b.txt").is_file()
@@ -157,27 +196,34 @@ def test_import_base_folder_copies_text_only(tmp_path, monkeypatch):
     assert not src.exists()
 
 
-def test_import_base_upgrade_same_name(tmp_path, monkeypatch):
+def test_import_into_append_merges(tmp_path, monkeypatch):
     monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("追加库")["base"]
     src = tmp_path / "src"
     src.mkdir()
     (src / "a.md").write_text("旧内容", encoding="utf-8")
-    first = ks.import_base("升级库", str(src))
+    (src / "c.md").write_text("c", encoding="utf-8")
+    first = ks.import_into(base["id"], str(src))
+    target = Path(first["base"]["path"])
+    assert first["files"] == 2
+    assert (target / "a.md").is_file() and (target / "c.md").is_file()
 
+    # 追加：新增 b.md + 覆盖同名 a.md；既有的 c.md 应保留
     (src / "a.md").write_text("新内容", encoding="utf-8")
     (src / "b.md").write_text("b", encoding="utf-8")
-    second = ks.import_base("升级库", str(src))
-    assert second["base"]["id"] == first["base"]["id"], "同名导入应复用同一 ID"
-    target = Path(second["base"]["path"])
+    second = ks.import_into(base["id"], str(src))
+    assert second["files"] == 3  # src 内含 a.md(覆盖)、b.md(新增)、c.md(重拷)
     assert "新内容" in (target / "a.md").read_text(encoding="utf-8")
     assert (target / "b.md").is_file()
-    # 无残留 staging / 备份目录
+    assert (target / "c.md").is_file(), "既有的不同名文件应保留"
+    # 无残留临时目录
     leftovers = [p.name for p in ks.knowledge_dir().iterdir()]
-    assert all(not n.startswith((".import-", ".old-")) for n in leftovers)
+    assert all(not n.startswith((".zip-", ".import-", ".old-")) for n in leftovers)
 
 
-def test_import_base_zip(tmp_path, monkeypatch):
+def test_import_into_zip(tmp_path, monkeypatch):
     monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("zip库")["base"]
     raw = tmp_path / "raw"
     (raw / "x" / "y").mkdir(parents=True)
     (raw / "note.md").write_text("zip 内的 缓存", encoding="utf-8")
@@ -188,23 +234,22 @@ def test_import_base_zip(tmp_path, monkeypatch):
         for f in [raw / "note.md", raw / "x" / "y" / "deep.txt", raw / "img.png"]:
             zf.write(f, f.relative_to(raw).as_posix())
 
-    result = ks.import_base("zip库", str(zip_path))
+    result = ks.import_into(base["id"], str(zip_path))
     target = Path(result["base"]["path"])
     assert (target / "note.md").is_file()
     assert (target / "x" / "y" / "deep.txt").is_file()
     assert not (target / "img.png").exists()
 
 
-def test_import_base_single_file(tmp_path, monkeypatch):
+def test_import_into_single_file(tmp_path, monkeypatch):
     monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("单文件库")["base"]
     file_path = tmp_path / "single.md"
     file_path.write_text("单文件 缓存 淘汰", encoding="utf-8")
 
-    result = ks.import_base("单文件库", str(file_path))
+    result = ks.import_into(base["id"], str(file_path))
     assert result["files"] == 1
-    base = result["base"]
-    assert base["local"] is True
-    target = Path(base["path"])
+    target = Path(result["base"]["path"])
     assert target.relative_to(tmp_path / "data" / "knowledge")
     assert (target / "single.md").is_file()
     # 检索走本地副本，删掉源文件后仍然可用
@@ -213,30 +258,43 @@ def test_import_base_single_file(tmp_path, monkeypatch):
     assert not file_path.exists()
 
 
-def test_import_base_single_file_bad_ext_fails(tmp_path, monkeypatch):
+def test_import_into_bad_ext_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("坏后缀")["base"]
     file_path = tmp_path / "image.png"
     file_path.write_bytes(b"\x89PNG")
     with pytest.raises(ks.KnowledgeError) as exc:
-        ks.import_base("坏后缀", str(file_path))
+        ks.import_into(base["id"], str(file_path))
     assert exc.value.code == "KNOWLEDGE_IMPORT_FAILED"
 
 
-def test_import_base_no_text_files_fails(tmp_path, monkeypatch):
+def test_import_into_no_text_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("空库")["base"]
     src = tmp_path / "src"
     src.mkdir()
     (src / "bin.dat").write_bytes(b"\x00\x01")
     with pytest.raises(ks.KnowledgeError) as exc:
-        ks.import_base("空库", str(src))
+        ks.import_into(base["id"], str(src))
     assert exc.value.code == "KNOWLEDGE_IMPORT_FAILED"
 
 
-def test_import_missing_source_fails(tmp_path, monkeypatch):
+def test_import_into_missing_source_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("缺源")["base"]
     with pytest.raises(ks.KnowledgeError) as exc:
-        ks.import_base("缺源", str(tmp_path / "missing"))
+        ks.import_into(base["id"], str(tmp_path / "missing"))
     assert exc.value.code == "KNOWLEDGE_IMPORT_FAILED"
+
+
+def test_import_into_unknown_base_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.md").write_text("x", encoding="utf-8")
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.import_into("kb_missing", str(src))
+    assert exc.value.code == "KNOWLEDGE_BASE_NOT_FOUND"
 
 
 def test_delete_base_purge_removes_local_copy(tmp_path, monkeypatch):
@@ -244,7 +302,8 @@ def test_delete_base_purge_removes_local_copy(tmp_path, monkeypatch):
     src = tmp_path / "src"
     src.mkdir()
     (src / "a.md").write_text("内容", encoding="utf-8")
-    entry = ks.import_base("待删", str(src))["base"]
+    entry = ks.create_base("待删")["base"]
+    ks.import_into(entry["id"], str(src))
 
     # 用户目录里的引用型条目：purge 不得误删
     user_dir = tmp_path / "user"

@@ -20,8 +20,10 @@ interface KnowledgeState {
   getBase: (id: string) => KnowledgeBase | undefined;
   /** 新建空知识库（data/knowledge 下建本地副本目录） */
   create: (name: string, description?: string) => Promise<KnowledgeBase | null>;
-  /** 导入文件 / 文件夹 / zip：仅复制文本文件到 data/knowledge，源文件可删除 */
-  importFrom: (name: string, source: string, description?: string) => Promise<{ base: KnowledgeBase | null; files: number }>;
+  /** 往已存在的本地知识库追加导入 文件/文件夹/zip（合并，同名覆盖） */
+  importInto: (id: string, source: string) => Promise<{ base: KnowledgeBase | null; files: number }>;
+  /** 把编辑后的内容写回知识库内文本文件（仅本地库，防越界） */
+  saveFile: (id: string, path: string, content: string) => Promise<{ ok: boolean; chars: number }>;
 }
 
 export const useKnowledgeStore = create<KnowledgeState>((set, get) => ({
@@ -55,10 +57,15 @@ export const useKnowledgeStore = create<KnowledgeState>((set, get) => ({
     return base;
   },
 
-  async importFrom(name, source, description = "") {
-    const r = await sendCommand("knowledge.import", { name, source, description });
+  async importInto(id, source) {
+    const r = await sendCommand("knowledge.import_into", { id, source });
     const base = r.base && typeof r.base === "object" ? (r.base as KnowledgeBase) : null;
     await get().load(true);
     return { base, files: Number(r.files) || 0 };
+  },
+
+  async saveFile(id, path, content) {
+    const r = await sendCommand("knowledge.save_file", { id, path, content });
+    return { ok: r.ok === true, chars: Number(r.chars) || 0 };
   },
 }));

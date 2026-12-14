@@ -74,12 +74,17 @@ _SAFE_SEGMENT_RE = re.compile(r"[^A-Za-z0-9_-]")
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 _HTTP_TIMEOUT_DEFAULT = 300.0
 _HTTP_TIMEOUT_MAX = 300.0
-_BROWSER_TOOL_TIMEOUT_MAX = 300.0
-# browser_wait 工具：模型可指定的等待时长（秒）——默认 10 / 上限 120。
-# 默认取短值当"探测"：选择器失配/登录墙等高频故障 10s 内即失败，快速进入
-# 「截图观察 → 换选择器/显式加大 timeout」循环；确属慢加载页面时由模型显式传长值。
-_BROWSER_WAIT_TIMEOUT_DEFAULT = 10.0
-_BROWSER_WAIT_TIMEOUT_MAX = 120.0
+# 浏览器工具超时（分级）：
+# - 重操作（browser_screenshot / browser_open 首屏加载 + CDP 截图）：固定上限 300s，
+#   忽略模型传入值，避免整页截图 / 慢首屏被 120s 卡死；
+# - 轻量 / 探测类（wait / click / input / extract / js / pick）：默认 30s，模型可显式
+#   加大到 120s，失败更快、更早进入「截图观察 → 换策略」循环。
+_BROWSER_HEAVY_TIMEOUT_MAX = 300.0
+_BROWSER_TOOL_TIMEOUT_DEFAULT = 30.0
+_BROWSER_TOOL_TIMEOUT_MAX = 120.0
+# browser_wait 并入轻量类：默认 / 上限与 _BROWSER_TOOL_TIMEOUT_* 对齐（保留旧名兼容引用）
+_BROWSER_WAIT_TIMEOUT_DEFAULT = _BROWSER_TOOL_TIMEOUT_DEFAULT
+_BROWSER_WAIT_TIMEOUT_MAX = _BROWSER_TOOL_TIMEOUT_MAX
 # 子 Agent 单次执行超时上限：避免一次调用占满父级全部预算（如 50 分钟空转）
 _SUBAGENT_TIMEOUT_MAX = 600.0
 # 无进展检测：相同工具+参数在窗口内重复次数上限
@@ -143,10 +148,10 @@ _BROWSER_TOOLS = {
             "visible": {"type": "boolean", "description": "是否要求元素可见",
                         "default": True},
             "timeout": {"type": "number",
-                        "description": "最长等待秒数（默认 10，上限 120；超上限按 120 计）。"
+                        "description": "最长等待秒数（默认 30，上限 120；超上限按 120 计）。"
                                        "判断是慢加载页面（首屏接口/懒加载耗时长）时，"
                                        "重试请显式加大到 30~120，不要原样重试",
-                        "default": 10.0},
+                        "default": 30.0},
         },
         "required": ["selector"],
     },
@@ -161,6 +166,8 @@ _BROWSER_TOOLS = {
                   "description": "点击 X 坐标（视口 CSS 像素，与 browser_extract 的 rect 同基准；"
                                  "页面滚动后坐标失效，需点击前即时提取）；与 y 同时提供时直接坐标点击"},
             "y": {"type": "number", "description": "点击 Y 坐标（视口 CSS 像素）"},
+            "timeout": {"type": "number", "default": 30,
+                        "description": "最长等待秒数，默认 30，上限 120；慢页面可显式加大，勿原样重试"},
         },
         "required": [],
     },
@@ -169,6 +176,8 @@ _BROWSER_TOOLS = {
         "properties": {
             "selector": {"type": "string", "description": "CSS 选择器"},
             "text": {"type": "string", "description": "要输入的文本"},
+            "timeout": {"type": "number", "default": 30,
+                        "description": "最长等待秒数，默认 30，上限 120；慢页面可显式加大，勿原样重试"},
         },
         "required": ["selector", "text"],
     },
@@ -185,6 +194,8 @@ _BROWSER_TOOLS = {
                            "description": "顶层文档未命中时继续在各同源 iframe 内查找"
                                           "（跨源 iframe 无法访问，自动跳过）",
                            "default": False},
+            "timeout": {"type": "number", "default": 30,
+                        "description": "最长等待秒数，默认 30，上限 120；慢页面可显式加大，勿原样重试"},
         },
         "required": ["selector"],
     },
@@ -192,6 +203,8 @@ _BROWSER_TOOLS = {
         "description": "在页面主框架执行 JS 并返回结果",
         "properties": {
             "script": {"type": "string", "description": "要执行的 JavaScript"},
+            "timeout": {"type": "number", "default": 30,
+                        "description": "最长等待秒数，默认 30，上限 120；慢页面可显式加大，勿原样重试"},
         },
         "required": ["script"],
     },
@@ -203,6 +216,8 @@ _BROWSER_TOOLS = {
             "query": {"type": "string",
                       "description": "可选关键词：按 文本/alt/aria-label/标题/类名 过滤候选"
                                      "（不区分大小写）；留空返回视口内前 50 个可点击元素"},
+            "timeout": {"type": "number", "default": 30,
+                        "description": "最长等待秒数，默认 30，上限 120；慢页面可显式加大，勿原样重试"},
         },
         "required": [],
     },
@@ -1516,6 +1531,14 @@ def _tool_observation_content(entry: dict, result, observation: str,
     return observation
 
 
+def _light_browser_timeout(args: dict, remaining: float) -> float:
+    """轻量 / 探测类浏览器工具超时：读模型传入的 timeout（缺省 30s），
+    钳位到 [1, _BROWSER_TOOL_TIMEOUT_MAX=120]，再按 Agent 剩余时间收敛。"""
+    limit = _float_or(args.get("timeout"), _BROWSER_TOOL_TIMEOUT_DEFAULT)
+    limit = max(1.0, min(limit, _BROWSER_TOOL_TIMEOUT_MAX))
+    return min(remaining, limit)
+
+
 def _run_browser_tool(browser_name: str, args: dict, remaining: float,
                       cancel_event, tab_id: str, ctx: dict):
     """执行浏览器工具；错误抛异常，由上层转成 error observation。"""
@@ -1524,8 +1547,8 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
     if browser_name == "browser_open":
         url = _require_str(args, "url")
         browser_automation.ensure_session(tab_id, url)
-        # 单工具超时：页面加载不再占用 Agent 全部剩余时间
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        # 重操作：首屏加载固定 300s 上限（不读模型 timeout）
+        timeout = min(remaining, _BROWSER_HEAVY_TIMEOUT_MAX)
         info = browser_automation.navigate(
             tab_id, url, timeout=timeout, cancel_event=cancel_event)
         info = info if isinstance(info, dict) else {}
@@ -1535,21 +1558,15 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         selector = _require_str(args, "selector")
         visible = args.get("visible")
         visible = True if visible is None else bool(visible)
-        # 模型可指定等待时长：默认 10s / 上限 120s，再按 Agent 剩余时间钳位；
+        # 模型可指定等待时长（默认 30s / 上限 120s），再按 Agent 剩余时间钳位；
         # 等不到就快速失败（ELEMENT_TIMEOUT），让模型换策略而非空转烧预算
-        raw_wait = args.get("timeout")
-        try:
-            wait_limit = float(raw_wait) if raw_wait not in (None, "") else _BROWSER_WAIT_TIMEOUT_DEFAULT
-        except (TypeError, ValueError):
-            wait_limit = _BROWSER_WAIT_TIMEOUT_DEFAULT
-        wait_limit = max(1.0, min(wait_limit, _BROWSER_WAIT_TIMEOUT_MAX))
-        timeout = min(remaining, wait_limit)
+        timeout = _light_browser_timeout(args, remaining)
         browser_automation.wait_element(
             tab_id, selector, timeout=timeout, visible=visible,
             cancel_event=cancel_event)
         return {"found": True, "selector": selector, "timeout": timeout}
     if browser_name == "browser_click":
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        timeout = _light_browser_timeout(args, remaining)
         # 坐标模式：x/y 同时提供时走 CDP 视口坐标点击，绕过（可能不可靠的）选择器
         xy = None
         raw_x, raw_y = args.get("x"), args.get("y")
@@ -1572,7 +1589,7 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
     if browser_name == "browser_input":
         selector = _require_str(args, "selector")
         text = args.get("text")
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        timeout = _light_browser_timeout(args, remaining)
         browser_automation.type_text(
             tab_id, selector, "" if text is None else str(text),
             timeout=timeout, cancel_event=cancel_event)
@@ -1582,8 +1599,8 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         mode = str(args.get("mode") or "text").strip().lower()
         attr = str(args.get("attr") or "").strip()
         in_iframes = bool(args.get("in_iframes", False))
-        # 单工具超时：读取型 extract 不占用 Agent 全部剩余时间，避免非匹配选择器长时间挂起
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        # 轻量工具超时：默认 30s / 上限 120s，避免非匹配选择器长时间挂起
+        timeout = _light_browser_timeout(args, remaining)
         result = browser_automation.extract(
             tab_id, selector, mode=mode, attr=attr, timeout=timeout,
             in_iframes=in_iframes)
@@ -1596,7 +1613,7 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         return out
     if browser_name == "browser_js":
         script = _require_str(args, "script")
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        timeout = _light_browser_timeout(args, remaining)
         value = browser_automation.eval_js(
             tab_id, _wrap_browser_script(script), timeout=timeout)
         if value is None:
@@ -1626,8 +1643,8 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
                    / f"agent-{int(ctx.get('step_no') or 1)}.png")
         target = workflow_service.project_root() / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        # 单工具超时：截图（CDP 捕获）不再占用 Agent 全部剩余时间
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        # 重操作：截图（CDP 捕获）固定 300s 上限（不读模型 timeout）
+        timeout = min(remaining, _BROWSER_HEAVY_TIMEOUT_MAX)
         browser_automation.screenshot(
             tab_id, str(target), timeout=timeout,
             full_page=bool(args.get("full_page", False)),
@@ -1640,7 +1657,7 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         }
     if browser_name == "browser_pick":
         query = str(args.get("query") or "").strip()
-        timeout = min(remaining, _BROWSER_TOOL_TIMEOUT_MAX)
+        timeout = _light_browser_timeout(args, remaining)
         items = browser_automation.pick_elements(tab_id, query, timeout=timeout)
         return {
             "count": len(items),

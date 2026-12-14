@@ -22,11 +22,16 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import tempfile
 import uuid
 from pathlib import Path
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# 项目根（bridge/knowledge_service.py → 上一级；frozen → exe 旁）
+if getattr(sys, "frozen", False):
+    _PROJECT_ROOT = Path(sys.executable).resolve().parent
+else:
+    _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -306,6 +311,9 @@ def save_base(item) -> dict:
         "type": "folder" if target.is_dir() else "file",
         "description": str(item.get("description") or "").strip(),
     }
+    # 本地副本库（目录在 data/knowledge 内）保留 local 标记，编辑后删除/导入仍按本地库处理
+    if is_local_copy(str(target)):
+        entry["local"] = True
     replaced = False
     for index, old in enumerate(items):
         if str(old.get("id") or "") == base_id:
@@ -385,107 +393,76 @@ def _copy_text_files(src_dir: Path, dest_dir: Path) -> int:
     return count
 
 
-def import_base(name, source, description: str = "") -> dict:
-    """导入知识库（文件 / 文件夹 / zip）：仅复制可检索的文本文件到 data/knowledge/<id>。
+def import_into(base_id, source) -> dict:
+    """往已存在的本地知识库 <base_id> 追加导入 文件 / 文件夹 / zip。
 
-    复制完成后检索与源文件解耦；源文件删除不影响使用。
-    同名知识库重复导入 = 原子覆盖升级。
+    合并语义：同名文件被新内容覆盖，不同名与既有文件保留；
+    仅复制可检索文本文件（跳过 _SKIP_DIRS 与二进制），源文件删除不影响使用。
+    目标必须是本地库（目录落在 data/knowledge 内），引用型外部库只读、不接受导入。
     """
-    name = str(name or "").strip()
-    if not name:
-        raise KnowledgeError("KNOWLEDGE_BASE_INVALID", "知识库名称不能为空")
+    base_id = str(base_id or "").strip()
+    entry = _base_entry(base_id)
+    target = _resolve(str(entry.get("path") or ""))
+    # 仅允许向本地库追加（目录确在 data/knowledge 内），避免误写用户外部目录
+    try:
+        target.resolve().relative_to(knowledge_dir().resolve())
+    except (OSError, ValueError):
+        raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                             "只能向本地知识库导入（目录需在 data/knowledge 内）")
+    target.mkdir(parents=True, exist_ok=True)
+
     src = Path(str(source or "")).expanduser()
     if not src.exists():
         raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED", f"源路径不存在：{source}")
 
-    root = knowledge_dir()
-    root.mkdir(parents=True, exist_ok=True)
-
-    # 同名幂等：复用已有条目 ID（升级覆盖），否则新建
-    items = _load_config()
-    base_id = ""
-    for old in items:
-        if str(old.get("name") or "") == name:
-            base_id = str(old.get("id") or "")
-            break
-    if not base_id:
-        base_id = f"kb_{secrets.token_hex(6)}"
-        while any(str(x.get("id") or "") == base_id for x in items):
-            base_id = f"kb_{secrets.token_hex(6)}"
-
-    target = root / base_id
-    staging = root / f".import-{uuid.uuid4().hex}"
-    staging.mkdir(parents=True, exist_ok=True)
-    work = staging / "content"
-    try:
-        work.mkdir(parents=True, exist_ok=True)
-        if src.is_dir():
-            count = _copy_text_files(src, work)
-        elif src.suffix.lower() == ".zip":
-            from . import skill_service
-            raw = staging / "raw"
-            raw.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        count = _copy_text_files(src, target)
+    elif src.suffix.lower() == ".zip":
+        from . import skill_service
+        raw = knowledge_dir() / f".zip-{uuid.uuid4().hex}"
+        raw.mkdir(parents=True, exist_ok=True)
+        try:
             try:
                 skill_service._extract_zip(src, raw)
             except skill_service.SkillError as e:
                 raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
                                      f"zip 包无效：{e.message}") from None
-            count = _copy_text_files(raw, work)
-        else:
-            if src.is_file():
-                # 单文件导入：校验为可检索文本且不超过大小上限
-                if src.suffix.lower() not in _TEXT_EXTENSIONS:
-                    raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
-                                         f"不支持的文本格式：{src.suffix}")
-                try:
-                    if src.stat().st_size > _MAX_FILE_BYTES:
-                        raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
-                                             f"文件超过 {_MAX_FILE_BYTES // 1024 // 1024}MB 上限，无法导入")
-                except OSError:
-                    pass
-                shutil.copy2(src, work / src.name)
-                count = 1
-            else:
+            count = _copy_text_files(raw, target)
+        finally:
+            shutil.rmtree(raw, ignore_errors=True)
+    else:
+        if src.is_file():
+            # 单文件导入：校验为可检索文本且不超过大小上限
+            if src.suffix.lower() not in _TEXT_EXTENSIONS:
                 raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
-                                     "仅支持文件、文件夹或 .zip 知识库包")
-        if count == 0:
+                                     f"不支持的文本格式：{src.suffix}")
+            try:
+                if src.stat().st_size > _MAX_FILE_BYTES:
+                    raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                                         f"文件超过 {_MAX_FILE_BYTES // 1024 // 1024}MB 上限，无法导入")
+            except OSError:
+                pass
+            shutil.copy2(src, target / src.name)
+            count = 1
+        else:
             raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
-                                 "源内没有可检索的文本文件"
-                                 f"（后缀见 _TEXT_EXTENSIONS，单文件 ≤{_MAX_FILE_BYTES // 1024 // 1024}MB）")
+                                 "仅支持文件、文件夹或 .zip 知识库包")
 
-        backup = None
-        if target.exists():
-            backup = root / f".old-{base_id}-{uuid.uuid4().hex}"
-            os.replace(target, backup)
-        try:
-            os.replace(work, target)
-        except OSError as e:
-            if backup is not None and backup.exists() and not target.exists():
-                os.replace(backup, target)
-            raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED", f"导入失败：{e}") from None
-        if backup is not None and backup.exists():
-            shutil.rmtree(backup, ignore_errors=True)
+    if count == 0:
+        raise KnowledgeError("KNOWLEDGE_IMPORT_FAILED",
+                             "源内没有可检索的文本文件"
+                             f"（后缀见 _TEXT_EXTENSIONS，单文件 ≤{_MAX_FILE_BYTES // 1024 // 1024}MB）")
 
-        entry = {
-            "id": base_id,
-            "name": name,
-            "path": target.as_posix(),
-            "type": "folder",
-            "description": str(description or "").strip(),
-            "local": True,
-        }
-        replaced = False
-        for index, old in enumerate(items):
-            if str(old.get("id") or "") == base_id:
-                items[index] = entry
-                replaced = True
-                break
-        if not replaced:
-            items.append(entry)
-        _save_config(items)
-        return {"ok": True, "base": entry, "files": count}
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+    # 追加后刷新条目（路径归一 + local 标记；名称/描述保持不变）
+    items = _load_config()
+    for index, old in enumerate(items):
+        if str(old.get("id") or "") == base_id:
+            items[index] = dict(old)
+            items[index]["path"] = target.as_posix()
+            items[index]["local"] = True
+            break
+    _save_config(items)
+    return {"ok": True, "base": _base_entry(base_id), "files": count}
 
 
 def create_base(name: str, description: str = "") -> dict:
@@ -623,6 +600,21 @@ def read_base_file(base_id: str, rel_path: str) -> dict:
         "chars": len(text),
         "truncated": truncated,
     }
+
+
+def save_base_file(base_id: str, rel_path: str, content: str) -> dict:
+    """把编辑后的内容写回知识库内的文本文件（仅本地库；路径防越界；限大小）。"""
+    base = _base_entry(base_id)
+    if base.get("local") is not True:
+        raise KnowledgeError("KNOWLEDGE_FILE_INVALID", "只能修改本地知识库的文件")
+    target = _resolve_in_base(base, rel_path)   # 校验落在库内、文本后缀、且是已存在文件
+    text = str(content or "")
+    if len(text.encode("utf-8")) > _MAX_FILE_BYTES:
+        raise KnowledgeError("KNOWLEDGE_FILE_TOO_LARGE",
+                             f"内容超过 {_MAX_FILE_BYTES // 1024 // 1024}MB，无法保存")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return {"ok": True, "path": str(rel_path or "").strip(), "chars": len(text)}
 
 
 # ============================ 对外 API ============================

@@ -10,8 +10,8 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-  Braces, Check, ChevronDown, ChevronRight, Copy, Download, FileArchive, FileText, FolderOpen,
-  Loader2, Package, Plus, Puzzle, Search, Settings, Sparkles, Trash2, Wrench, X,
+  Braces, Check, ChevronDown, ChevronRight, Copy, Download, FileArchive, FileText, Folder, FolderOpen,
+  Loader2, MoreHorizontal, Package, Plus, Puzzle, Search, Settings, Sparkles, Trash2, Wrench, X,
 } from "lucide-react";
 import { useToast } from "../../components/toast";
 import { confirmOpen } from "../../components/ConfirmDialog";
@@ -31,7 +31,6 @@ import {
   type McpServer, type McpMarketItem,
 } from "./mcp";
 import { useSubagentStore, type SubagentConfig } from "./subagents";
-import { Markdown } from "../chat/Markdown";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "./agent/pickers/AgentKnowledgePicker";
 import "../../pages/WorkflowPage.css";
@@ -108,16 +107,104 @@ interface KbFileItem {
   suffix: string;
 }
 
-/** 知识库内容浏览：列文件 + 点开看正文（md 渲染为 Markdown，其余等宽文本） */
+/** 知识库目录树节点：文件夹可展开，文件点开查看 */
+interface KbTreeNode {
+  name: string;
+  key: string;          // 相对路径（文件夹=目录路径；文件=文件路径）
+  isDir: boolean;
+  file?: KbFileItem;
+  children: KbTreeNode[];
+}
+
+/** 把扁平的相对路径文件列表组织成目录树（前端本地组树，不改后端）。 */
+function buildKbTree(files: KbFileItem[]): KbTreeNode {
+  const root: KbTreeNode = { name: "", key: "", isDir: true, children: [] };
+  for (const f of files) {
+    const rel = f.path === "." ? f.name : f.path;   // 根单文件库 path="."
+    const segs = rel.split("/").filter(Boolean);
+    if (segs.length === 0) continue;
+    let cur = root;
+    let acc = "";
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      acc = acc ? `${acc}/${seg}` : seg;
+      const isLast = i === segs.length - 1;
+      if (isLast) {
+        cur.children.push({ name: seg, key: acc, isDir: false, file: f, children: [] });
+      } else {
+        let dir = cur.children.find((c) => c.isDir && c.name === seg);
+        if (!dir) {
+          dir = { name: seg, key: acc, isDir: true, children: [] };
+          cur.children.push(dir);
+        }
+        cur = dir;
+      }
+    }
+  }
+  const byName = (a: KbTreeNode, b: KbTreeNode) =>
+    a.isDir === b.isDir ? a.name.localeCompare(b.name, "zh") : a.isDir ? -1 : 1;
+  (function sort(n: KbTreeNode) { n.children.sort(byName); n.children.forEach(sort); })(root);
+  return root;
+}
+
+/** 递归渲染目录树（类 Windows 资源管理器：文件夹可展开，文件仅列出）。 */
+function KbDirTree({ node, expanded, onToggle, openPath, onOpen, depth = 0 }: {
+  node: KbTreeNode;
+  expanded: Set<string>;
+  onToggle: (key: string) => void;
+  openPath: string | null;
+  onOpen: (f: KbFileItem) => void;
+  depth?: number;
+}) {
+  const pad = 4 + depth * 14;
+  return (
+    <div className="wf-kbtree__branch">
+      {node.children.map((c) => c.isDir ? (
+        <div key={c.key}>
+          <button type="button" className="wf-kbtree__dir" style={{ paddingLeft: pad }} onClick={() => onToggle(c.key)}>
+            {expanded.has(c.key) ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <Folder size={13} className="wf-kbtree__dir-icon" />
+            <span className="wf-kbtree__name">{c.name}</span>
+            <em>{c.children.length}</em>
+          </button>
+          {expanded.has(c.key) ? (
+            <KbDirTree node={c} expanded={expanded} onToggle={onToggle} openPath={openPath} onOpen={onOpen} depth={depth + 1} />
+          ) : null}
+        </div>
+      ) : c.file ? (
+        <button
+          key={c.key}
+          type="button"
+          className={"wf-kbtree__file" + (openPath === c.file.path ? " is-active" : "")}
+          style={{ paddingLeft: pad + 14 }}
+          onClick={() => onOpen(c.file!)}
+        >
+          <FileText size={12} className="wf-kbtree__file-icon" />
+          <span className="wf-kbtree__name">{c.name}</span>
+          <em>{formatBytes(c.file.size)}</em>
+        </button>
+      ) : null)}
+    </div>
+  );
+}
+
+/** 知识库内容浏览：左目录树 + 右编辑器（点开文本文件可查看并修改保存） */
 function KnowledgeFileViewer({ baseId }: { baseId: string }) {
   const [files, setFiles] = useState<KbFileItem[]>([]);
   const [filesLoading, setFilesLoading] = useState(true);
   const [truncated, setTruncated] = useState(false);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
-  const [openItem, setOpenItem] = useState<KbFileItem | null>(null);
-  const [content, setContent] = useState<{ text: string; chars: number; truncated: boolean } | null>(null);
+  // 目录树：已展开的文件夹 key 集合（搜索时忽略，退化为扁平过滤）
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  // 打开的文件 + 编辑草稿（dirty = 草稿与原文不同）
+  const [openPath, setOpenPath] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [orig, setOrig] = useState("");
   const [reading, setReading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [overLimit, setOverLimit] = useState(false);
+  const [saveNote, setSaveNote] = useState("");
   const [readError, setReadError] = useState("");
 
   useEffect(() => {
@@ -126,8 +213,11 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
     setFilesLoading(true);
     setListError("");
     setQuery("");
-    setOpenItem(null);
-    setContent(null);
+    setOpenPath(null);
+    setDraft("");
+    setOrig("");
+    setOverLimit(false);
+    setSaveNote("");
     setReadError("");
     void sendCommand("knowledge.files", { id: baseId })
       .then((r) => {
@@ -144,28 +234,40 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
   // 单文件型知识库的相对路径是 "."，过滤与展示都改用文件名
   const shownName = (f: KbFileItem) => (f.path === "." ? f.name : f.path);
   const shown = (q ? files.filter((f) => shownName(f).toLowerCase().includes(q)) : files).slice(0, 300);
+  // 目录树（搜索为空时按层级浏览；文件列表变化时重建）
+  const tree = useMemo(() => buildKbTree(files), [files]);
+  const toggleDir = (key: string) => setExpanded((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
+
+  const dirty = openPath !== null && draft !== orig;
 
   async function openFile(item: KbFileItem) {
-    setOpenItem(item);
-    setReading(true);
-    setReadError("");
+    const rel = item.path;
+    setOpenPath(rel);
+    setReading(true); setReadError(""); setSaveNote("");
+    setDraft(""); setOrig(""); setOverLimit(false);
     try {
-      const r = await sendCommand("knowledge.read_file", { id: baseId, path: item.path });
-      setContent({
-        text: String(r.content ?? ""),
-        chars: Number(r.chars ?? 0),
-        truncated: Boolean(r.truncated),
-      });
-    } catch (e) {
-      setReadError(errText(e));
-    } finally {
-      setReading(false);
-    }
+      const r = await sendCommand("knowledge.read_file", { id: baseId, path: rel });
+      const text = String(r.content ?? "");
+      setDraft(text); setOrig(text); setOverLimit(Boolean(r.truncated));
+    } catch (e) { setReadError(errText(e)); }
+    finally { setReading(false); }
   }
 
-  const isMarkdown = openItem
-    ? (openItem.suffix === "md" || openItem.suffix === "markdown")
-    : false;
+  async function doSave() {
+    if (!openPath || !dirty || saving) return;
+    setSaving(true); setSaveNote("");
+    try {
+      const r = await sendCommand("knowledge.save_file", { id: baseId, path: openPath, content: draft });
+      if (r.ok !== true) throw new Error("保存失败");
+      setOrig(draft);
+      setSaveNote("已保存");
+    } catch (e) { setSaveNote(errText(e)); }
+    finally { setSaving(false); }
+  }
 
   return (
     <div className="wf-kbview">
@@ -188,44 +290,72 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
           <div className="wf-kbview__list">
             {listError ? (
               <div className="wf-kbview__state is-err">{listError}</div>
-            ) : shown.length === 0 && !filesLoading ? (
-              <div className="wf-kbview__state">
-                {files.length === 0 ? "没有可浏览的文本文件" : "没有匹配的文件"}
-              </div>
-            ) : shown.map((f) => (
-              <button
-                key={f.path}
-                type="button"
-                className={"wf-kbview__file" + (openItem?.path === f.path ? " is-active" : "")}
-                title={shownName(f)}
-                onClick={() => void openFile(f)}
-              >
-                <FileText size={12} className="wf-kbview__file-icon" />
-                <span className="wf-kbview__file-name">{shownName(f)}</span>
-                <em>{formatBytes(f.size)}</em>
-              </button>
-            ))}
+            ) : filesLoading ? null : (
+              q ? (
+                shown.length === 0 ? (
+                  <div className="wf-kbview__state">没有匹配的文件</div>
+                ) : shown.map((f) => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    className={"wf-kbview__file" + (openPath === f.path ? " is-active" : "")}
+                    title={shownName(f)}
+                    onClick={() => void openFile(f)}
+                  >
+                    <FileText size={12} className="wf-kbview__file-icon" />
+                    <span className="wf-kbview__file-name">{shownName(f)}</span>
+                    <em>{formatBytes(f.size)}</em>
+                  </button>
+                ))
+              ) : files.length === 0 ? (
+                <div className="wf-kbview__state">没有可浏览的文本文件</div>
+              ) : (
+                <KbDirTree node={tree} expanded={expanded} onToggle={toggleDir}
+                  openPath={openPath} onOpen={(f) => void openFile(f)} />
+              )
+            )}
           </div>
         </div>
-        <div className="wf-kbview__content">
-          {reading ? (
-            <div className="wf-kbview__state"><Loader2 size={13} className="spin" /> 正在读取…</div>
-          ) : readError ? (
-            <div className="wf-kbview__state is-err">{readError}</div>
-          ) : content ? (
+        <div className="wf-kbview__editor">
+          {openPath ? (
             <>
-              {isMarkdown
-                ? <div className="wf-kbview__md"><Markdown>{content.text}</Markdown></div>
-                : <pre className="wf-kbview__pre">{content.text || "（空文件）"}</pre>}
-              {content.truncated ? (
-                <div className="wf-kbview__trunc">
-                  内容共 {content.chars} 字符，超过 10 万字符上限，仅显示开头部分
-                </div>
-              ) : null}
+              <div className="wf-kbview__editor-head">
+                <span className="wf-kbview__editor-title" title={openPath}>{openPath}</span>
+                <button
+                  type="button" className="wf-btn wf-btn--sm primary"
+                  disabled={overLimit || !dirty || saving || reading}
+                  onClick={() => void doSave()}
+                >
+                  {saving ? <Loader2 size={12} className="spin" /> : null} 保存
+                </button>
+              </div>
+              {reading ? (
+                <div className="wf-kbview__state"><Loader2 size={13} className="spin" /> 正在读取…</div>
+              ) : readError ? (
+                <div className="wf-kbview__state is-err">{readError}</div>
+              ) : (
+                <textarea
+                  className="wf-kbview__textarea"
+                  value={draft}
+                  spellCheck={false}
+                  readOnly={overLimit}
+                  placeholder="（空文件）"
+                  onChange={(e) => setDraft(e.target.value)}
+                />
+              )}
+              <div className="wf-kbview__editor-foot">
+                {saveNote ? (
+                  <span className={saveNote === "已保存" ? "is-ok" : "is-err"}>{saveNote}</span>
+                ) : overLimit ? (
+                  <span className="is-err">文件超过 10 万字符，仅可预览，不可编辑保存</span>
+                ) : dirty ? (
+                  <span className="is-dirty">有未保存的修改</span>
+                ) : (
+                  <span>已保存</span>
+                )}
+              </div>
             </>
-          ) : (
-            <div className="wf-kbview__state">点击左侧文件查看内容</div>
-          )}
+          ) : null}
         </div>
       </div>
     </div>
@@ -247,7 +377,12 @@ export function KnowledgeManagerModal({
   const createLocal = useKnowledgeStore((s) => s.create);
   // 本地副本导入（文本文件 / 文件夹）：仅复制可检索文本文件到 data/knowledge
   const [importing, setImporting] = useState<null | "folder" | "file">(null);
-  const [creating, setCreating] = useState(false);
+  // 设置弹窗（新建 / 编辑共用）：平时右侧只显示内容浏览，设置时临时弹出
+  const [editorOpen, setEditorOpen] = useState(false);
+  // 左侧知识库项「…」下拉菜单当前打开的库 id（重命名 / 删除）
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  // 导入 / 保存成功后自增，强制 KnowledgeFileViewer 重挂载以刷新文件列表
+  const [fileRev, setFileRev] = useState(0);
   // 同步防重入：busy 是状态（渲染后才生效），快速连点会在同帧多次进入 save
   const savingRef = useRef(false);
 
@@ -258,6 +393,18 @@ export function KnowledgeManagerModal({
 
   useEffect(() => { void load(true); }, [load]);
 
+  // 「…」菜单：点击菜单 / 「…」按钮之外任意处时收起
+  useEffect(() => {
+    if (!menuFor) return;
+    function onDown(e: MouseEvent) {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.closest(".wf-kbmenu") || t.closest(".wf-kbnav__more"))) return;
+      setMenuFor(null);
+    }
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [menuFor]);
+
   function selectBase(base: KnowledgeBase) {
     setDraft({
       id: base.id,
@@ -267,6 +414,7 @@ export function KnowledgeManagerModal({
       local: base.local === true,
     });
     setEditing(true);
+    setMenuFor(null);
   }
 
   const patch = (value: Partial<Draft>) => setDraft((cur) => (cur ? { ...cur, ...value } : cur));
@@ -310,6 +458,7 @@ export function KnowledgeManagerModal({
         });
         setEditing(true);
       }
+      setEditorOpen(false);
     } catch (e) {
       toast.err(`保存知识库失败：${errText(e)}`);
     } finally {
@@ -318,23 +467,48 @@ export function KnowledgeManagerModal({
     }
   }
 
-  /** 新建：直接在 data/knowledge 下建本地副本目录，随后在右侧改名/补描述 */
-  async function createNew() {
-    if (creating || busy) return;
-    setCreating(true);
+  /** 新建：弹出设置弹窗（名称 + 说明），保存后在本地建副本目录并选中 */
+  function openNew() {
+    setDraft({ id: "", name: "", path: "", description: "", local: true });
+    setEditing(false);
+    setEditorOpen(true);
+  }
+
+  /** 编辑已选中库：弹出设置弹窗（预填名称 / 说明 / 路径） */
+  function openEdit() {
+    if (!draft || !draft.id) return;
+    setEditorOpen(true);
+  }
+
+  /** 弹窗「保存」：新建走 create（本地副本）；编辑走 save（改元数据） */
+  function editorSave() {
+    if (!draft || busy) return;
+    if (!draft.name.trim()) { toast.err("请填写知识库名称"); return; }
+    if (!draft.id) void createNewLocal();
+    else void save();
+  }
+
+  async function createNewLocal() {
+    if (!draft) return;
+    setBusy(true);
     try {
-      const base = await createLocal("新建知识库");
+      const base = await createLocal(draft.name.trim(), draft.description.trim());
       if (!base) { toast.err("新建知识库失败"); return; }
-      toast.ok(`已在本地创建知识库「${base.name}」，可继续导入文本或改名`);
+      toast.ok(`已创建知识库「${base.name}」，可在左侧导入内容`);
+      await load(true);
       selectBase(base);
+      setEditorOpen(false);
+      setFileRev((n) => n + 1);
     } catch (e) {
       toast.err(`新建知识库失败：${errText(e)}`);
     } finally {
-      setCreating(false);
+      setBusy(false);
     }
   }
 
   async function doImport(kind: "folder" | "file") {
+    if (!draft) { toast.err("请先新建或选择一个知识库，再导入内容"); return; }
+    if (draft.local !== true) { toast.err("外部引用型知识库为只读，无法导入内容"); return; }
     setImporting(kind);
     try {
       // 原生对话框停留时长由用户决定 → 10 分钟超时，避免选完才报 timeout
@@ -343,17 +517,10 @@ export function KnowledgeManagerModal({
         { title: kind === "file" ? "选择知识库文本文件" : "选择知识库文件夹" }, 600000);
       const source = str(picked.path);
       if (!source) return;
-      // 名称缺省取源目录/文件名（去扩展名）
-      const baseName = source.split(/[\\/]/).filter(Boolean).pop() || "";
-      const name = baseName.replace(/\.[^.]+$/, "");
-      const r = await sendCommand("knowledge.import", { name, source });
-      const saved = (r.base && typeof r.base === "object") ? r.base as KnowledgeBase : null;
-      toast.ok(
-        `已导入知识库「${saved?.name || name}」：${Number(r.files) || 0} 个文本文件已复制到本地，源文件可删除`);
+      const r = await sendCommand("knowledge.import_into", { id: draft.id, source });
+      toast.ok(`已导入「${draft.name}」：${Number(r.files) || 0} 个文本文件已合并到本地知识库`);
       await load(true);
-      if (saved) {
-        selectBase(saved);
-      }
+      setFileRev((n) => n + 1);
     } catch (e) {
       toast.err(`导入知识库失败：${errText(e)}`);
     } finally {
@@ -397,97 +564,132 @@ export function KnowledgeManagerModal({
       </div>
         <div className="wf-pluginlib__body">
           <aside className="wf-pluginlib__side">
-            <button className="wf-pluginlib__import" disabled={busy || creating} onClick={() => void createNew()}>
-              {creating ? <Loader2 size={13} className="spin" /> : <Plus size={13} />} 新建知识库
+            <button className="wf-pluginlib__import" disabled={busy || importing !== null} onClick={() => openNew()}>
+              <Plus size={13} /> 新建知识库
             </button>
-            <div className="wf-kbimport">
-              <button
-                type="button" className="wf-pluginlib__import"
-                disabled={busy || importing !== null}
-                onClick={() => void doImport("file")}
-              >
-                {importing === "file" ? <Loader2 size={13} className="spin" /> : <FileText size={13} />} 导入文本
-              </button>
-              <button
-                type="button" className="wf-pluginlib__import"
-                disabled={busy || importing !== null}
-                onClick={() => void doImport("folder")}
-              >
-                {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />} 导入文件夹
-              </button>
-            </div>
             <div className="wf-pluginlib__navtitle">已配置</div>
             {bases.length === 0 ? (
               <div className="wf-pluginlib__empty">
                 {loading ? <><Loader2 size={14} className="spin" /> 读取中…</> : "暂无知识库"}
               </div>
             ) : bases.map((base) => (
-              <button
-                key={base.id}
-                className={`wf-pluginlib__nav${editing && draft?.id === base.id ? " is-active" : ""}`}
-                onClick={() => selectBase(base)}
-              >
-                <span>{base.name}</span>
-                <em>{base.local ? "本地" : base.type === "file" ? "文件" : "文件夹"}</em>
-              </button>
+              <div key={base.id} className="wf-kbnav">
+                <button
+                  type="button"
+                  className={`wf-pluginlib__nav${editing && draft?.id === base.id ? " is-active" : ""}`}
+                  onClick={() => selectBase(base)}
+                >
+                  <span className="wf-kbnav__name">{base.name}</span>
+                </button>
+                <button
+                  type="button"
+                  className="wf-kbnav__more"
+                  title="重命名 / 删除"
+                  onClick={(e) => { e.stopPropagation(); selectBase(base); setMenuFor(base.id); }}
+                >
+                  <MoreHorizontal size={13} />
+                </button>
+                {menuFor === base.id ? (
+                  <div className="wf-kbmenu" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" onClick={() => { setMenuFor(null); openEdit(); }}>重命名</button>
+                    <button type="button" className="is-danger" onClick={() => { setMenuFor(null); void remove(); }}>
+                      <Trash2 size={12} /> 删除
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             ))}
           </aside>
           <section className="wf-pluginlib__main">
             {!draft ? (
-              <div className="wf-pluginlib__empty">选择左侧知识库进行编辑，或点击「新建知识库」。</div>
+              <div className="wf-pluginlib__empty">先「新建知识库」，或在左侧选择一个知识库。</div>
             ) : (
-              <div className="wf-mcpform">
-                <label className="wf-mcpform__full">
-                  <span>名称</span>
-                  <input
-                    className="wf-input wf-input--sm"
-                    value={draft.name}
-                    placeholder="例如 产品文档"
-                    onChange={(e) => patch({ name: e.target.value })}
-                  />
-                </label>
-                <label className="wf-mcpform__full">
-                  <span>路径</span>
-                  <div className="wf-agent-knowledge__pick">
-                    <input
-                      className="wf-input wf-input--sm"
-                      value={draft.path}
-                      spellCheck={false}
-                      placeholder="选择文件夹或文件"
-                      onChange={(e) => patch({ path: e.target.value })}
-                    />
-                    <button type="button" className="wf-btn wf-btn--sm" disabled={busy} onClick={() => void pickPath("folder")}>
-                      <FolderOpen size={13} /> 文件夹
-                    </button>
-                    <button type="button" className="wf-btn wf-btn--sm" disabled={busy} onClick={() => void pickPath("file")}>
-                      <FileText size={13} /> 文件
-                    </button>
+              <div className="wf-kbmain">
+                <div className="wf-kbbar">
+                  <div className="wf-kbbar__meta">
+                    <strong>{draft.name}</strong>
+                    {draft.description ? <span>{draft.description}</span> : <span className="wf-kbbar__none">暂无说明</span>}
                   </div>
-                </label>
-                <label className="wf-mcpform__full">
-                  <span>说明（可选）</span>
-                  <input
-                    className="wf-input wf-input--sm"
-                    value={draft.description}
-                    onChange={(e) => patch({ description: e.target.value })}
-                  />
-                </label>
-                <div className="wf-mcpform__actions">
-                  <button className="wf-btn primary" disabled={busy} onClick={() => void save()}>
-                    保存
-                  </button>
-                  {editing ? (
-                    <button className="wf-btn danger" disabled={busy} onClick={() => void remove()}>
-                      删除
-                    </button>
-                  ) : null}
+                  <div className="wf-kbbar__ops">
+                    {draft.local === true ? (
+                      <>
+                        <button
+                          type="button" className="wf-btn wf-btn--sm"
+                          disabled={busy || importing !== null}
+                          onClick={() => void doImport("file")}
+                        >
+                          {importing === "file" ? <Loader2 size={13} className="spin" /> : <FileText size={13} />} 上传文件
+                        </button>
+                        <button
+                          type="button" className="wf-btn wf-btn--sm"
+                          disabled={busy || importing !== null}
+                          onClick={() => void doImport("folder")}
+                        >
+                          {importing === "folder" ? <Loader2 size={13} className="spin" /> : <FolderOpen size={13} />} 上传文件夹
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
-                <div className="wf-pluginlib__hint">
-                  知识库仅用于本地文本检索，Agent 会在挂载的知识库范围内查询。
-                </div>
-                {editing && draft?.id ? <KnowledgeFileViewer baseId={draft.id} /> : null}
+                {draft.id ? <KnowledgeFileViewer key={`${draft.id}:${fileRev}`} baseId={draft.id} /> : null}
               </div>
             )}
+            {editorOpen ? (
+              <div
+                className="prompt-mask"
+                style={{ background: "rgba(12,18,28,0.4)", backdropFilter: "none" }}
+                onMouseDown={(e) => { if (e.target === e.currentTarget) setEditorOpen(false); }}
+              >
+                <div className="prompt-dialog" role="dialog" aria-modal="true">
+                  <div className="prompt-dialog__title">
+                    {draft?.id ? "编辑知识库" : "新建知识库"}
+                    <button type="button" className="prompt-dialog__close" onClick={() => setEditorOpen(false)}><X size={14} /></button>
+                  </div>
+                  <label className="wf-mcpform__full">
+                    <span>名称</span>
+                    <input
+                      className="wf-input wf-input--sm"
+                      value={draft?.name ?? ""}
+                      placeholder="例如 产品文档"
+                      onChange={(e) => patch({ name: e.target.value })}
+                    />
+                  </label>
+                  <label className="wf-mcpform__full">
+                    <span>说明（可选）</span>
+                    <input
+                      className="wf-input wf-input--sm"
+                      value={draft?.description ?? ""}
+                      onChange={(e) => patch({ description: e.target.value })}
+                    />
+                  </label>
+                  {draft?.local !== true ? (
+                    <label className="wf-mcpform__full">
+                      <span>路径</span>
+                      <div className="wf-agent-knowledge__pick">
+                        <input
+                          className="wf-input wf-input--sm"
+                          value={draft?.path ?? ""}
+                          spellCheck={false}
+                          placeholder="选择文件夹或文件"
+                          onChange={(e) => patch({ path: e.target.value })}
+                        />
+                        <button type="button" className="wf-btn wf-btn--sm" disabled={busy} onClick={() => void pickPath("folder")}><FolderOpen size={13} /> 文件夹</button>
+                        <button type="button" className="wf-btn wf-btn--sm" disabled={busy} onClick={() => void pickPath("file")}><FileText size={13} /> 文件</button>
+                      </div>
+                    </label>
+                  ) : null}
+                  <div className="prompt-dialog__row">
+                    <span className="prompt-dialog__hint">
+                      {draft?.local !== true ? "外部引用目录：指向本地路径" : "保存后在本地生成副本目录"}
+                    </span>
+                    <div className="prompt-dialog__btns">
+                      <button type="button" className="prompt-dialog__btn primary" disabled={busy} onClick={() => void editorSave()}>保存</button>
+                      <button type="button" className="prompt-dialog__btn" onClick={() => setEditorOpen(false)}>取消</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </section>
         </div>
       </div>

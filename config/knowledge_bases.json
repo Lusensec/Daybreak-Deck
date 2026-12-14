@@ -1,3 +1,12 @@
 {
-    "items": []
+    "items": [
+        {
+            "id": "kb_69a633d5d6ea",
+            "name": "11",
+            "path": "D:/Tools/Python_Program/Daybreak-Deck/data/knowledge/kb_69a633d5d6ea",
+            "type": "folder",
+            "description": "11",
+            "local": true
+        }
+    ]
 }

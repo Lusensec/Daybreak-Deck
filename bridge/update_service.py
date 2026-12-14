@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.93"
+APP_VERSION = "3.1.94"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.94":
+"""
+知识库「追加导入 + 文件写回 + 目录树浏览」与浏览器工具超时分级：
+1、知识库追加导入：knowledge.import 重构为 knowledge.import_into（往已存在的本地库追加 文件/文件夹/zip，合并语义、同名覆盖；引用型外部库只读不接受导入），新增 knowledge.save_file 把编辑内容写回知识库内文本文件（仅本地库、防越界）；save_base 对本地副本库保留 local 标记；修正 frozen 态项目根定位（PyInstaller 下取 exe 所在目录）
+2、前端知识库面板升级：目录树浏览（扁平文件列表本地组树，文件夹可展开）+ 文件编辑写回
+3、浏览器工具超时分级：重操作（browser_open 首屏 / browser_screenshot）固定 300s 上限；轻量探测类（wait/click/input/extract/js/pick）默认 30s、上限 120s，新增 timeout 入参支持模型显式加大
+""",
     "v3.1.93":
 """
 LLM 测试连接 enabled 字段误读修复与固定端口桥接启动脚本：

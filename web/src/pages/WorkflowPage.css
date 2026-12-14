@@ -3155,6 +3155,11 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
   overflow: hidden;
 }
+/* 嵌入设置（全屏/非全屏）时填满所在 tab 容器，不再封顶 680px */
+.wf-pluginlib.is-embedded {
+  width: 100%; height: 100%;
+  border-radius: 0; box-shadow: none;
+}
 .wf-pluginlib__head {
   display: flex; align-items: center; justify-content: space-between;
   height: 46px; padding: 0 14px;
@@ -3202,6 +3207,38 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   border: 1px dashed var(--border); border-radius: 8px;
 }
 .wf-kbimport .wf-pluginlib__import { justify-content: flex-start; }
+/* 知识库列表项：右侧「…」按钮 + 下拉菜单（重命名 / 删除） */
+.wf-kbnav { position: relative; display: flex; align-items: center; gap: 2px; }
+.wf-kbnav .wf-pluginlib__nav { flex: 1 1 auto; min-width: 0; justify-content: flex-start; }
+.wf-kbnav__name {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  text-align: left;
+}
+.wf-kbnav__more {
+  flex: 0 0 auto; width: 24px; height: 24px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 6px; background: transparent; color: var(--muted);
+  cursor: pointer; opacity: 0; transition: opacity 0.1s;
+}
+.wf-kbnav:hover .wf-kbnav__more { opacity: 1; }
+.wf-kbnav__more:hover { background: var(--panel); color: var(--text); }
+.wf-kbmenu {
+  position: absolute; right: 0; top: 100%; z-index: 20;
+  display: flex; flex-direction: column; min-width: 120px;
+  margin-top: 2px; padding: 4px;
+  background: var(--panel, #fff); border: 1px solid var(--border, #d5dbe5);
+  border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+}
+.wf-kbmenu button {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px; border: none; border-radius: 6px;
+  background: transparent; color: var(--text, #1e2633);
+  font-size: 12px; font-family: var(--font-ui); cursor: pointer; text-align: left;
+}
+.wf-kbmenu button:hover { background: var(--entry-bg, #f5f7fa); }
+.wf-kbmenu button.is-danger { color: var(--error, #e5484d); }
+.wf-kbmenu button.is-danger:hover { background: color-mix(in srgb, var(--error, #e5484d) 12%, transparent); }
 .wf-pluginlib__navtitle {
   margin: 8px 4px 2px;
   font-size: 10px; color: var(--muted);
@@ -3258,6 +3295,20 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   border-top: 1px solid var(--border);
   font-size: 10px; color: var(--muted);
 }
+/* 知识库详情头：库名 + 说明 + 编辑/删除 操作（替代常驻表单） */
+.wf-kbbar {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; padding-bottom: 10px; margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.wf-kbbar__meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wf-kbbar__meta strong {
+  font-size: 13.5px; font-weight: 600; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wf-kbbar__meta span { font-size: 11px; color: var(--muted); }
+.wf-kbbar__none { opacity: 0.6; font-style: italic; }
+.wf-kbbar__ops { display: flex; gap: 6px; flex: 0 0 auto; }
 .wf-pluginlib__headtabs {
   display: flex; gap: 4px; margin-left: 16px; margin-right: auto;
   padding: 2px; border-radius: 8px; background: var(--entry-bg);
@@ -3456,9 +3507,18 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 .wf-plugin-tool__add:hover { border-color: var(--accent); color: var(--accent); }
 
 /* ===== 知识库管理：内容浏览区（文件列表 + 正文预览） ===== */
+/* 知识库详情容器：撑满详情 main（flex column），让内容浏览随之拉伸 */
+.wf-kbmain {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .wf-kbview {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
   gap: 8px;
   margin-top: 10px;
   padding-top: 10px;
@@ -3480,7 +3540,10 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-kbview__split {
   display: grid;
+  flex: 1;
+  min-height: 0;
   grid-template-columns: 250px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 8px;
 }
 .wf-kbview__files {
@@ -3488,13 +3551,14 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  min-height: 0;
 }
 .wf-kbview__list {
   display: flex;
   flex-direction: column;
+  flex: 1;
   gap: 2px;
   min-height: 40px;
-  max-height: 300px;
   overflow-y: auto;
 }
 .wf-kbview__file {
@@ -3528,6 +3592,68 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   font-size: 10.5px;
   color: var(--muted);
 }
+/* 知识库目录树（类资源管理器：文件夹可展开，文件点开查看） */
+.wf-kbtree__branch { display: flex; flex-direction: column; }
+.wf-kbtree__dir,
+.wf-kbtree__file {
+  display: flex; align-items: center; gap: 4px;
+  width: 100%; box-sizing: border-box;
+  height: 26px; padding: 0 6px;
+  border: none; border-radius: 6px;
+  background: transparent; color: var(--text);
+  font-size: 12px; font-family: var(--font-ui); cursor: pointer;
+  text-align: left;
+}
+.wf-kbtree__dir:hover,
+.wf-kbtree__file:hover { background: var(--entry-bg); }
+.wf-kbtree__file.is-active { background: var(--accent-lo); color: var(--accent); }
+.wf-kbtree__dir > svg:first-child { flex: 0 0 auto; color: var(--muted); }
+.wf-kbtree__dir-icon { flex: 0 0 auto; color: var(--accent); }
+.wf-kbtree__file-icon { flex: 0 0 auto; color: var(--muted); }
+.wf-kbtree__file.is-active .wf-kbtree__file-icon { color: var(--accent); }
+.wf-kbtree__name {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.wf-kbtree__dir em,
+.wf-kbtree__file em {
+  flex: 0 0 auto; font-style: normal; font-size: 10px; color: var(--muted);
+}
+/* 知识库文件编辑器（右栏：查看 / 修改 / 保存） */
+.wf-kbview__editor {
+  display: flex; flex-direction: column;
+  min-width: 0; min-height: 0; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--entry-bg);
+}
+.wf-kbview__editor-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  flex: 0 0 auto; padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.wf-kbview__editor-title {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px; color: var(--text);
+}
+.wf-kbview__textarea {
+  flex: 1 1 auto; min-height: 120px; width: 100%;
+  margin: 0; padding: 8px 10px;
+  border: none; outline: none; resize: none; box-sizing: border-box;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px; line-height: 1.6;
+  color: var(--text); background: transparent;
+}
+.wf-kbview__textarea[readonly] { color: var(--muted); }
+.wf-kbview__editor-foot {
+  flex: 0 0 auto; padding: 4px 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px; color: var(--muted);
+}
+.wf-kbview__editor-foot .is-ok { color: var(--accent, #4da3ff); }
+.wf-kbview__editor-foot .is-dirty { color: var(--warn, #d29922); }
+.wf-kbview__editor-foot .is-err { color: var(--error, #e5484d); }
 .wf-kbview__content {
   display: flex;
   flex-direction: column;

@@ -922,7 +922,7 @@ def test_agent_browser_screenshot_no_identity_falls_back_unknown(iso_root, monke
 
 
 def test_agent_browser_extract_caps_tool_timeout(iso_root, monkeypatch):
-    """browser_extract 的单工具超时：remaining 大于上限时钳到 _BROWSER_TOOL_TIMEOUT_MAX。"""
+    """browser_extract 轻量工具超时：无 timeout → 默认 30s；可加大；remaining 更小时按 remaining。"""
     captured = {}
 
     def _fake_extract(tab_id, selector, mode="text", attr="", timeout=30, **_kw):
@@ -932,18 +932,24 @@ def test_agent_browser_extract_caps_tool_timeout(iso_root, monkeypatch):
     monkeypatch.setattr(agent_service.browser_automation, "extract", _fake_extract)
     ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
 
+    # 无 timeout → 轻量类默认 30s
     assert agent_service._run_browser_tool(
         "browser_extract", {"selector": "#a"}, 30000, None, "tab-1", ctx) == {"value": "ok"}
-    assert captured["timeout"] == agent_service._BROWSER_TOOL_TIMEOUT_MAX
+    assert captured["timeout"] == agent_service._BROWSER_TOOL_TIMEOUT_DEFAULT
 
-    # remaining 小于上限时按 remaining 传入
+    # 显式加大（上限内）按传入值
+    agent_service._run_browser_tool(
+        "browser_extract", {"selector": "#a", "timeout": 90}, 30000, None, "tab-1", ctx)
+    assert captured["timeout"] == 90.0
+
+    # remaining 小于默认时按 remaining 钳位
     agent_service._run_browser_tool(
         "browser_extract", {"selector": "#a"}, 5, None, "tab-1", ctx)
     assert captured["timeout"] == 5
 
 
 def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
-    """browser_wait 等待时长：模型可传 timeout（默认 10s / 上限 120s），再按剩余时间钳位。"""
+    """browser_wait 等待时长：模型可传 timeout（默认 30s / 上限 120s），再按剩余时间钳位。"""
     captured = {}
 
     def _fake_wait(tab_id, selector, timeout=30, visible=True, **_kw):
@@ -953,13 +959,13 @@ def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
     monkeypatch.setattr(agent_service.browser_automation, "wait_element", _fake_wait)
     ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
 
-    # 缺省 timeout → 默认 10s（快探测语义；不再钳到 300s 烧满 Agent 预算）
+    # 缺省 timeout → 默认 30s（不再钳到 300s 烧满 Agent 预算）
     out = agent_service._run_browser_tool(
         "browser_wait", {"selector": "#a"}, 30000, None, "tab-1", ctx)
-    assert out == {"found": True, "selector": "#a", "timeout": 10.0}
-    assert captured["timeout"] == 10.0
+    assert out == {"found": True, "selector": "#a", "timeout": 30.0}
+    assert captured["timeout"] == 30.0
 
-    # 显式 timeout：正常值 / 超上限按 120 计 / 非法值回落默认
+    # 显式 timeout：正常值 / 超上限按 120 计 / 非法值回落默认 30
     agent_service._run_browser_tool(
         "browser_wait", {"selector": "#a", "timeout": 90}, 30000, None, "tab-1", ctx)
     assert captured["timeout"] == 90.0
@@ -968,7 +974,7 @@ def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
     assert captured["timeout"] == 120.0
     agent_service._run_browser_tool(
         "browser_wait", {"selector": "#a", "timeout": "bad"}, 30000, None, "tab-1", ctx)
-    assert captured["timeout"] == 10.0
+    assert captured["timeout"] == 30.0
 
     # 剩余时间比等待时长短 → 按剩余时间钳位（快速失败）
     agent_service._run_browser_tool(
@@ -1081,7 +1087,7 @@ def test_tool_observation_content_vision_gating(iso_root, monkeypatch):
 ])
 def test_agent_browser_interaction_caps_tool_timeout(iso_root, monkeypatch,
                                                     tool, fn, arg):
-    """browser_click / browser_input 的单工具超时：钳到 _BROWSER_TOOL_TIMEOUT_MAX。"""
+    """browser_click / browser_input 轻量工具超时：无 timeout → 默认 30s；remaining 更小按 remaining。"""
     captured = {}
 
     def _fake(*_a, **_kw):
@@ -1096,13 +1102,13 @@ def test_agent_browser_interaction_caps_tool_timeout(iso_root, monkeypatch,
     else:
         args[arg] = "x"
     agent_service._run_browser_tool(tool, args, 30000, None, "tab-1", ctx)
-    assert captured["timeout"] == agent_service._BROWSER_TOOL_TIMEOUT_MAX
+    assert captured["timeout"] == agent_service._BROWSER_TOOL_TIMEOUT_DEFAULT
     agent_service._run_browser_tool(tool, args, 5, None, "tab-1", ctx)
     assert captured["timeout"] == 5
 
 
 def test_agent_browser_js_caps_tool_timeout(iso_root, monkeypatch):
-    """browser_js 的单工具超时：钳到 _BROWSER_TOOL_TIMEOUT_MAX。"""
+    """browser_js 轻量工具超时：无 timeout → 默认 30s；remaining 更小按 remaining。"""
     captured = {}
 
     def _fake_eval(tab_id, script, timeout=30):
@@ -1114,14 +1120,14 @@ def test_agent_browser_js_caps_tool_timeout(iso_root, monkeypatch):
     out = agent_service._run_browser_tool(
         "browser_js", {"script": "1"}, 30000, None, "tab-1", ctx)
     assert out == {"result": "ok"}
-    assert captured["timeout"] == agent_service._BROWSER_TOOL_TIMEOUT_MAX
+    assert captured["timeout"] == agent_service._BROWSER_TOOL_TIMEOUT_DEFAULT
     agent_service._run_browser_tool(
         "browser_js", {"script": "1"}, 5, None, "tab-1", ctx)
     assert captured["timeout"] == 5
 
 
 def test_agent_browser_open_caps_tool_timeout(iso_root, monkeypatch):
-    """browser_open（navigate）的单工具超时：钳到 _BROWSER_TOOL_TIMEOUT_MAX。"""
+    """browser_open（navigate）重操作超时：固定 300s 上限；remaining 更小按 remaining。"""
     captured = {}
     monkeypatch.setattr(
         agent_service.browser_automation, "ensure_session",
@@ -1136,14 +1142,14 @@ def test_agent_browser_open_caps_tool_timeout(iso_root, monkeypatch):
     out = agent_service._run_browser_tool(
         "browser_open", {"url": "https://x"}, 30000, None, "tab-1", ctx)
     assert out == {"url": "https://x", "title": "t"}
-    assert captured["timeout"] == agent_service._BROWSER_TOOL_TIMEOUT_MAX
+    assert captured["timeout"] == agent_service._BROWSER_HEAVY_TIMEOUT_MAX
     agent_service._run_browser_tool(
         "browser_open", {"url": "https://x"}, 5, None, "tab-1", ctx)
     assert captured["timeout"] == 5
 
 
 def test_agent_browser_screenshot_caps_tool_timeout(iso_root, monkeypatch):
-    """browser_screenshot（screenshot）的单工具超时：钳到 _BROWSER_TOOL_TIMEOUT_MAX。"""
+    """browser_screenshot（screenshot）重操作超时：固定 300s 上限；remaining 更小按 remaining。"""
     captured = {}
 
     def _fake_shot(tab_id, path, timeout=30, full_page=False, cancel_event=None):
@@ -1155,7 +1161,7 @@ def test_agent_browser_screenshot_caps_tool_timeout(iso_root, monkeypatch):
     ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
     agent_service._run_browser_tool(
         "browser_screenshot", {"full_page": True}, 30000, None, "tab-1", ctx)
-    assert captured["timeout"] == agent_service._BROWSER_TOOL_TIMEOUT_MAX
+    assert captured["timeout"] == agent_service._BROWSER_HEAVY_TIMEOUT_MAX
     agent_service._run_browser_tool(
         "browser_screenshot", {"full_page": True}, 5, None, "tab-1", ctx)
     assert captured["timeout"] == 5
