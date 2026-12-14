@@ -69,6 +69,67 @@
 /* 首个按钮不画左边框，避免与工具条外边框叠成双线 */
 .browser-page__btn:first-child { border-left: 0; }
 
+/* ---- Profile 切换器（工具条内：URL 输入 → ＋ → Profile → 外部打开，紧凑成组）---- */
+.browser-page__profile {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+/* 按钮复用 .browser-page__btn 基础样式：与图标按钮同高/同圆角/同 hover 态 */
+.browser-page__profile__btn {
+  font-size: 11px;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--muted);
+}
+.browser-page__profile__btn:not(:disabled):hover {
+  color: var(--text);
+}
+.browser-page__profile__btn svg { flex: 0 0 auto; }
+.browser-page__profile__label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 72px;
+}
+/* 下拉菜单：绝对定位在按钮下方、右对齐 */
+.browser-page__profile__menu {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 4px;
+  min-width: 160px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgba(0,0,0,0.18);
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.browser-page__profile__item {
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.browser-page__profile__item:hover {
+  background: var(--heading-active);
+}
+.browser-page__profile__item.active {
+  color: var(--accent);
+  font-weight: 500;
+}
+
 /* iframe 容器：占满工具条之外的剩余高度 */
 .browser-page__frames {
   position: relative;

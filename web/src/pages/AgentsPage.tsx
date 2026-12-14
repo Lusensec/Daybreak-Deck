@@ -36,6 +36,7 @@ import {
   KnowledgeManagerModal, SkillLibraryModal,
 } from "../features/workflow/managers";
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
+import { ProfileManager, type BrowserProfile } from "../features/browser/ProfileManager";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
 import {
   useLiveRun, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
@@ -78,6 +79,8 @@ interface AgentDoc {
   knowledge_bases: string[];
   skills: string[];
   workspace: string;
+  /** 浏览器 Profile 隔离：空 = shared（共享 profile），非空为私有 profile id */
+  browser_profile_id: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -694,6 +697,8 @@ function normalizeDoc(raw: unknown): AgentDoc {
     knowledge_bases: list(data.knowledge_bases),
     skills: list(data.skills),
     workspace: String(data.workspace ?? ""),
+    // 浏览器 profile 隔离：空 = shared（共享 profile）
+    browser_profile_id: String(data.browser_profile_id ?? ""),
     created_at: String(data.created_at ?? ""),
     updated_at: String(data.updated_at ?? ""),
   };
@@ -1052,6 +1057,7 @@ export function AgentDetailPage() {
   // 全局资源管理器（与工作流节点面板同源，复用 features/workflow/managers）
   const [skillMgrOpen, setSkillMgrOpen] = useState(false);
   const [kbMgrOpen, setKbMgrOpen] = useState(false);
+  const [profileMgrOpen, setProfileMgrOpen] = useState(false);
   // 聊天输入框提示词 AI 优化弹窗（kind=agent_task，优化"这条要发送的消息"）
   const [taskOptimizeOpen, setTaskOptimizeOpen] = useState(false);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
@@ -1147,6 +1153,11 @@ export function AgentDetailPage() {
   const [wsLoading, setWsLoading] = useState(false);
   const [wsLoaded, setWsLoaded] = useState(false);
   const [wsError, setWsError] = useState("");
+  // ---- 浏览器 Profile（表单区下拉，选中值写入 doc.browser_profile_id）----
+  // 当前选中 profile id（"" = 共享 profile，默认）
+  const [browserProfile, setBrowserProfile] = useState<string>("");
+  // 可选 profile 列表（shared 条目固定展示，is_shared 的在选项里过滤掉只保留 name 展示）
+  const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
   // ---- 流式回复：request_id 过滤 + ref 累积 + rAF 节流刷新 ----
   // 是否仍挂载：离开页面时不要把应用级快照删掉（任务仍在跑，回来还要靠它还原）
   const mountedRef = useRef(true);
@@ -1696,6 +1707,8 @@ export function AgentDetailPage() {
       // reasoning_effort 未保存时（空串）默认 none，显示「默认」
       setChatEffort(agentDoc.reasoning_effort || "none");
       setChatMode(agentDoc.mode);
+      // 浏览器 profile 绑定（"" = shared 共享 profile）
+      setBrowserProfile(agentDoc.browser_profile_id ?? "");
       // 直接访问 /agents/:id 时也把该 Agent 登记为顶部标签
       useAgentTabs.getState().ensure(agentDoc.id, agentDoc.name);
       setDirty(false);
@@ -2094,6 +2107,27 @@ export function AgentDetailPage() {
     };
     void load();
     const unsub = subscribeEvent("llm.changed", () => {
+      if (!canceled) void load();
+    });
+    return () => { canceled = true; unsub(); };
+  }, []);
+
+  // 浏览器 Profile 列表：挂载时加载一次；后端增删改会广播 browser.profile.changed，
+  // 订阅后刷新，保证选项与本地 config/browser_profiles.json 一致
+  useEffect(() => {
+    let canceled = false;
+    const load = async () => {
+      try {
+        const r = await sendCommand("browser.profile.list", {});
+        if (canceled) return;
+        setProfiles((r.profiles as BrowserProfile[]) ?? []);
+      } catch {
+        // 桥接未就绪 / 无权限时保持空列表
+        if (!canceled) setProfiles([]);
+      }
+    };
+    void load();
+    const unsub = subscribeEvent("browser.profile.changed", () => {
       if (!canceled) void load();
     });
     return () => { canceled = true; unsub(); };
@@ -2939,6 +2973,7 @@ export function AgentDetailPage() {
         <KnowledgeManagerModal onClose={() => setKbMgrOpen(false)} />,
         document.body,
       ) : null}
+      {profileMgrOpen ? <ProfileManager onClose={() => setProfileMgrOpen(false)} /> : null}
       <div className="agents-detail__body">
         {configCollapsed ? null : (
         <div className="agents-detail__config" style={{ width: configWidth }}>
@@ -3545,6 +3580,53 @@ export function AgentDetailPage() {
                     </div>
                   );
                 })}
+            </div>
+          </section>
+
+          {/* 浏览器 Profile：单选（默认 shared），管理走 ProfileManager 弹窗 */}
+          <section className="wf-ai-section">
+            <div className="wf-agent-tools__head">
+              <div className="wf-ai-section__head">浏览器 Profile · 已选 1</div>
+              <div className="wf-agent-tools__headactions">
+                <button
+                  type="button"
+                  className="wf-btn wf-btn--sm"
+                  title="管理浏览器 Profile（新增 / 改名 / 删除）"
+                  onClick={() => setProfileMgrOpen(true)}
+                >
+                  <Settings size={13} /> 管理
+                </button>
+              </div>
+            </div>
+            <div className="wf-field__hint">
+              每个 Profile 有独立的 cookie / 登录态，用于多账号场景；留空（共享）时所有 Agent 使用同一登录态。管理 Profile 请点「管理」。
+            </div>
+            <div className="wf-agent-tools">
+              {/* 共享 profile（默认）选项：id = "" */}
+              <label className="wf-agent-tool" key="__shared__">
+                <input
+                  type="radio"
+                  name="browser-profile"
+                  checked={browserProfile === ""}
+                  onChange={() => { setBrowserProfile(""); patch({ browser_profile_id: "" }); }}
+                />
+                <span className="wf-agent-tool__name">共享 profile（默认）</span>
+                <span className="wf-agent-tool__desc">所有 Agent 共用登录态</span>
+              </label>
+              {profiles.filter((p) => !p.is_shared).map((p) => (
+                <label className="wf-agent-tool" key={p.id}>
+                  <input
+                    type="radio"
+                    name="browser-profile"
+                    checked={browserProfile === p.id}
+                    onChange={() => { setBrowserProfile(p.id); patch({ browser_profile_id: p.id }); }}
+                  />
+                  <span className="wf-agent-tool__name">{p.name}</span>
+                  <span className="wf-agent-tool__desc">
+                    {p.user_agent.trim() !== "" ? "UA 已自定义" : ""}
+                  </span>
+                </label>
+              ))}
             </div>
           </section>
 

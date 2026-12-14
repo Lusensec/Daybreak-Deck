@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { ArrowLeft, ArrowRight, ExternalLink, Plus, RefreshCw } from "lucide-react";
-import { sendCommand } from "../services/ws";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, Plus, RefreshCw } from "lucide-react";
+import { sendCommand, subscribeEvent } from "../services/ws";
 import { BROWSER_MENU, normalizeUrl, useBrowserStore } from "../features/browser/store";
+import type { BrowserProfile } from "../features/browser/ProfileManager";
 import { useNativeBrowserSuspend } from "../features/browser/useNativeBrowserSuspend";
 import { useToast } from "../components/toast";
 import { useDetachStore } from "../features/floating/detachStore";
@@ -65,6 +66,50 @@ export function BrowserPage() {
   useEffect(() => {
     if (activeTabId) useBrowserStore.getState().setActive(activeTabId);
   }, [activeTabId]);
+
+  // ---- 浏览器 Profile 切换器 ----
+  // activeProfile："" = 共享 profile（默认），非空 = 私有 profile id
+  // 新开标签时若 activeProfile 非空，标签 ID 追加 ·<profile> 后缀，
+  // 后端 native_browser._profile_dir_for_tab 据此路由到对应 profile 目录
+  const [activeProfile, setActiveProfile] = useState<string>("");
+  const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
+  const [profileOpen, setProfileOpen] = useState(false);
+
+  // 加载 profile 列表；订阅后端增删改广播保持同步
+  useEffect(() => {
+    let canceled = false;
+    const load = () => {
+      sendCommand("browser.profile.list", {})
+        .then((r) => { if (!canceled) setProfiles((r.profiles as BrowserProfile[]) ?? []); })
+        .catch(() => {});
+    };
+    load();
+    const unsub = subscribeEvent("browser.profile.changed", load);
+    return () => { canceled = true; unsub(); };
+  }, []);
+
+  // 下拉菜单点击外部关闭 + Escape
+  useEffect(() => {
+    if (!profileOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!e.target || !(e.target instanceof HTMLElement)) return;
+      if (!e.target.closest(".browser-page__profile")) setProfileOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setProfileOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [profileOpen]);
+  const activeProfileObj = profiles.find((p) => p.id === activeProfile);
+  // 显示名：shared/空 → 「默认」；超长（>6 字）截断加 …
+  const profileLabel = activeProfile === "" || !activeProfileObj
+    ? "默认"
+    : activeProfileObj.name.length > 6
+      ? `${activeProfileObj.name.slice(0, 6)}…`
+      : activeProfileObj.name;
 
   // 标签切换或 URL 被外部更新时，同步地址栏草稿（正在输入时不覆盖）
   useEffect(() => {
@@ -268,7 +313,9 @@ export function BrowserPage() {
   function openInNewTab() {
     const url = normalizeUrl(address) || activeTab?.url;
     if (!url) return;
-    const tab = useBrowserStore.getState().openUrlTab(url);
+    // 非 shared/空的 profile：新标签 ID 追加 ·<profile> 后缀（已含「·」不重复追加）
+    const suffix = activeProfile || undefined;
+    const tab = useBrowserStore.getState().openUrlTab(url, suffix);
     navigate(`/browser/${encodeURIComponent(tab.menu)}/${encodeURIComponent(tab.name)}`);
   }
 
@@ -363,6 +410,38 @@ export function BrowserPage() {
         >
           <Plus size={15} />
         </button>
+        {/* 工具条按钮顺序：URL 输入 → ＋ → Profile 切换器 → 外部打开（紧凑成组，仅多于 1 个 profile 时显示） */}
+        {profiles.length > 1 && (
+          <div className="browser-page__profile">
+            <button
+              className="browser-page__btn browser-page__profile__btn"
+              title="浏览器 Profile（影响新开标签）"
+              onClick={() => setProfileOpen((v) => !v)}
+            >
+              <Globe size={14} />
+              <span className="browser-page__profile__label">{profileLabel}</span>
+            </button>
+            {profileOpen && (
+              <div className="browser-page__profile__menu">
+                <button
+                  className={"browser-page__profile__item" + (activeProfile === "" ? " active" : "")}
+                  onClick={() => { setActiveProfile(""); setProfileOpen(false); }}
+                >
+                  共享 profile（默认）
+                </button>
+                {profiles.filter((p) => !p.is_shared).map((p) => (
+                  <button
+                    key={p.id}
+                    className={"browser-page__profile__item" + (activeProfile === p.id ? " active" : "")}
+                    onClick={() => { setActiveProfile(p.id); setProfileOpen(false); }}
+                  >
+                    {p.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <button
           className="browser-page__btn browser-page__btn--icon"
           onClick={() => void openExternal()}

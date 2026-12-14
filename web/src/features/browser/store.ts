@@ -22,10 +22,10 @@ interface BrowserState {
   tabs: BrowserTab[];
   activeId: string;   // "" 表示无激活标签
   returnTo: string;   // 打开第一个标签之前的应用内路径（用于关闭最后一个标签后返回）
-  openTab: (menu: string, name: string, url: string, returnTo?: string) => BrowserTab;
+  openTab: (menu: string, name: string, url: string, returnTo?: string, profileSuffix?: string) => BrowserTab;
   /** 确保标签存在（不存在则创建），但不改变当前激活标签；供 Agent 专属标签后台使用 */
-  ensureTab: (menu: string, name: string, url: string) => BrowserTab;
-  openUrlTab: (url: string) => BrowserTab;
+  ensureTab: (menu: string, name: string, url: string, profileSuffix?: string) => BrowserTab;
+  openUrlTab: (url: string, profileSuffix?: string) => BrowserTab;
   closeTab: (id: string) => { remaining: number; nextId: string };
   setActive: (id: string) => void;
   /** 更新固定「首页」标签的地址（来自通用设置 browser_home_url） */
@@ -41,6 +41,13 @@ interface BrowserState {
 /** 标签 id：菜单名不含连续双下划线，工具名在菜单内唯一 → 拼接不会冲突 */
 function makeTabId(menu: string, name: string): string {
   return `${menu}::${name}`;
+}
+
+/** 追加 profile 后缀：仅对新建标签生效（已含「·」的 id 不重复追加；shared/空 不传） */
+function applyProfileSuffix(id: string, profileSuffix?: string): string {
+  if (!profileSuffix) return id;
+  if (id.includes("·")) return id;
+  return `${id}·${profileSuffix}`;
 }
 
 /** 规范化用户/工具填写的地址：补全协议，空值返回空串 */
@@ -71,12 +78,12 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   activeId: "",
   returnTo: "",
 
-  openTab: (menu, name, url, returnTo) => {
+  openTab: (menu, name, url, returnTo, profileSuffix) => {
     url = normalizeUrl(url);
     // 空参数会生成 id 为 "::" 的幽灵标签（顶栏入口指向 /browser/ 且无法关闭对应页面），直接拒绝
     if (!menu || !name || !url) throw new Error("浏览器标签缺少菜单、工具名或 URL");
     const st = get();
-    const id = makeTabId(menu, name);
+    const id = applyProfileSuffix(makeTabId(menu, name), profileSuffix);
     const existing = st.tabs.find((t) => t.id === id);
     // 去重：已存在只激活，不重复添加；若上次停在 about:blank，用工具配置地址恢复
     if (existing) {
@@ -105,11 +112,11 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   },
 
   /** 确保标签存在但不改变激活态：Agent 专属标签只在后台同步页面，不抢占用户正在看的标签 */
-  ensureTab: (menu, name, url) => {
+  ensureTab: (menu, name, url, profileSuffix) => {
     url = normalizeUrl(url);
     if (!menu || !name || !url) throw new Error("浏览器标签缺少菜单、工具名或 URL");
     const st = get();
-    const id = makeTabId(menu, name);
+    const id = applyProfileSuffix(makeTabId(menu, name), profileSuffix);
     const existing = st.tabs.find((t) => t.id === id);
     if (existing) return existing;
     const tab: BrowserTab = { id, menu, name, url, history: [url], hIndex: 0 };
@@ -118,7 +125,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   },
 
   /** 用当前窗口的新标签页打开任意链接（不绑定具体工具；外部打开走 shell.open_url） */
-  openUrlTab: (url) => {
+  openUrlTab: (url, profileSuffix) => {
     url = normalizeUrl(url);
     if (!url) throw new Error("新标签页缺少链接地址");
     const st = get();
@@ -128,8 +135,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     let n = 1;
     while (used.has(`新标签页 ${n}`)) n += 1;
     const name = `新标签页 ${n}`;
+    const id = applyProfileSuffix(makeTabId(BROWSER_MENU, name), profileSuffix);
     const tab: BrowserTab = {
-      id: makeTabId(BROWSER_MENU, name),
+      id,
       menu: BROWSER_MENU,
       name,
       url,

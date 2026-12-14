@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain, ChevronRight } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain, ChevronRight, Globe } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { KnowledgeManagerModal, SkillLibraryModal, McpManagerModal, SubagentManagerModal, PluginLibraryModal } from "../features/workflow/managers";
 import { MemoryManagerModal } from "../features/workflow/MemoryManager";
@@ -10,6 +10,7 @@ import { useToast } from "./toast";
 import { useSettingsModal } from "../store/settingsModal";
 import { useMenuStore } from "../features/menu/store";
 import { BROWSER_HOME_URL } from "../features/browser/store";
+import { ProfileManager } from "../features/browser/ProfileManager";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeChoice } from "../theme/ThemeProvider";
@@ -19,9 +20,9 @@ import { useDraggable } from "../hooks/useDraggable";
 import { useResize } from "../hooks/useResize";
 import "./SettingsModal.css";
 
-export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "memory" | "update";
+export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "memory" | "browser" | "update";
 
-const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins", "memory", "tools", "update"]);
+const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins", "memory", "tools", "browser", "update"]);
 
 type LlmConfig = {
   provider: string;
@@ -1323,6 +1324,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "subagents", label: "子 Agent", icon: Bot },
     { key: "plugins", label: "插件库", icon: Package },
     { key: "memory", label: "Agent 记忆", icon: Brain },
+    { key: "browser", label: "浏览器 Profile", icon: Globe },
     { key: "update", label: "更新检查", icon: Download },
   ];
 
@@ -2388,6 +2390,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
           {/* ================= Agent 记忆（全局共享 + 单 Agent 专属，可在此编辑/AI 整理） ================= */}
           {tab === "memory" ? <MemoryManagerModal embedded /> : null}
+
+          {/* ================= 浏览器 Profile（内嵌 ProfileManager 管理列表） ================= */}
+          {tab === "browser" ? <ProfileManager embedded /> : null}
 
           {/* ================= 更新设置（GitHub 检查更新 + 工作台介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}

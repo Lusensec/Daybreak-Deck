@@ -1676,7 +1676,37 @@ def _browser_guard() -> None:
 
 
 def _browser_tab(run: dict) -> str:
-    return f"wf::{run['workflow_id']}"
+    """工作流浏览器标签键；若工作流内 Agent 节点绑定了非 shared profile，追加 ·<profile_id> 后缀。
+
+    背景：工作流里的浏览器节点（browser_open 等）共用一个标签键。当工作流引用了
+    绑定 profile 的 Agent 时，浏览器操作需落在正确的 profile，因此追加后缀区分。
+    """
+    base = f"wf::{run['workflow_id']}"
+    # 解析工作流数据里的 Agent 节点，取第一个非 shared 的 browser_profile_id
+    try:
+        data = run.get("data") or {}
+        nodes = data.get("nodes") or []
+        for node in nodes:
+            if not isinstance(node, dict) or node.get("type") != "agent":
+                continue
+            node_data = node.get("data") if isinstance(node.get("data"), dict) else {}
+            agent_id = str(node_data.get("agent_id", ""))
+            if not agent_id:
+                continue
+            # 延迟导入，避免循环引用
+            from . import agent_profile_service, browser_profile_service
+            try:
+                doc = agent_profile_service.get_agent(agent_id)
+                bp = str(doc.get("browser_profile_id", "")).strip()
+                # 仅对有效且非 shared 的 profile 追加后缀
+                if bp and bp != "shared" and browser_profile_service.validate_profile_id(bp):
+                    return f"{base}·{bp}"
+            except Exception:
+                continue
+    except Exception:
+        pass
+    # 未找到任何非 shared profile，返回 base（兼容现状）
+    return base
 
 
 def _browser_ctx(**ctx) -> str:

@@ -222,6 +222,8 @@ def _normalize(patch) -> dict:
         "knowledge_bases": _str_list(patch.get("knowledge_bases")),
         "skills": _str_list(patch.get("skills")),
         "workspace": _str(patch.get("workspace")),
+        # 浏览器 profile 隔离：缺省 "" 表示 shared（共享 profile）
+        "browser_profile_id": _str(patch.get("browser_profile_id")),
     }
 
 
@@ -434,6 +436,9 @@ def resolve(agent_id: str) -> dict:
                           or _str(cfg.get("model"))),
         "agent_id": _check_id(agent_id),
         "agent_revision": _revision_of(doc),
+        # 浏览器 profile 隔离：缺省 "" 表示 shared（共享 profile），
+        # 供 agent_chat_service / workflow_service 运行时选择对应浏览器 profile
+        "browser_profile_id": _str(data.get("browser_profile_id")),
     })
     # Agent 仍使用内置默认输出上限（旧档案 4096 / 当前 65536）时跟随当前模型；
     # 用户在 Agent 高级设置中显式改过的其他值优先。

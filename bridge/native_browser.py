@@ -122,16 +122,49 @@ def _dpi_scale(form) -> float:
 
 
 def _profile_dir() -> str:
-    """浏览器专用 WebView2 profile：与主界面 profile 分开，避免互相清理。"""
-    if getattr(sys, "frozen", False):
-        base = Path(sys.executable).resolve().parent / "data"
-    else:
-        from .menu_service import project_root as _pr
+    """浏览器专用 WebView2 profile：与主界面 profile 分开，避免互相清理（shared 默认）。"""
+    return _profile_dir_for_tab("")
 
-        base = Path(_pr()) / "data"
-    target = base / "browser-webview2"
-    target.mkdir(parents=True, exist_ok=True)
-    return str(target)
+
+def _profile_dir_for_tab(tab_id: str) -> str:
+    """按 tab_id 尾部 ·<profile_id> 后缀解析 profile 目录。
+
+    后缀规则（中点 U+00B7）：
+      - 无后缀 / 后缀为 shared → data/browser-webview2
+      - 后缀为有效 profile_id → data/browser-profiles/<profile_id>
+    目录不存在时自动创建。
+    """
+    # 解析 tab_id 尾部 ·<profile_id> 后缀
+    profile_id = ""
+    if "·" in tab_id:
+        profile_id = tab_id.rsplit("·", 1)[-1].strip()
+
+    # shared 或空 → 默认目录
+    if not profile_id or profile_id == "shared":
+        if getattr(sys, "frozen", False):
+            base = Path(sys.executable).resolve().parent / "data"
+        else:
+            from .menu_service import project_root as _pr
+            base = Path(_pr()) / "data"
+        target = base / "browser-webview2"
+        target.mkdir(parents=True, exist_ok=True)
+        return str(target)
+
+    # 验证 profile 是否存在（延迟导入避免循环引用）
+    try:
+        from . import browser_profile_service
+        if not browser_profile_service.validate_profile_id(profile_id):
+            print(f"[bridge] profile {profile_id!r} 不存在，降级为 shared（tab={tab_id}）")
+            return _profile_dir()
+    except Exception:
+        return _profile_dir()
+
+    # 取 profile 目录
+    try:
+        from . import browser_profile_service
+        return browser_profile_service.profile_dir_for(profile_id)
+    except Exception:
+        return _profile_dir()
 
 
 def _devtools_enabled() -> bool:
@@ -207,6 +240,35 @@ class _Host:
         self.view.EnsureCoreWebView2Async(None)
 
     # ---- WebView2 生命周期 ----
+    def _apply_ua_override(self) -> None:
+        """若该标签绑定的 profile 配了 user_agent，通过 CDP 覆盖 WebView2 默认 UA。
+
+        在 _on_ready 完成初始化后及每次导航（NavigationStarting）时调用；
+        未配 user_agent 的 profile 不做覆盖，保持 WebView2 默认 UA。
+        """
+        try:
+            # 从 tab_id 解析 profile_id（与 _profile_dir_for_tab 相同的规则）
+            profile_id = ""
+            if "·" in self.tab_id:
+                profile_id = self.tab_id.rsplit("·", 1)[-1].strip()
+            if not profile_id or profile_id == "shared":
+                return
+            from . import browser_profile_service
+            profile = browser_profile_service.get_profile(profile_id)
+            if not profile:
+                return
+            ua = str(profile.get("user_agent", "")).strip()
+            if not ua:
+                return
+            core = self.view.CoreWebView2
+            if core is None:
+                return
+            import json as _json
+            params = _json.dumps({"userAgent": ua})
+            core.CallDevToolsProtocolMethodAsync("Network.setUserAgentOverride", params)
+        except Exception as e:
+            print(f"[bridge] UA 覆盖失败 tab={self.tab_id}: {e}")
+
     def _on_ready(self, _sender, args) -> None:
         try:
             if not args.IsSuccess:
@@ -244,6 +306,8 @@ class _Host:
                 core.AddScriptToExecuteOnDocumentCreated(script)
             except Exception as e:
                 print(f"[bridge] 滚动条样式注入失败（忽略）：{e}")
+            # 应用 profile 的 UA 覆盖（在 pending_url 导航前生效）
+            self._apply_ua_override()
             if self._pending_url:
                 core.Navigate(self._pending_url)
                 self._pending_url = ""
@@ -256,6 +320,10 @@ class _Host:
             self.view.ZoomFactor = self._zoom
         except Exception:
             pass
+        # 每次导航后重新应用 UA 覆盖（NavigationCompleted 钩子；
+        # NavigationStarting 里 ZoomFactor 尚未就绪但 CDP 可用，
+        # 统一在此处调用，两次触发时第二次幂等）
+        self._apply_ua_override()
 
     def _on_context_menu(self, _sender, args) -> None:
         """右键菜单：开关开启时在默认菜单末尾追加「分隔线 + 调试页面…」。
@@ -484,7 +552,7 @@ def attach(tab_id: str, url: str, rect: dict, show: bool = True,
             global _SUSPENDED
             host = _HOSTS.get(tab_id)
             if host is None:
-                host = _Host(form, tab_id, _profile_dir())
+                host = _Host(form, tab_id, _profile_dir_for_tab(tab_id))
                 _HOSTS[tab_id] = host
             else:
                 # 从浮动子窗口收回时复用同一个 WebView2（不销毁重建）
@@ -699,7 +767,7 @@ def attach_to(form, tab_id: str, url: str, rect: dict, show: bool = True) -> dic
         def _do():
             host = _HOSTS.get(tab_id)
             if host is None:
-                host = _Host(form, tab_id, _profile_dir())
+                host = _Host(form, tab_id, _profile_dir_for_tab(tab_id))
                 _HOSTS[tab_id] = host
             else:
                 # 主窗口 ↔ 浮窗：重挂同一控件，保留页面状态（不再 dispose 后重建）
@@ -803,7 +871,7 @@ def create_hidden_session(tab_id: str, url: str = "about:blank") -> dict:
             host = _HOSTS.get(tab_id)
             created = host is None
             if host is None:
-                host = _Host(form, tab_id, _profile_dir())
+                host = _Host(form, tab_id, _profile_dir_for_tab(tab_id))
                 _HOSTS[tab_id] = host
             else:
                 # 复用同一宿主与页面，保留登录态；不在隐藏时会话时重置页面

@@ -263,6 +263,42 @@ body.agents-resizing {
   min-width: 0;
 }
 
+/* 浏览器 Profile 下拉：原生 select 套用 wf-input 外观；「新建 profile…」链接按钮 */
+.agents-browser-profile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agents-browser-profile select.wf-input {
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+/* 浏览器 Profile 单选列表：radio 与 checkbox 尺寸一致，accent 色统一 */
+.wf-agent-tool input[type="radio"] {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.agents-workspace__link {
+  align-self: flex-start;
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.agents-workspace__link:hover {
+  text-decoration: underline;
+}
+
 .agents-refs {
   display: flex;
   flex-direction: column;

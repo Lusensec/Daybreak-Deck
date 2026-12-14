@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.95"
+APP_VERSION = "3.1.96"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.96":
+"""
+浏览器多 Profile 体系（独立 cookie/UA/数据目录）+ 知识库查看器 md/html 预览：
+1、新增 browser_profile_service：config/browser_profiles.json 档案注册表（shared 默认档 + 用户档，id 校验/原子写/磁盘用量 5s 超时统计）；native_browser 按 profile 切 WebView2 user data folder，cookie 互不串扰；新增 browser.profile.list/create/rename/delete/touch 五路由
+2、Agent / 工作流可绑定浏览器档案：agent.save_browser_profile 单字段增量保存；会话键追加 ·<profile_id> 后缀隔离，绑定失效自动降级 shared；AgentsPage 绑定入口 + 浏览器页 ProfileManager 管理面板
+3、知识库文件查看器：md 走 chat Markdown 渲染器（marked + sanitize-html）、html 走 iframe sandbox（仅 allow-scripts）预览，md/html 默认预览态可切编辑；dev 桥接固定 48766（.env.development + scripts/dev_bridge.py）
+""",
     "v3.1.95":
 """
 设置页体验精修（填充式全屏 + LLM 模型卡片白底统一）：

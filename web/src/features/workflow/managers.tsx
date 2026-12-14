@@ -31,6 +31,7 @@ import {
   type McpServer, type McpMarketItem,
 } from "./mcp";
 import { useSubagentStore, type SubagentConfig } from "./subagents";
+import { Markdown } from "../chat/Markdown";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "./agent/pickers/AgentKnowledgePicker";
 import "../../pages/WorkflowPage.css";
@@ -206,6 +207,14 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
   const [overLimit, setOverLimit] = useState(false);
   const [saveNote, setSaveNote] = useState("");
   const [readError, setReadError] = useState("");
+  // md / html 文件默认进预览态；其余文本文件只有编辑态
+  const [viewMode, setViewMode] = useState<"preview" | "edit">("edit");
+
+  /** 当前打开文件类型（决定可用预览形式） */
+  const ext = openPath ? (openPath.match(/\.[^.]+$/) ?? [""])[0].toLowerCase() : "";
+  const isMd = ext === ".md" || ext === ".markdown";
+  const isHtml = ext === ".html" || ext === ".htm";
+  const canPreview = isMd || isHtml;
 
   useEffect(() => {
     let alive = true;
@@ -249,6 +258,9 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
     setOpenPath(rel);
     setReading(true); setReadError(""); setSaveNote("");
     setDraft(""); setOrig(""); setOverLimit(false);
+    // md / html 默认预览，其余编辑
+    const e = (rel.match(/\.[^.]+$/) ?? [""])[0].toLowerCase();
+    setViewMode((e === ".md" || e === ".markdown" || e === ".html" || e === ".htm") ? "preview" : "edit");
     try {
       const r = await sendCommand("knowledge.read_file", { id: baseId, path: rel });
       const text = String(r.content ?? "");
@@ -321,6 +333,15 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
             <>
               <div className="wf-kbview__editor-head">
                 <span className="wf-kbview__editor-title" title={openPath}>{openPath}</span>
+                <div className="wf-kbview__editor-ops">
+                {canPreview ? (
+                  <button
+                    type="button" className="wf-btn wf-btn--sm"
+                    onClick={() => setViewMode(viewMode === "preview" ? "edit" : "preview")}
+                  >
+                    {viewMode === "preview" ? "编辑" : (isHtml ? "HTML 预览" : "Markdown 预览")}
+                  </button>
+                ) : null}
                 <button
                   type="button" className="wf-btn wf-btn--sm primary"
                   disabled={overLimit || !dirty || saving || reading}
@@ -328,11 +349,27 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
                 >
                   {saving ? <Loader2 size={12} className="spin" /> : null} 保存
                 </button>
+                </div>
               </div>
               {reading ? (
                 <div className="wf-kbview__state"><Loader2 size={13} className="spin" /> 正在读取…</div>
               ) : readError ? (
                 <div className="wf-kbview__state is-err">{readError}</div>
+              ) : canPreview && viewMode === "preview" ? (
+                isHtml ? (
+                  <div className="wf-kbview__preview wf-kbview__preview--html">
+                    <iframe
+                      title="HTML 预览"
+                      className="wf-kbview__html"
+                      sandbox="allow-scripts"
+                      srcDoc={draft}
+                    />
+                  </div>
+                ) : (
+                  <div className="wf-kbview__preview">
+                    <Markdown>{draft}</Markdown>
+                  </div>
+                )
               ) : (
                 <textarea
                   className="wf-kbview__textarea"

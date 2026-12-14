@@ -30,7 +30,8 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import (agent_profile_service, agent_service, history_service, llm_service,
+from . import (agent_profile_service, agent_service, browser_profile_service,
+               history_service, llm_service,
                memory_service, upload_service, workflow_service)
 
 _MAX_MESSAGE = 8000
@@ -74,9 +75,18 @@ _APPROVAL_REQUIRED_TOOLS = _READONLY_BLOCKED_TOOLS
 AGENT_BROWSER_TAB_PREFIX = "浏览器::Agent-"
 
 
-def agent_browser_tab(agent_id: str) -> str:
-    """该 Agent 专属的浏览器标签 / native 会话键：浏览器::Agent-<aid 前 8 位>。"""
-    return f"{AGENT_BROWSER_TAB_PREFIX}{str(agent_id)[:8]}"
+def agent_browser_tab(agent_id: str, profile_id: str = "") -> str:
+    """该 Agent 专属的浏览器标签 / native 会话键。
+
+    profile_id 非空且非 "shared" 时追加 ·<profile_id> 后缀（中点 U+00B7），
+    使不同 profile 的 Agent 标签落到不同 WebView2 user data folder（隔离 cookie）。
+    未绑定 profile 时保持原键（向后兼容）。
+    """
+    base = f"{AGENT_BROWSER_TAB_PREFIX}{str(agent_id)[:8]}"
+    p = (profile_id or "").strip()
+    if p and p != "shared":
+        return f"{base}·{p}"
+    return base
 
 # pending_id -> _Approval；进程内即可，RPC 与 Agent 工作线程共享
 _approvals_lock = threading.Lock()
@@ -1012,6 +1022,18 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     errored = False
     error_code = ""
     error_msg = ""
+    # 解析 Agent 绑定的浏览器 profile（未绑定或 profile 不存在时降级为 shared）
+    _browser_profile = ""
+    try:
+        _agent_doc = agent_profile_service.get_agent(aid)
+        _bp = str(_agent_doc.get("browser_profile_id", "")).strip()
+        if _bp and _bp != "shared" and browser_profile_service.validate_profile_id(_bp):
+            _browser_profile = _bp
+        elif _bp and _bp != "shared":
+            print(f"[bridge] Agent {aid} 绑定的 profile {_bp!r} 不存在，降级为 shared")
+    except Exception:
+        pass
+
     try:
         result = agent_service.run_agent(
             data,
@@ -1022,8 +1044,8 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             request_id=rid,
             # 浏览器会话并入该 Agent 专属的全局浏览器标签（按 agentId 隔离）：首次调用
             # 浏览器工具时惰性创建，工作区「浏览器」面板可实时看到 Agent 的浏览，跨轮次保留
-            # 页面状态；各 Agent 独立页面，互不串扰
-            tab_id=agent_browser_tab(aid),
+            # 页面状态；各 Agent 独立页面，互不串扰；绑定 profile 时追加后缀以隔离 cookie
+            tab_id=agent_browser_tab(aid, _browser_profile),
             history=history,
             attachments=safe_attachments,
             stream=event_sink is not None,

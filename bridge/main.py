@@ -65,6 +65,7 @@ from . import workflow_agent_service
 from . import workflow_chat_service
 from . import agent_profile_service
 from . import agent_chat_service
+from . import browser_profile_service
 from . import agent_service
 from . import schedule_service
 from . import plugin_service
@@ -727,6 +728,21 @@ def _register_builtin_commands() -> None:
 
     _bus.register("agent.chat.approve", _agent_chat_approve)
     _bus.register("agent.chat.cancel", _agent_chat_cancel)
+
+    # ---- Agent 浏览器 Profile 绑定（单字段增量保存，走 agent_profile_service.save_agent）----
+    async def _agent_save_browser_profile(p, _ws) -> dict:
+        aid = str(p.get("agent_id", "")).strip()
+        profile_id = str(p.get("browser_profile_id", "")).strip()
+        if not aid:
+            raise BridgeError("AGENT_BAD_ID", "缺少 agent_id")
+        doc = await asyncio.to_thread(_agent_call, agent_profile_service.get_agent, aid)
+        doc["browser_profile_id"] = profile_id  # 空 = shared
+        saved = await asyncio.to_thread(
+            _agent_call, agent_profile_service.save_agent, doc, doc.get("revision"))
+        await _bus.broadcast("agent.changed", {"id": aid, "source": "user"})
+        return {"ok": True, "agent": saved}
+
+    _bus.register("agent.save_browser_profile", _agent_save_browser_profile)
 
     # ---- 工作流全局变量（config/global_variables.json）----
     def _globals_call(fn, *a, **kw):
@@ -1551,6 +1567,57 @@ def _register_builtin_commands() -> None:
     _bus.register("window.drag_begin", _window_drag_begin)
     _bus.register("window.drag_end", _window_drag_end)
     _bus.register("window.navigate", _window_navigate)
+
+    # ---- 浏览器 Profile 管理（config/browser_profiles.json）----
+    def _profile_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except browser_profile_service.BrowserProfileError as e:
+            raise BridgeError(e.code, e.message) from None
+
+    async def _browser_profile_list(_p, _ws) -> dict:
+        profiles = await asyncio.to_thread(_profile_call, browser_profile_service.list_profiles)
+        return {"profiles": profiles}
+
+    async def _browser_profile_create(p, _ws) -> dict:
+        name = str(p.get("name", "")).strip()
+        user_agent = str(p.get("user_agent", "")).strip()
+        if not name:
+            raise BridgeError("PROFILE_INVALID", "profile 名称不能为空")
+        entry = await asyncio.to_thread(
+            _profile_call, browser_profile_service.create_profile, name, user_agent)
+        await _bus.broadcast("browser.profile.changed", {"profiles":
+            await asyncio.to_thread(_profile_call, browser_profile_service.list_profiles)})
+        return {"profile": entry}
+
+    async def _browser_profile_rename(p, _ws) -> dict:
+        pid = str(p.get("id", "")).strip()
+        name = str(p.get("name", "")).strip()
+        entry = await asyncio.to_thread(
+            _profile_call, browser_profile_service.rename_profile, pid, name)
+        await _bus.broadcast("browser.profile.changed", {"profiles":
+            await asyncio.to_thread(_profile_call, browser_profile_service.list_profiles)})
+        return {"profile": entry}
+
+    async def _browser_profile_delete(p, _ws) -> dict:
+        pid = str(p.get("id", "")).strip()
+        result = await asyncio.to_thread(
+            _profile_call, browser_profile_service.delete_profile, pid)
+        if result.get("ok"):
+            await _bus.broadcast("browser.profile.changed", {"profiles":
+                await asyncio.to_thread(_profile_call, browser_profile_service.list_profiles)})
+        return result
+
+    async def _browser_profile_touch(p, _ws) -> dict:
+        pid = str(p.get("id", "")).strip()
+        await asyncio.to_thread(_profile_call, browser_profile_service.touch_profile, pid)
+        return {"ok": True}
+
+    _bus.register("browser.profile.list", _browser_profile_list)
+    _bus.register("browser.profile.create", _browser_profile_create)
+    _bus.register("browser.profile.rename", _browser_profile_rename)
+    _bus.register("browser.profile.delete", _browser_profile_delete)
+    _bus.register("browser.profile.touch", _browser_profile_touch)
 
     # ---- 原生内嵌浏览器（v2.3.0，仅 Windows 窗口模式）----
     # 目标网页作为原生 WebView2 的顶层文档加载，绕过 X-Frame-Options / CSP 的内嵌限制。
