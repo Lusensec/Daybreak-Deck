@@ -93,19 +93,16 @@
   text-overflow: ellipsis;
   max-width: 72px;
 }
-/* 下拉菜单：绝对定位在按钮下方、右对齐 */
-.browser-page__profile__menu {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  margin-top: 4px;
-  min-width: 160px;
+/* 下拉菜单：portal 挂 body，fixed 定位在按钮下方（避免被 bar 的 overflow:hidden 裁剪） */
+.browser-page__profile-menu {
+  position: fixed;
+  z-index: 1200;
+  min-width: 184px;
   padding: 4px;
   border-radius: 8px;
   background: var(--panel);
   border: 1px solid var(--border);
   box-shadow: 0 4px 16px rgba(0,0,0,0.18);
-  z-index: 20;
   display: flex;
   flex-direction: column;
   gap: 2px;

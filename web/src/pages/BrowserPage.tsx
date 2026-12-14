@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
 import { ArrowLeft, ArrowRight, ExternalLink, Globe, Plus, RefreshCw } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
@@ -74,6 +75,10 @@ export function BrowserPage() {
   const [activeProfile, setActiveProfile] = useState<string>("");
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
   const [profileOpen, setProfileOpen] = useState(false);
+  // 下拉菜单位置：菜单经 createPortal 挂到 body（fixed 定位），
+  // 避免被 .browser-page__bar 的 overflow:hidden 裁剪导致点击后"不可见"
+  const profileBtnRef = useRef<HTMLButtonElement>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
 
   // 加载 profile 列表；订阅后端增删改广播保持同步
   useEffect(() => {
@@ -88,19 +93,25 @@ export function BrowserPage() {
     return () => { canceled = true; unsub(); };
   }, []);
 
-  // 下拉菜单点击外部关闭 + Escape
+  // 下拉菜单点击外部关闭 + Escape + 窗口缩放时收起（菜单位置固定，缩放后可能出屏）
   useEffect(() => {
     if (!profileOpen) return;
     const onDown = (e: MouseEvent) => {
       if (!e.target || !(e.target instanceof HTMLElement)) return;
-      if (!e.target.closest(".browser-page__profile")) setProfileOpen(false);
+      // 菜单经 portal 挂在 body 下（.browser-page__profile-menu），需一并匹配
+      if (!e.target.closest(".browser-page__profile") && !e.target.closest(".browser-page__profile-menu")) {
+        setProfileOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setProfileOpen(false); };
+    const onResize = () => setProfileOpen(false);
     document.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
     };
   }, [profileOpen]);
   const activeProfileObj = profiles.find((p) => p.id === activeProfile);
@@ -414,15 +425,27 @@ export function BrowserPage() {
         {profiles.length > 1 && (
           <div className="browser-page__profile">
             <button
+              ref={profileBtnRef}
               className="browser-page__btn browser-page__profile__btn"
               title="浏览器 Profile（影响新开标签）"
-              onClick={() => setProfileOpen((v) => !v)}
+              onClick={() => {
+                if (!profileOpen) {
+                  // 打开前取按钮在视口中的位置，菜单 fixed 定位在按钮下方（右缘对齐，防出屏）
+                  const r = profileBtnRef.current?.getBoundingClientRect();
+                  if (r) {
+                    const width = 184; // 菜单 min-width 160 + padding
+                    const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
+                    setMenuPos({ left, top: r.bottom + 4 });
+                  }
+                }
+                setProfileOpen((v) => !v);
+              }}
             >
               <Globe size={14} />
               <span className="browser-page__profile__label">{profileLabel}</span>
             </button>
-            {profileOpen && (
-              <div className="browser-page__profile__menu">
+            {profileOpen && menuPos && createPortal(
+              <div className="browser-page__profile-menu" style={{ left: menuPos.left, top: menuPos.top }}>
                 <button
                   className={"browser-page__profile__item" + (activeProfile === "" ? " active" : "")}
                   onClick={() => { setActiveProfile(""); setProfileOpen(false); }}
@@ -438,7 +461,8 @@ export function BrowserPage() {
                     {p.name}
                   </button>
                 ))}
-              </div>
+              </div>,
+              document.body,
             )}
           </div>
         )}

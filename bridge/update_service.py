@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.96"
+APP_VERSION = "3.1.97"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.97":
+"""
+浏览器页 Profile 下拉菜单可见性修复：
+1、菜单被 .browser-page__bar 的 overflow:hidden 裁剪导致点击后不可见；改为 createPortal 挂 body + fixed 定位（按按钮视口位置计算，右缘对齐、防出屏），点击外部 / Escape / 窗口缩放时收起
+""",
     "v3.1.96":
 """
 浏览器多 Profile 体系（独立 cookie/UA/数据目录）+ 知识库查看器 md/html 预览：
