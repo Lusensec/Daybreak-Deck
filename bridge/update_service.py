@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.97"
+APP_VERSION = "3.1.98"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.98":
+"""
+Agent 页「浮动模式」：设置+对话合成悬浮面板：
+1、新增浮动模式开关（Layers 图标，设置区 / 对话区双入口）：开启后工作区铺满底层，设置+对话列合成 absolute 悬浮面板（默认右上停靠，高度撑满），头部行即拖拽把手，八向拉伸（4 边 7px 命中区 + 4 角 12px，光标/高亮跟随）
+2、几何 clamp：面板不越出容器（4px 安全边距），宽度随设置列展开/折叠联动（展开=列宽+320，折叠保底 320）；拖拽/调宽中挂起原生 WebView2 防抢占
+3、持久化：agents.floatMode / agents.floatRect 存 localStorage（隐私模式 catch 回退默认值），双击把手复位停靠位
+""",
     "v3.1.97":
 """
 浏览器页 Profile 下拉菜单可见性修复：
