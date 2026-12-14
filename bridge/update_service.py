@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.99"
+APP_VERSION = "3.1.100"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.100":
+"""
+Agent 详情页死代码清理（-1468 行）：
+1、AgentDetailPage 中 agents-detail__config 配置面板 JSX 在 v3.1.98 浮动模式改造时被意外复制出一份遗留副本（与对话侧边栏接线的正式副本并存）；移除遗留死代码块（约 1470 行），保留接线的正式副本，行为不变
+""",
     "v3.1.99":
 """
 Agent 悬浮面板重构为原生 detach 子窗口（替换 v3.1.98 页内浮动面板）：
