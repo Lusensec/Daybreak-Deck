@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.109"
+APP_VERSION = "3.1.110"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.110":
+"""
+浏览器页管理弹窗不被原生浏览器窗口遮挡：
+1、NATIVE_BROWSER_OVERLAY_SELECTOR 补入 .ext-mgr__mask / .profile-mgr__mask（扩展管理 / Profile 管理弹窗经 portal 挂 body，未登记会被原生 WebView2 窗口盖住），挂起原生窗口时一并隐藏
+""",
     "v3.1.109":
 """
 Agent 会话历史改服务端分页（首屏传输量收敛）+ 骨架占位：

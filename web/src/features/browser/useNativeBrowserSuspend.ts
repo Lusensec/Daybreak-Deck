@@ -23,6 +23,9 @@ export const NATIVE_BROWSER_OVERLAY_SELECTOR = [
   ".browser-page__profile-menu",
   // 浏览器页扩展下拉菜单（同 profile 菜单机制）
   ".browser-page__ext-menu",
+  // 浏览器页扩展管理 / Profile 管理弹窗（portal 挂 body，不登记会被原生窗口盖住）
+  ".ext-mgr__mask",
+  ".profile-mgr__mask",
 ].join(", ");
 
 export function useNativeBrowserSuspend(
