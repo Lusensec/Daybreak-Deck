@@ -65,6 +65,10 @@ _DETAIL_TEXT_CHARS = 2000
 _DETAIL_ARGS_CHARS = 500
 _WORK_META_MAX_CHARS = 20480
 
+# 增量落盘节流：轮执行期间 assistant 半成品（incomplete 占位）的最短写盘间隔。
+# 进程中途被杀/崩溃时最多丢「最后一个间隔内」的增量，而非整轮（含 user 消息）
+_PARTIAL_PERSIST_SECONDS = 2.0
+
 # 手动审批模式下需逐次确认的危险工具（registry 中的全名）
 _APPROVAL_REQUIRED_TOOLS = _READONLY_BLOCKED_TOOLS
 
@@ -208,10 +212,16 @@ def _load_session(agent_id: str, session_id: str) -> dict:
     if not isinstance(data, dict):
         return empty()
     messages = data.get("messages")
+    msgs = [m for m in messages if isinstance(m, dict)] if isinstance(messages, list) else []
+    # 崩溃恢复：上一轮被进程中断（未走完轮末收尾）留下的「未流出任何正文」的
+    # assistant 不完整占位直接丢弃，避免历史里出现空消息气泡；有正文的占位保留
+    if (msgs and msgs[-1].get("role") == "assistant"
+            and msgs[-1].get("incomplete")
+            and not str(msgs[-1].get("content") or "").strip()):
+        msgs.pop()
     return {
         "session_id": session_id,
-        "messages": [m for m in messages if isinstance(m, dict)]
-        if isinstance(messages, list) else [],
+        "messages": msgs,
         "summary": str(data.get("summary") or ""),
         "title": str(data.get("title") or ""),
         "updated_at": str(data.get("updated_at") or ""),
@@ -881,6 +891,7 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             round_text_parts.append(chunk)
             streamed_text_parts.append(chunk)
             _flush_deltas()
+            _persist_partial()  # 节流写盘：正文增量不丢（进程中途被杀最多丢 2s 内增量）
             return
         if name == "reasoning_delta":
             round_no = int(record.get("round") or 1)
@@ -927,6 +938,8 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                             "content": text_chunk[:_DETAIL_TEXT_CHARS],
                         })
                     round_text_parts.clear()
+            # 轮次/整轮边界：强制落盘一次半成品（即将进入工具调用期间，页面可能长时间停留）
+            _persist_partial(force=True)
         if name == "round_start":
             # 新轮开始：清空正文累积（与前端语义一致，防御性）
             round_text_parts.clear()
@@ -987,6 +1000,9 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                         "result_chars", "result_preview", "denied",
                     }}
             _emit("step", event=name, **safe)
+            # 增量落盘：tool_start 强制写盘（running 条目 + 其后可能长时间停在审批等待），
+            # 其余事件节流
+            _persist_partial(force=(name == "tool_start"))
 
     # 历史压缩：历史总字符数超阈值时用模型把较早消息压成摘要（仅保留最近数轮
     # 原文）；压缩失败回退旧策略（全量截断，不丢消息、不更新摘要）
@@ -1014,6 +1030,55 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         data["system_prompt"] = (
             f"{data['system_prompt']}\n\n{summary_block}"
             if data["system_prompt"] else summary_block)
+
+    # ---- 增量落盘（崩溃收窄）：轮开始即把 user 消息写盘，轮中按节流把 assistant
+    # 半成品（incomplete 占位）写盘；进程中途被杀/崩溃只丢最后一个节流间隔内的
+    # 增量，而不是整轮（含 user 消息）。轮末收尾用完整消息替换 incomplete 占位。
+    user_text = text
+    if safe_attachments:
+        names = ", ".join(item["name"] for item in safe_attachments)
+        # 纯附件（如只发图片）时不留空行，正文与附件标记自然衔接
+        user_text = f"{user_text}\n\n[附件：{names}]" if user_text else f"[附件：{names}]"
+    user_msg: dict = {"role": "user", "content": user_text, "ts": _now()}
+    if safe_attachments:
+        # 附件文件路径落盘：历史回看时渲染图片缩略图（经 /api/local-file 读取）
+        user_msg["attach_paths"] = [str(item.get("value") or "") for item in safe_attachments]
+    session["messages"] = (list(session["messages"]) + [user_msg])[-_MAX_HISTORY:]
+    session["updated_at"] = _now()
+    _save_session(aid, session)
+
+    partial_flush_ts = [0.0]
+
+    def _persist_partial(force: bool = False) -> None:
+        """轮中把 assistant 半成品写盘（节流）；失败静默，绝不影响主流程。"""
+        now = time.monotonic()
+        if not force and now - partial_flush_ts[0] < _PARTIAL_PERSIST_SECONDS:
+            return
+        partial_text = "".join(streamed_text_parts)
+        if not (partial_text or detail or tool_names):
+            return
+        partial_flush_ts[0] = now
+        try:
+            work: dict = {"tools": list(tool_names)}
+            if detail:
+                work["detail"] = detail
+            partial = {
+                "role": "assistant",
+                "content": partial_text,
+                "work": work,
+                "ts": _now(),
+                "incomplete": True,
+            }
+            msgs = list(session["messages"])
+            if msgs and msgs[-1].get("role") == "assistant" and msgs[-1].get("incomplete"):
+                msgs[-1] = partial
+            else:
+                msgs.append(partial)
+            session["messages"] = msgs[-_MAX_HISTORY:]
+            session["updated_at"] = _now()
+            _save_session(aid, session)
+        except Exception:  # noqa: BLE001 —— 增量落盘失败不回滚、不打断对话
+            pass
 
     _emit("start", session_id=sid)
     cancelled = False
@@ -1090,11 +1155,6 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         reply = f"{partial}\n\n（已停止）" if partial else "（已停止）"
         _emit("cancelled", reason="user")
 
-    user_text = text
-    if safe_attachments:
-        names = ", ".join(item["name"] for item in safe_attachments)
-        # 纯附件（如只发图片）时不留空行，正文与附件标记自然衔接
-        user_text = f"{user_text}\n\n[附件：{names}]" if user_text else f"[附件：{names}]"
     # 工作记录（工具清单 / 总耗时 / 用量）随助手消息落盘，历史回看时渲染折叠摘要
     work_meta: dict = {
         "tools": tool_names,
@@ -1106,17 +1166,16 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         work_meta["detail"] = detail
         while len(json.dumps(work_meta, ensure_ascii=False)) > _WORK_META_MAX_CHARS and len(detail) > 1:
             detail.pop()  # 保留 tools/duration/usage，仅从 detail 尾部截断
-    round_ts = _now()
-    user_msg: dict = {"role": "user", "content": user_text, "ts": round_ts}
-    if safe_attachments:
-        # 附件文件路径落盘：历史回看时渲染图片缩略图（经 /api/local-file 读取）
-        user_msg["attach_paths"] = [str(item.get("value") or "") for item in safe_attachments]
-    messages = list(session["messages"]) + [
-        user_msg,
-        {"role": "assistant", "content": reply, "work": work_meta, "ts": _now()},
-    ]
+    # user 消息已在轮开始落盘（_persist 段）；此处只补 assistant 完整消息，
+    # 若增量落盘留下 incomplete 占位则原地替换，避免重复追加
+    assistant_msg: dict = {"role": "assistant", "content": reply, "work": work_meta, "ts": _now()}
+    msgs = list(session["messages"])
+    if msgs and msgs[-1].get("role") == "assistant" and msgs[-1].get("incomplete"):
+        msgs[-1] = assistant_msg
+    else:
+        msgs.append(assistant_msg)
     session["session_id"] = sid
-    session["messages"] = messages[-_MAX_HISTORY:]
+    session["messages"] = msgs[-_MAX_HISTORY:]
     session["summary"] = summary
     session["updated_at"] = _now()
     _save_session(aid, session)

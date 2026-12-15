@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.105"
+APP_VERSION = "3.1.106"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.106":
+"""
+Agent 会话增量落盘（崩溃收窄）+ 思考块滚轮边界转交：
+1、agent_chat_service 轮开始即落盘 user 消息；轮中 _persist_partial 按 2s 节流把 assistant 半成品（incomplete 占位 + work 摘要）写盘（轮边界 / tool_start 强制落盘），进程中途被杀/崩溃最多丢最后一个间隔内增量，不再整轮丢失；轮末完整消息原地替换占位；加载时丢弃「无正文的 incomplete 占位」（崩溃恢复不出现空消息气泡）
+2、AgentsPage 思考块 / 历史摘要块内层滚动器（max-height 180px）滚到顶/底边界时把手动滚轮剩余量转交外层对话区，修复思考内容长时滑到底「卡在输出框底部」无法继续往下看
+""",
     "v3.1.105":
 """
 浮窗内同步主窗口已开浏览器标签 + Agent 专属标签跟随绑定 profile：

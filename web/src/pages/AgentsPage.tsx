@@ -1561,6 +1561,29 @@ export function AgentDetailPage() {
     scheduleOutlineActive();
   }, [messages]);
 
+  // 思考块 / 历史摘要块内层滚动器（max-height:180px）滚到边界时，把手动滚动链
+  // 转交给外层对话区：否则滚轮被内层小视口「截胡」，思考内容长时用户滑到底部
+  // 就无法继续向下看后续对话内容（视觉上「卡在输出框底部」）
+  useEffect(() => {
+    const box = listRef.current;
+    if (!box) return;
+    box.querySelectorAll<HTMLElement>(".agents-thinking__body").forEach((el) => {
+      if (el.dataset.wheelBridge === "1") return;
+      el.dataset.wheelBridge = "1";
+      el.addEventListener("wheel", (e: WheelEvent) => {
+        const list = listRef.current;
+        if (!list) return;
+        const atTop = el.scrollTop <= 0;
+        const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        // 已在顶继续上滚 / 已在底继续下滚 → 内层不再消费，剩余量给外层对话区
+        if ((atTop && e.deltaY < 0) || (atBottom && e.deltaY > 0)) {
+          e.preventDefault();
+          list.scrollTop += e.deltaY;
+        }
+      }, { passive: false });
+    });
+  }, [messages]);
+
   // 「跳到底部」：平滑滚到最下层，并恢复跟随（后续流式帧继续贴底）
   function jumpToBottom() {
     const el = listRef.current;
