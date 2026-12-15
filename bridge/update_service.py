@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.102"
+APP_VERSION = "3.1.103"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.103":
+"""
+浏览器页 Profile 下拉菜单不被原生浏览器窗口遮挡：
+1、NATIVE_BROWSER_OVERLAY_SELECTOR 补入 .browser-page__profile-menu（菜单经 createPortal 挂 body，portal 定位可落在原生 WebView2 视口上方区域），挂起原生窗口时一并隐藏
+""",
     "v3.1.102":
 """
 Agent 页横幅 UI 精简（列表页 / 详情页）：

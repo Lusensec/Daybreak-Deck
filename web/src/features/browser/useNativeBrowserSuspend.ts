@@ -19,6 +19,8 @@ export const NATIVE_BROWSER_OVERLAY_SELECTOR = [
   ".wf-workflowpick-mask",
   ".wf-subflow-mask",
   ".wf-varmodal-mask",
+  // 浏览器页 Profile 下拉菜单（portal 挂 body，定位在原生浏览器视口上方区域，不隐藏会被原生窗口盖住）
+  ".browser-page__profile-menu",
 ].join(", ");
 
 export function useNativeBrowserSuspend(
