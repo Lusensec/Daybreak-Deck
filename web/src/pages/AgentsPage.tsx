@@ -38,7 +38,7 @@ import {
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import { ProfileManager, type BrowserProfile } from "../features/browser/ProfileManager";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
-import { detachToFloat, closeFloat } from "../features/floating/floatClient";
+import { detachToFloat } from "../features/floating/floatClient";
 import { useDetachStore } from "../features/floating/detachStore";
 import {
   useLiveRun, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
@@ -728,10 +728,6 @@ export function AgentListPage() {
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
-  // 原生子窗口（?float=1，FloatShell 嵌套路由复用本页）：不渲染 Agent 标签栏（主窗口布局件），
-  // 改挂「只读 + 主窗口打开」横幅
-  const inFloat = new URLSearchParams(window.location.search).has("float");
-
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -846,21 +842,7 @@ export function AgentListPage() {
 
   return (
     <div className="wf-page">
-      {inFloat ? (
-        <div className="agents-float-banner">
-          <span>只读子窗口 · 管理操作请回主窗口</span>
-          <button
-            type="button"
-            className="wf-btn"
-            title="关闭当前子窗口并定位主窗口的 Agent 页"
-            onClick={() => void sendCommand("window.navigate", { path: "/agents" }).catch(() => {})}
-          >
-            <ExternalLink size={13} /> 主窗口打开
-          </button>
-        </div>
-      ) : (
-        <AgentTabBar />
-      )}
+      <AgentTabBar />
       <div className="wf-topbar">
         <span className="wf-topbar__title"><Bot size={15} /> Agent</span>
         <div className="wf-topbar__spacer" />
@@ -2922,22 +2904,7 @@ export function AgentDetailPage() {
 
   return (
     <div className="wf-page agents-detail">
-      {isFloatWindow ? (
-        // 子窗口为活跃实例：主窗口该 Agent 处于「已脱离」占位，编辑与对话在本窗正常生效
-        <div className="agents-float-banner">
-          <span>活跃子窗口 · 主窗口该 Agent 处于「已脱离」占位，编辑与对话正常生效</span>
-          <button
-            type="button"
-            className="wf-btn"
-            title="定位主窗口并打开该 Agent 页"
-            onClick={() => void sendCommand("window.navigate", { path: `/agents/${encodeURIComponent(id)}` }).catch(() => {})}
-          >
-            <ExternalLink size={13} /> 主窗口打开
-          </button>
-        </div>
-      ) : (
-        <AgentTabBar />
-      )}
+      <AgentTabBar />
       {linkMenu ? createPortal(
         <>
           <div className="agents-chat__link-mask" onPointerDown={() => setLinkMenu(null)} />
@@ -3033,19 +3000,6 @@ export function AgentDetailPage() {
         document.body,
       ) : null}
       {profileMgrOpen ? <ProfileManager onClose={() => setProfileMgrOpen(false)} /> : null}
-      {/* detach 让位提示条：该 Agent 已在子窗口打开，主窗口只保留工作区全铺 */}
-      {isDetachedHost ? (
-        <div className="agents-detached-bar">
-          <span>该 Agent 已在子窗口中打开 · 主窗口保留工作区全铺，编辑与对话请在子窗口进行</span>
-          <button
-            type="button"
-            className="wf-btn wf-btn--sm"
-            onClick={() => closeFloat(agentFloatKey)}
-          >
-            收回主窗口
-          </button>
-        </div>
-      ) : null}
       <div className="agents-detail__body">
         {isDetachedHost ? null : configCollapsed ? null : (
         <div className="agents-detail__config" style={{ width: configWidth }}>

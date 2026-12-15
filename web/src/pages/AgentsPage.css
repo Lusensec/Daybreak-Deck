@@ -67,43 +67,6 @@ body.agents-resizing {
   user-select: none;
 }
 
-/* 子窗口横幅（替代主窗口的 Agent 标签栏）：提示 + 主窗口入口 */
-.agents-float-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--muted);
-  font-size: 12px;
-  flex: 0 0 auto;
-}
-
-/* 主窗口「已脱离」占位（保留备用；方案 C 下 AgentDetailPage 内部 isDetachedHost 条件渲染接管） */
-.agents-gate {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-/* detach 让位提示条：该 Agent 已在子窗口打开，主窗口只保留工作区全铺 */
-.agents-detached-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--border);
-  background: color-mix(in srgb, var(--warn) 10%, var(--panel));
-  color: var(--muted);
-  font-size: 12px;
-  flex: 0 0 auto;
-}
-
 /* detach 让位：工作区全铺容器（AgentSidebar width=99999 撑满，原生浏览器正常 attach） */
 .agents-detail__workspace-full {
   flex: 1 1 auto;
@@ -117,35 +80,6 @@ body.agents-resizing {
   width: 100% !important;
   height: 100%;
 }
-.agents-gate__body {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 32px 16px;
-}
-.agents-gate__card {
-  max-width: 420px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 20px;
-  border: 1px dashed var(--border);
-  border-radius: 10px;
-  background: var(--panel);
-  text-align: center;
-}
-.agents-gate__card strong {
-  font-size: 14px;
-}
-.agents-gate__card p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
 .agents-debug-banner {
   padding: 8px 10px;
   border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));

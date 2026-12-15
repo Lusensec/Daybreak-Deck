@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.101"
+APP_VERSION = "3.1.102"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.102":
+"""
+Agent 页横幅 UI 精简（列表页 / 详情页）：
+1、AgentListPage 子窗口（?float=1）不再渲染「只读子窗口」横幅，统一渲染 AgentTabBar；AgentDetailPage 移除「活跃子窗口」横幅与 detach 让位的「收回主窗口」提示条（closeFloat 入口保留于菜单导航）
+2、AgentsPage.css 清理 .agents-float-banner / .agents-gate* / .agents-detached-bar 三组废弃样式（共 -115 行）；isFloatWindow / isDetachedHost 布局门控逻辑不变
+""",
     "v3.1.101":
 """
 Agent detach 让位模型升级（主窗口保留工作区全铺）：
