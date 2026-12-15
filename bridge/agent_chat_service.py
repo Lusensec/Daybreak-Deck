@@ -253,16 +253,29 @@ def _save_session(agent_id: str, session: dict) -> None:
         raise
 
 
-def get_session(agent_id: str, session_id: str = "") -> dict:
-    """读取会话消息（不存在时返回空消息列表）。"""
+def get_session(agent_id: str, session_id: str = "", limit: int | None = None, before: int = 0) -> dict:
+    """读取会话消息（不存在时返回空消息列表）。
+
+    分页（limit 给定时）：before = 客户端已取的「最近端消息条数」（首屏为 0），
+    返回更早一窗 messages[total-before-limit : total-before]，配合 total 供前端
+    向上翻页；不带 limit 时全量返回（旧行为，total = len(messages)）。
+    """
     aid = agent_profile_service._check_id(agent_id)
     # 先校验 Agent 存在，避免给已删除的 Agent 建会话
     agent_profile_service.get_agent(aid)
     sid = _check_session_id(session_id)
     session = _load_session(aid, sid)
+    msgs = session["messages"]
+    total = len(msgs)
+    page = msgs
+    if limit:
+        lim = max(1, min(int(limit), total))
+        b = max(0, min(int(before or 0), total))
+        page = msgs[max(0, b - lim):b]
     return {
         "session_id": sid,
-        "messages": session["messages"],
+        "messages": page,
+        "total": total,
         "summary": session.get("summary") or "",
         "title": session.get("title") or "",
         "updated_at": session["updated_at"],

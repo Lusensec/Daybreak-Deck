@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.108"
+APP_VERSION = "3.1.109"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.109":
+"""
+Agent 会话历史改服务端分页（首屏传输量收敛）+ 骨架占位：
+1、agent_chat_service.get_session 新增 limit/before 分页（before = 客户端已取「最近端」条数，返回更早一窗 + total 总数；不带 limit 全量兼容旧行为）；agent.session 路由透传
+2、AgentDetailPage 由 v3.1.107 的前端本地分页（后端仍传全量 ~800KB）改为逐批向后端要更早 10 条（传输量随可视量增长，首帧不被大 JSON 阻塞）；全局下标 key 保证跨批次不碰撞；目录跳转目标未取回时挂起、批次加载后自动重试
+3、首屏批次返回前显示骨架占位（头像/消息条脉动 + 「正在载入对话…」），替代「空白 → 内容弹出」跳变观感
+""",
     "v3.1.108":
 """
 内置浏览器扩展管理（Chrome/Edge 兼容 unpacked / CRX，WebView2 LoadExtensionPath）：

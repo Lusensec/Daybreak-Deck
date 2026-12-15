@@ -1475,18 +1475,20 @@ export function AgentDetailPage() {
   const prevScrollHeightRef = useRef(0);
   // 「不在底部」状态：驱动对话区悬浮的「跳到底部」按钮显隐
   const [atBottom, setAtBottom] = useState(true);
-  // ---- 历史分页渲染：初始只渲染最近 10 条普通消息（摘要块恒置顶不参与分页），
-  // 滚到顶部再往前一批 10 条加载，避免一次性构建 40 条消息的 DOM ----
+  // ---- 历史分页（后端 agent.session limit/before 按需取批）：首屏只拉最近 10 条，
+  // 滚到顶再向后端要更早 10 条——传输量随可视量增长（旧版一次性拉全量 ~800KB），
+  // 首帧不再被大 JSON 传输阻塞；摘要块恒置顶（isHistorySummary），不参与分页 ----
   const HISTORY_PAGE_SIZE = 10;
-  const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE);
+  const [histFetched, setHistFetched] = useState(0); // 已取的「最近端」落盘消息条数
+  const [histTotal, setHistTotal] = useState(0);     // 会话文件消息总数（RPC total）
+  const histLoadingRef = useRef(false);
   const prependingRef = useRef(false);
   const pendingJumpRef = useRef("");
   const prevLayoutRef = useRef({ top: 0, h: 0 });
   const isSummary = (m: ChatMessage) => m.role === "assistant" && !!m.isHistorySummary;
   const summaryMsgs = messages.filter(isSummary);
   const normalMsgs = messages.filter((m) => !isSummary(m));
-  const visibleMsgs = normalMsgs.slice(-visibleCount);
-  const hasEarlier = normalMsgs.length > visibleCount;
+  const hasEarlier = histTotal > histFetched;
 
   // 滚动时更新「是否处于底部附近」（距底 < 80px 视为在底部）
   function onListScroll(e: ReactUIEvent<HTMLDivElement>) {
@@ -1508,20 +1510,40 @@ export function AgentDetailPage() {
     prevScrollHeightRef.current = curHeight;
     setAtBottom(nearBottomRef.current);
     scheduleOutlineActive();
-    // 滚到顶部且还有更早批次 → 向前加载 10 条（滚动锚定由 prependingRef 的 layout effect 完成）
-    if (el.scrollTop < 80 && hasEarlier && !prependingRef.current) {
-      loadEarlierMessages();
+    // 滚到顶部且还有更早批次 → 向后端请求更早 10 条（滚动锚定由 prependingRef 的 layout effect 完成）
+    if (el.scrollTop < 80 && hasEarlier && !histLoadingRef.current) {
+      void loadEarlierMessages();
     }
   }
 
-  /** 向前加载更早的一批历史消息（10 条/批）：prepend 前记录布局，layout effect 恢复视口 */
-  function loadEarlierMessages() {
-    if (prependingRef.current || !hasEarlier) return;
+  /** 向前加载更早的一批历史消息（10 条/批，后端 agent.session limit/before 分页）：
+   *  prepend 前记录布局，layout effect 恢复视口；失败静默（下次滚动可重试） */
+  async function loadEarlierMessages() {
+    if (histLoadingRef.current || !hasEarlier || !id) return;
     const el = listRef.current;
     if (!el) return;
+    histLoadingRef.current = true;
     prependingRef.current = true;
     prevLayoutRef.current = { top: el.scrollTop, h: el.scrollHeight };
-    setVisibleCount((v) => Math.min(normalMsgs.length, v + HISTORY_PAGE_SIZE));
+    const before = histFetched;
+    try {
+      const s = await sendCommand("agent.session", {
+        id, session_id: sessionId, limit: HISTORY_PAGE_SIZE, before,
+      });
+      const older = Array.isArray(s.messages)
+        ? (s.messages as Array<Record<string, unknown>>)
+          .filter((m) => m && (m.role === "user" || m.role === "assistant"))
+          .map((m, mi) => mapHistoryMessage(m, before + mi, sessionId))
+        : [];
+      if (older.length) setMessages((prev) => [...older, ...prev]);
+      setHistFetched(before + HISTORY_PAGE_SIZE);
+      if (typeof s.total === "number") setHistTotal(s.total);
+    } catch {
+      /* 请求失败：撤销锚定标记，保持可重试 */
+      prependingRef.current = false;
+    } finally {
+      histLoadingRef.current = false;
+    }
   }
 
   // prepend 渲染完成后：滚动锚定（保持视口不动）+ 目录重算 + 延迟的目录跳转
@@ -1538,14 +1560,15 @@ export function AgentDetailPage() {
     scheduleOutlineActive();
     if (pendingJumpRef.current) {
       const mid = pendingJumpRef.current;
-      pendingJumpRef.current = "";
       const target = el.querySelector<HTMLElement>(`[data-mid="${mid}"]`);
       if (target) {
+        pendingJumpRef.current = "";
         const top = target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
         el.scrollTo({ top: Math.max(0, top - 12), behavior: "smooth" });
       }
+      // 未找到：保留 pending，下一次更早批次加载完成后重试（批次耗尽则静默放弃）
     }
-  }, [visibleCount]);
+  }, [histFetched]);
 
   // 目录激活项：取「最后一个越过滚动区顶部基准线」的用户消息（与 Trae 的当前刻度一致）
   function updateOutlineActive() {
@@ -1570,14 +1593,16 @@ export function AgentDetailPage() {
   // 目录跳转：先解除「贴底跟随」，否则流式增量会把视图重新拉回底部
   function jumpToMessage(mid: string) {
     const box = listRef.current;
-    // 目标不在当前渲染批次（被分页隐藏）→ 先扩可见范围，渲染完成后的 layout effect 再定位
-    const idx = normalMsgs.findIndex((m) => m.id === mid);
-    if (idx >= 0 && idx < normalMsgs.length - visibleCount) {
+    // 目标尚未取回（在更早的未加载批次）→ 挂起跳转并逐批向后端加载，
+    // layout effect 渲染完成后定位
+    if (!normalMsgs.some((m) => m.id === mid)) {
       nearBottomRef.current = false;
       setAtBottom(false);
       pendingJumpRef.current = mid;
-      prependingRef.current = true;
-      setVisibleCount(Math.min(normalMsgs.length, normalMsgs.length - idx));
+      if (hasEarlier) {
+        prependingRef.current = true;
+        void loadEarlierMessages();
+      }
       return;
     }
     const target = box?.querySelector<HTMLElement>(`[data-mid="${mid}"]`);
@@ -1819,6 +1844,100 @@ export function AgentDetailPage() {
     : REASONING_EFFORTS;
   const IMAGE_EXT_SET = new Set(["png", "jpg", "jpeg", "webp", "gif", "bmp"]);
 
+  /** 后端落盘消息 → 前端 ChatMessage（附件解析 + work.detail 映射为默认折叠时间线）。
+   *  globalIdx 为消息在会话文件中的全局下标，保证跨批次（后端分页）key 不碰撞 */
+  function mapHistoryMessage(m: Record<string, unknown>, globalIdx: number, sid: string): ChatMessage {
+    const role = m.role as "user" | "assistant";
+    // 用户气泡的附件由缩略图 / 文件名呈现，正文里的 "[附件：...]" 标记不展示
+    const raw = String(m.content ?? "");
+    const { text: content, names: markNames } = role === "user"
+      ? splitAttachmentMark(raw)
+      : { text: raw, names: [] };
+    const base: ChatMessage = {
+      id: `history-${sid}-${globalIdx}`,
+      role,
+      content,
+    };
+    const ts = m.ts ? String(m.ts) : undefined;
+    if (ts) base.sentAt = ts;
+    // 附件路径（图片类渲染缩略图；旧数据无该字段时走 attachmentNames 纯文本）
+    const paths = Array.isArray(m.attach_paths)
+      ? (m.attach_paths as unknown[]).map((p) => String(p)).filter(Boolean)
+      : [];
+    if (paths.length) base.attachPaths = paths;
+    else if (markNames.length) base.attachmentNames = markNames;
+    if (m.role === "assistant" && m.work && typeof m.work === "object") {
+      const work = m.work as Record<string, unknown>;
+      const tools = Array.isArray(work.tools)
+        ? work.tools.filter((x): x is string => typeof x === "string" && Boolean(x))
+        : undefined;
+      const usage = work.usage && typeof work.usage === "object"
+        ? work.usage as Record<string, unknown>
+        : undefined;
+      const duration = typeof work.duration_ms === "number"
+        ? work.duration_ms
+        : undefined;
+      if (tools?.length || duration || (usage && Object.keys(usage).length)) {
+        base.workMeta = { tools, duration_ms: duration, usage };
+      }
+      // 历史回看：work.detail 非空数组时映射为时间线，容器默认折叠
+      const rawDetail = work.detail;
+      const detail = Array.isArray(rawDetail)
+        ? (rawDetail as Array<Record<string, unknown>>).filter(
+            (d): d is NonNullable<WorkMeta["detail"]>[number] =>
+              d !== null
+              && typeof d === "object"
+              && ["thinking", "tool", "text"].includes(String(d.kind)),
+          )
+        : undefined;
+      if (detail && detail.length > 0) {
+        const timeline: TimelineItem[] = [];
+        for (let i = 0; i < detail.length; i++) {
+          const d = detail[i]!;
+          const key = `h-${sid}-${globalIdx}-${i}`;
+          const round = typeof d.round === "number" ? d.round : 0;
+          if (d.kind === "thinking") {
+            timeline.push({
+              kind: "thinking", key, round,
+              text: d.text ?? "", finished: true,
+            });
+          } else if (d.kind === "tool") {
+            let parsedArgs: Record<string, unknown> | undefined;
+            if (typeof d.args === "string") {
+              try { parsedArgs = JSON.parse(d.args) as Record<string, unknown>; }
+              catch { /* 忽略 */ }
+            } else if (d.args && typeof d.args === "object") {
+              parsedArgs = d.args as Record<string, unknown>;
+            }
+            const status: ToolStatus = (
+              d.status === "denied" || d.status === "error" || d.status === "waiting"
+                ? d.status
+                : "done"
+            );
+            timeline.push({
+              kind: "tool", key,
+              tool: {
+                key, round,
+                name: d.name ?? "",
+                status,
+                args: parsedArgs,
+                resultPreview: d.result_preview || undefined,
+                resultChars: d.result_chars,
+                durationMs: d.duration_ms,
+                error: d.error || undefined,
+              },
+            });
+          } else {
+            timeline.push({ kind: "text", key, round, content: d.content ?? "" });
+          }
+        }
+        base.timeline = timeline;
+        base.expanded = { process: false };
+      }
+    }
+    return base;
+  }
+
   const loadAgent = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -1840,106 +1959,28 @@ export function AgentDetailPage() {
       setReferences(Array.isArray(u.references)
         ? (u.references as AgentReference[]).filter((x) => x && x.workflow_id)
         : []);
-      const s = await sendCommand("agent.session", { id, session_id: sessionId });
+      // 首屏只取最近 HISTORY_PAGE_SIZE 条（后端分页），传输量从全量降到一窗，
+      // 更早消息滚到顶时经 loadEarlierMessages 按需拉取
+      const s = await sendCommand("agent.session", {
+        id, session_id: sessionId, limit: HISTORY_PAGE_SIZE,
+      });
       // 面板左上角标题与会话列表同源：命名/首条消息标题，空则回落固定文案
       setSessionTitle(typeof s.title === "string" ? s.title : "");
       // 载入历史会话时强制跟随到底
       forceScrollRef.current = true;
+      const total = typeof s.total === "number"
+        ? s.total
+        : (Array.isArray(s.messages) ? s.messages.length : 0);
+      // 首屏批次覆盖 [total - 首屏条数, total)：全局下标据此保证 key 稳定唯一
+      const startIdx = total - Math.min(HISTORY_PAGE_SIZE, total);
       const historyMsgs = Array.isArray(s.messages)
         ? (s.messages as Array<Record<string, unknown>>)
           .filter((m) => m && (m.role === "user" || m.role === "assistant"))
-          .map((m, mi) => {
-            const role = m.role as "user" | "assistant";
-            // 用户气泡的附件由缩略图 / 文件名呈现，正文里的 "[附件：...]" 标记不展示
-            const raw = String(m.content ?? "");
-            const { text: content, names: markNames } = role === "user"
-              ? splitAttachmentMark(raw)
-              : { text: raw, names: [] };
-            const base: ChatMessage = {
-              id: `history-${mi}`,
-              role,
-              content,
-            };
-            const ts = m.ts ? String(m.ts) : undefined;
-            if (ts) base.sentAt = ts;
-            // 附件路径（图片类渲染缩略图；旧数据无该字段时走 attachmentNames 纯文本）
-            const paths = Array.isArray(m.attach_paths)
-              ? (m.attach_paths as unknown[]).map((p) => String(p)).filter(Boolean)
-              : [];
-            if (paths.length) base.attachPaths = paths;
-            else if (markNames.length) base.attachmentNames = markNames;
-            if (m.role === "assistant" && m.work && typeof m.work === "object") {
-              const work = m.work as Record<string, unknown>;
-              const tools = Array.isArray(work.tools)
-                ? work.tools.filter((x): x is string => typeof x === "string" && Boolean(x))
-                : undefined;
-              const usage = work.usage && typeof work.usage === "object"
-                ? work.usage as Record<string, unknown>
-                : undefined;
-              const duration = typeof work.duration_ms === "number"
-                ? work.duration_ms
-                : undefined;
-              if (tools?.length || duration || (usage && Object.keys(usage).length)) {
-                base.workMeta = { tools, duration_ms: duration, usage };
-              }
-              // 历史回看：work.detail 非空数组时映射为时间线，容器默认折叠
-              const rawDetail = work.detail;
-              const detail = Array.isArray(rawDetail)
-                ? (rawDetail as Array<Record<string, unknown>>).filter(
-                    (d): d is NonNullable<WorkMeta["detail"]>[number] =>
-                      d !== null
-                      && typeof d === "object"
-                      && ["thinking", "tool", "text"].includes(String(d.kind)),
-                  )
-                : undefined;
-              if (detail && detail.length > 0) {
-                const timeline: TimelineItem[] = [];
-                for (let i = 0; i < detail.length; i++) {
-                  const d = detail[i]!;
-                  const key = `h-${mi}-${i}`;
-                  const round = typeof d.round === "number" ? d.round : 0;
-                  if (d.kind === "thinking") {
-                    timeline.push({
-                      kind: "thinking", key, round,
-                      text: d.text ?? "", finished: true,
-                    });
-                  } else if (d.kind === "tool") {
-                    let parsedArgs: Record<string, unknown> | undefined;
-                    if (typeof d.args === "string") {
-                      try { parsedArgs = JSON.parse(d.args) as Record<string, unknown>; }
-                      catch { /* 忽略 */ }
-                    } else if (d.args && typeof d.args === "object") {
-                      parsedArgs = d.args as Record<string, unknown>;
-                    }
-                    const status: ToolStatus = (
-                      d.status === "denied" || d.status === "error" || d.status === "waiting"
-                        ? d.status
-                        : "done"
-                    );
-                    timeline.push({
-                      kind: "tool", key,
-                      tool: {
-                        key, round,
-                        name: d.name ?? "",
-                        status,
-                        args: parsedArgs,
-                        resultPreview: d.result_preview || undefined,
-                        resultChars: d.result_chars,
-                        durationMs: d.duration_ms,
-                        error: d.error || undefined,
-                      },
-                    });
-                  } else {
-                    timeline.push({ kind: "text", key, round, content: d.content ?? "" });
-                  }
-                }
-                base.timeline = timeline;
-                base.expanded = { process: false };
-              }
-            }
-            return base;
-          })
+          .map((m, mi) => mapHistoryMessage(m, startIdx + mi, sessionId))
         : [];
+      // 已取（最近端）条数与总数：驱动「向上加载更早」的可用性与占位条
+      setHistFetched(historyMsgs.length);
+      setHistTotal(total);
       // 压缩摘要：历史过长时后端会把早期对话压成摘要，置顶渲染为可折叠块
       const sSummary = String((s as Record<string, unknown>).summary ?? "").trim();
       if (sSummary) {
@@ -1957,8 +1998,7 @@ export function AgentDetailPage() {
       const wfLive = wf && !wf.ended
         && (wf.session_id ? wf.session_id === sessionId : sessionId === "main")
         ? wf : null;
-      // 载入（新）会话时从最小批次开始渲染，向上滚动再逐批加载更早消息
-      setVisibleCount(HISTORY_PAGE_SIZE);
+      // 载入（新）会话时回到最小批次：向上滚动经后端分页逐批加载更早消息
       if (!live || !live.streaming) {
         setMessages(wfLive ? [...historyMsgs, {
           id: `stream-${wfLive.request_id}`,
@@ -2935,7 +2975,8 @@ export function AgentDetailPage() {
     try {
       await sendCommand("agent.session.reset", { id, session_id: sessionId });
       setMessages([]);
-      setVisibleCount(HISTORY_PAGE_SIZE); // 新会话从最小批次重新开始
+      setHistFetched(0);
+      setHistTotal(0); // 会话文件已删，重新从最小批次开始
       setChatError("");
       setSessionTitle(""); // 会话文件已删，回落「对话 / 节点调试对话」，新消息落盘后随 loadAgent 更新
       toast.ok("已开始新对话");
@@ -4003,7 +4044,21 @@ export function AgentDetailPage() {
                 ) : null}
               </div>
             ) : null}
-            {messages.length === 0 ? (
+            {loading && normalMsgs.length === 0 ? (
+              // 骨架占位：首屏会话批次（agent.session limit）返回前不再显示欢迎空态，
+              // 避免「空白 → 内容弹出」的跳变观感
+              <div className="agents-chat__skeleton" aria-busy="true">
+                {[0, 1, 2].map((i) => (
+                  <div className="agents-chat__skeleton-row" key={i}>
+                    <span className="agents-chat__skeleton-avatar" />
+                    <span className="agents-chat__skeleton-bars" />
+                  </div>
+                ))}
+                <div className="agents-chat__skeleton-hint">
+                  <Loader2 size={12} className="spin" /> 正在载入对话…
+                </div>
+              </div>
+            ) : messages.length === 0 ? (
               <div className="agents-chat__welcome">
                 <div className="agents-chat__hello">
                   <Sparkles size={18} />
@@ -4019,14 +4074,14 @@ export function AgentDetailPage() {
               <>
                 {/* 摘要块恒置顶（不参与分页）：早期对话压缩产物，展开可看摘要全文 */}
                 {summaryMsgs.map(renderMsg)}
-                {/* 分页占位：还有更早批次时提示向上滚动按需加载（不占滚动跟随判定） */}
+                {/* 分页占位：还有更早批次（后端未取回）时提示向上滚动按需加载 */}
                 {hasEarlier ? (
                   <div className="agents-chat__earlier">
-                    向上滚动加载更早的 {Math.min(HISTORY_PAGE_SIZE, normalMsgs.length - visibleCount)} 条消息
+                    向上滚动加载更早的 {Math.min(HISTORY_PAGE_SIZE, histTotal - histFetched)} 条消息
                   </div>
                 ) : null}
-                {/* 普通消息：仅渲染最近 visibleCount 条（HISTORY_PAGE_SIZE 递增），降低首帧 DOM 负担 */}
-                {visibleMsgs.map(renderMsg)}
+                {/* 普通消息：渲染已取回的全部批次（首屏 10 条起，向上滚动逐批 prepend） */}
+                {normalMsgs.map(renderMsg)}
               </>
             )}
             {sending && !messages.some((m) => m.streaming) ? (

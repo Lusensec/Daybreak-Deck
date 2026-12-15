@@ -652,9 +652,11 @@ def _register_builtin_commands() -> None:
             str(p.get("session_id", "")), p.get("context"))
 
     async def _agent_session(p, _ws) -> dict:
+        # limit/before：前端 10 条/页懒加载（before = 已取「最近端」条数）；不传则全量
         return await asyncio.to_thread(
             _agent_call, agent_chat_service.get_session,
-            str(p.get("id", "")), str(p.get("session_id", "")))
+            str(p.get("id", "")), str(p.get("session_id", "")),
+            p.get("limit"), int(p.get("before") or 0))
 
     async def _agent_sessions_list(p, _ws) -> dict:
         return {"sessions": await asyncio.to_thread(

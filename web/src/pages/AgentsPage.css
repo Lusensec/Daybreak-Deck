@@ -541,6 +541,68 @@ body.agents-resizing {
   word-break: break-word;
 }
 
+/* 首屏会话批次（agent.session 分页）返回前的骨架占位：消灭「空白 → 内容弹出」跳变 */
+.agents-chat__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 4px;
+}
+
+.agents-chat__skeleton-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.agents-chat__skeleton-avatar {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--entry-bg);
+  animation: agents-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+.agents-chat__skeleton-bars {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agents-chat__skeleton-bars::before,
+.agents-chat__skeleton-bars::after {
+  content: "";
+  height: 9px;
+  border-radius: 5px;
+  background: var(--entry-bg);
+  animation: agents-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+.agents-chat__skeleton-bars::before {
+  width: 72%;
+}
+
+.agents-chat__skeleton-bars::after {
+  width: 46%;
+  animation-delay: 0.15s;
+}
+
+.agents-chat__skeleton-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+
+@keyframes agents-skeleton-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.8; }
+}
+
 .agents-chat__welcome {
   display: flex;
   flex-direction: column;
