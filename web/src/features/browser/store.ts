@@ -26,6 +26,9 @@ interface BrowserState {
   /** 确保标签存在（不存在则创建），但不改变当前激活标签；供 Agent 专属标签后台使用 */
   ensureTab: (menu: string, name: string, url: string, profileSuffix?: string) => BrowserTab;
   openUrlTab: (url: string, profileSuffix?: string) => BrowserTab;
+  /** 外部快照补建标签（browser.tabs.list）：补齐缺失标签 + 回写已知 URL，不改变激活态；
+   *  供浮窗（独立 JS 实例）挂载时同步主窗口已开的标签（含 Agent 专属 浏览器::Agent-xxx） */
+  importTabs: (items: Array<{ id: string; url: string }>) => void;
   closeTab: (id: string) => { remaining: number; nextId: string };
   /** 切换某标签绑定的 profile：销毁旧标签（同 URL 以新/原 profile 后缀重建），激活重建结果；
    *  原生模式下旧宿主随之释放，attach 副作用按新 tab_id 创建指向新 user data folder 的宿主 → 登录态隔离生效 */
@@ -182,6 +185,40 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   },
 
   setActive: (id) => set({ activeId: id }),
+
+  /** 外部快照补建（不抢激活态）：浮窗等独立 JS 实例挂载时同步主窗口已开标签 */
+  importTabs: (items) => {
+    if (!Array.isArray(items) || items.length === 0) return;
+    const st = get();
+    let tabs = st.tabs;
+    let changed = false;
+    for (const item of items) {
+      const id = String(item?.id ?? "");
+      const rawUrl = String(item?.url ?? "");
+      if (!id || id === BROWSER_HOME_ID) continue;
+      const url = rawUrl ? normalizeUrl(rawUrl) : "";
+      const existing = tabs.find((t) => t.id === id);
+      if (existing) {
+        // 已存在：仅回写更新 URL（保持本地激活/历史不动）
+        if (url && existing.url !== url && existing.url !== "about:blank") {
+          tabs = tabs.map((t) => (t.id === id ? { ...t, url } : t));
+          changed = true;
+        }
+        continue;
+      }
+      // 解析 tab id：菜单::名称[·profile]（名称内可能含「·」→ 只切第一个分隔点）
+      const sep = id.indexOf("::");
+      const menu = sep > 0 ? id.slice(0, sep) : BROWSER_MENU;
+      const rest = sep > 0 ? id.slice(sep + 2) : id;
+      const dot = rest.indexOf("·");
+      const name = dot > 0 ? rest.slice(0, dot) : rest;
+      const finalUrl = url || "about:blank";
+      tabs = [...tabs, { id, menu, name, url: finalUrl, history: [finalUrl], hIndex: 0 }];
+      changed = true;
+    }
+    if (changed) set({ tabs });
+  },
+
 
   /** 切换标签的 profile 绑定：以同 menu/name/url 的新后缀身份重建并激活，随后关闭旧标签
    *  （首页标签受常驻规则不可关闭则保留）；原生模式下 attach 副作用按新 tab_id 创建宿主，

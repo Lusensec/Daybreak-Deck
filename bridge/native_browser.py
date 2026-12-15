@@ -706,6 +706,27 @@ def state(tab_id: str) -> dict:
     return out
 
 
+def list_tabs() -> list:
+    """快照本进程已知的所有浏览器标签宿主（tab_id → 最后已知 URL）。
+
+    供浮窗（?float=1 独立 JS 实例）挂载时一次性同步主窗口已开的标签——
+    前端标签 store 不跨窗口共享，没有这个快照 RPC 浮窗内就「看不到」
+    主窗口 Agent 专属标签（浏览器::Agent-xxx）等会话。
+    URL 取 Python 侧登记的最后值（不逐宿主走 UI 线程，避免阻塞）；
+    新鲜 URL 由前端 browser.state 轮询补齐。
+    """
+    with _LOCK:
+        items = list(_HOSTS.items())
+    out = []
+    for tab_id, host in items:
+        try:
+            url = str(getattr(host, "url", "") or "") or str(getattr(host, "_pending_url", "") or "")
+        except Exception:
+            url = ""
+        out.append({"id": tab_id, "url": url})
+    return out
+
+
 def close(tab_id: str) -> dict:
     with _LOCK:
         host = _HOSTS.pop(tab_id, None)

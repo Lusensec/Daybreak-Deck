@@ -130,6 +130,8 @@ interface AgentSidebarProps {
   workspace: string;
   /** 历史浮层/确认弹窗/拖拽调宽时为 true，原生浏览器需暂时隐藏 */
   suspended: boolean;
+  /** Agent 绑定的私有浏览器 profile id（空/"shared" = 共享）；影响专属标签会话键的 ·<profile> 后缀 */
+  browserProfileId?: string;
   onClose: () => void;
 }
 
@@ -139,7 +141,7 @@ interface AgentSidebarProps {
  * 「浏览器」子页签默认只显示该 Agent 的专属标签（与后端 native 会话键
  * 浏览器::Agent-<agentId 前 8 位> 一致），不跟随全局激活标签。
  */
-export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: AgentSidebarProps) {
+export function AgentSidebar({ agentId, width, workspace, suspended, browserProfileId, onClose }: AgentSidebarProps) {
   const toast = useToast();
   const navigate = useNavigate();
   const [tab, setTab] = useState<"files" | "browser">("files");
@@ -422,9 +424,12 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
   /** ============================ 浏览器页签 ============================ */
   const tabs = useBrowserStore((s) => s.tabs);
   const activeId = useBrowserStore((s) => s.activeId);
-  // 该 Agent 专属浏览器标签（与后端 native 会话键一致）；「浏览器」子页签默认只显示它
+  // 该 Agent 专属浏览器标签（与后端 native 会话键一致；绑定私有 profile 时带 ·<profile> 后缀）
   const agentTabName = `Agent-${agentId.slice(0, 8)}`;
-  const agentTabId = `浏览器::${agentTabName}`;
+  const agentProfileSuffix = browserProfileId && browserProfileId !== "shared" ? browserProfileId : "";
+  const agentTabId = agentProfileSuffix
+    ? `浏览器::${agentTabName}·${agentProfileSuffix}`
+    : `浏览器::${agentTabName}`;
   const agentTab = tabs.find((t) => t.id === agentTabId);
   // 注意：不能回退到全局激活标签。首次切到「浏览器」时专属标签尚未创建，
   // 若此时把全局标签（如用户正拖出为子窗口的 B 站）当作 activeTab，
@@ -469,8 +474,8 @@ export function AgentSidebar({ agentId, width, workspace, suspended, onClose }: 
     const st = useBrowserStore.getState();
     const existing = st.tabs.find((t) => t.id === agentTabId);
     const url = existing && existing.url !== "about:blank" ? existing.url : "about:blank";
-    st.ensureTab("浏览器", agentTabName, url);
-  }, [tab, agentTabId, agentTabName]);
+    st.ensureTab("浏览器", agentTabName, url, agentProfileSuffix || undefined);
+  }, [tab, agentTabId, agentTabName, agentProfileSuffix]);
 
   // 切换标签或页面 URL 变化时同步地址栏（正在输入时不覆盖）
   useEffect(() => {

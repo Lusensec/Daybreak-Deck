@@ -842,7 +842,8 @@ export function AgentListPage() {
 
   return (
     <div className="wf-page">
-      <AgentTabBar />
+      {/* 子窗口（?float=1）为 Agent 专属窗口：标签栏切走 = 再开一个窗口，纯干扰，不渲染 */}
+      {new URLSearchParams(window.location.search).has("float") ? null : <AgentTabBar />}
       <div className="wf-topbar">
         <span className="wf-topbar__title"><Bot size={15} /> Agent</span>
         <div className="wf-topbar__spacer" />
@@ -1999,8 +2000,10 @@ export function AgentDetailPage() {
   // 同步页内跳转/重定向的真实 URL（syncTabUrl 只改地址，不写应用内历史）
   useEffect(() => {
     if (!id) return;
+    // 与后端 agent_chat_service.agent_browser_tab 同规则：绑定私有 profile 时标签键带 ·<profile> 后缀
+    const profileSuffix = (doc?.browser_profile_id && doc.browser_profile_id !== "shared") ? doc.browser_profile_id : "";
     const agentTabName = `Agent-${id.slice(0, 8)}`;
-    const agentTabId = `浏览器::${agentTabName}`;
+    const agentTabId = profileSuffix ? `浏览器::${agentTabName}·${profileSuffix}` : `浏览器::${agentTabName}`;
     let stopped = false;
     let timer: number | null = null;
 
@@ -2009,7 +2012,7 @@ export function AgentDetailPage() {
       if (url && url !== "about:blank" && !/chrome-error|error/i.test(url)) {
         // 后台创建/同步 Agent 专属标签，不抢全局 activeId：
         // 顶栏「浏览器」入口跟随 activeId，不能被 Agent 页改写，否则用户回来会落到 Agent 标签
-        st.ensureTab("浏览器", agentTabName, url);
+        st.ensureTab("浏览器", agentTabName, url, profileSuffix || undefined);
         st.syncTabUrl(agentTabId, url);
       }
     };
@@ -2057,7 +2060,7 @@ export function AgentDetailPage() {
       if (timer != null) window.clearInterval(timer);
       u1();
     };
-  }, [id]);
+  }, [id, doc?.browser_profile_id]);
 
   // 调试模式下取工作流名称，提示条避免直接暴露长 ID
   useEffect(() => {
@@ -2618,10 +2621,12 @@ export function AgentDetailPage() {
           if (toolBase === "browser_open" && typeof args?.url === "string" && args.url.trim()) {
             const st = useBrowserStore.getState();
             const url = normalizeUrl(args.url);
-            // 与该 Agent 的 native 会话键保持一致（浏览器::Agent-<aid 前 8 位>），按 Agent 隔离
+            // 与该 Agent 的 native 会话键保持一致（浏览器::Agent-<aid 前 8 位>[·profile]），按 Agent 隔离
             const agentTabName = `Agent-${id.slice(0, 8)}`;
-            st.ensureTab("浏览器", agentTabName, url);
-            st.syncTabUrl(`浏览器::${agentTabName}`, url);
+            const agentProfile = doc?.browser_profile_id && doc.browser_profile_id !== "shared" ? doc.browser_profile_id : "";
+            const agentTabId = agentProfile ? `浏览器::${agentTabName}·${agentProfile}` : `浏览器::${agentTabName}`;
+            st.ensureTab("浏览器", agentTabName, url, agentProfile || undefined);
+            st.syncTabUrl(agentTabId, url);
           }
         } else if (event === "tool_end") {
           const toolName = String(p.name ?? "");
@@ -2904,7 +2909,8 @@ export function AgentDetailPage() {
 
   return (
     <div className="wf-page agents-detail">
-      <AgentTabBar />
+      {/* 子窗口（?float=1）为 Agent 专属窗口：标签栏无导航价值，直接以「设置+对话」开顶 */}
+      {isFloatWindow ? null : <AgentTabBar />}
       {linkMenu ? createPortal(
         <>
           <div className="agents-chat__link-mask" onPointerDown={() => setLinkMenu(null)} />
@@ -4476,6 +4482,7 @@ export function AgentDetailPage() {
               width={99999}
               agentId={id}
               workspace={doc.workspace}
+              browserProfileId={doc.browser_profile_id}
               suspended={historyOpen || usageOpen}
               onClose={() => {}}
             />
@@ -4502,6 +4509,7 @@ export function AgentDetailPage() {
               width={sidebarWidth}
               agentId={id}
               workspace={doc.workspace}
+              browserProfileId={doc.browser_profile_id}
               suspended={historyOpen || usageOpen || sidebarResizing}
               onClose={() => setSidebarOpen(false)}
             />

@@ -8,6 +8,7 @@ import { PromptDialogHost } from "../../components/PromptDialog";
 import { useSettingsModal } from "../../store/settingsModal";
 import { FloatingMenuCanvas, renderMenuContent, isFixedMenu } from "./menuContent";
 import { FLOAT_MIN, FLOAT_MAX } from "./detachStore";
+import { syncBrowserTabs } from "./floatClient";
 import { HANDLES, computeResizedRect, type Dir } from "../../components/WindowResizer";
 import "./FloatingWindow.css";
 import { ErrorBoundary, retryableLazy } from "../../components/ErrorBoundary";
@@ -87,6 +88,9 @@ export default function FloatShell() {
       try {
         await connectBridge({ token: token || undefined });
         bindMenuEvents();
+        // 浮窗是独立 JS 实例：一次性同步主窗口已开的浏览器标签（含 Agent 专属 浏览器::Agent-xxx），
+        // 否则工作区「内置浏览器」看不到主窗口 Agent 正在操作的会话（回退 about:blank 错位）
+        void syncBrowserTabs();
       } catch {
         /* 连接失败由画布内的加载态呈现 */
       }

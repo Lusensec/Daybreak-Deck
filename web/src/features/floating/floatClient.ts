@@ -1,4 +1,5 @@
 import { sendCommand, subscribeEvent } from "../../services/ws";
+import { useBrowserStore } from "../browser/store";
 import { useDetachStore, FLOAT_W, FLOAT_H } from "./detachStore";
 
 /**
@@ -89,5 +90,19 @@ export async function syncFloats(): Promise<void> {
     }
   } catch {
     /* 非窗口形态 / 桥接未就绪 → 忽略 */
+  }
+}
+
+/** 浮窗挂载时一次性同步主窗口已开的浏览器标签（含 Agent 专属 浏览器::Agent-xxx 会话）。
+ *  浮窗是独立 JS 实例：useBrowserStore 不跨窗口共享，没有该快照浮窗内「看不到」主窗口
+ *  Agent 正在操作的标签 → 工作区浏览器回退 about:blank，与真实会话错位。
+ *  失败静默（非窗口形态 / 命令未注册），不影响浮窗其余功能 */
+export async function syncBrowserTabs(): Promise<void> {
+  try {
+    const r = await sendCommand("browser.tabs.list", {});
+    const tabs = (r.tabs ?? []) as Array<{ id: string; url: string }>;
+    useBrowserStore.getState().importTabs(tabs);
+  } catch {
+    /* 忽略：主窗口尚未开过任何标签 / 桥接未就绪 */
   }
 }

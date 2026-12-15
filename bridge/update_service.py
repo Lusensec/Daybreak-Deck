@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.104"
+APP_VERSION = "3.1.105"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.105":
+"""
+浮窗内同步主窗口已开浏览器标签 + Agent 专属标签跟随绑定 profile：
+1、新增 browser.tabs.list RPC（native_browser.list_tabs 快照 tab_id → 最后已知 URL）；FloatShell 挂载时 syncBrowserTabs → browser store importTabs 补建/回写主窗口已开标签（含 Agent 专属 浏览器::Agent-xxx），修复浮窗内工作区浏览器看不到主窗会话、回退 about:blank 错位
+2、Agent 绑定私有 profile 时专属标签会话键追加 ·<profile> 后缀（AgentSidebar / AgentsPage / 工具事件 ensureTab 全链路一致），与 native 宿主 user data folder 隔离对齐
+3、Agent 子窗口（?float=1）不再渲染 AgentTabBar 标签栏（专属窗口内切标签 = 再开窗口，纯干扰）
+""",
     "v3.1.104":
 """
 浏览器 Profile 切换即时生效（登录态真正隔离）+ 档案存储路径可见：

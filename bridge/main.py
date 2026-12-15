@@ -1727,6 +1727,16 @@ def _register_builtin_commands() -> None:
         except nb.NativeBrowserError as e:
             raise BridgeError(e.code, e.message)
 
+    async def _browser_tabs_list(p, _ws):
+        """已知浏览器标签快照（tab_id + 最后 URL）：供浮窗（独立 JS 实例）挂载时
+        一次性同步主窗口已开的标签；非原生/无宿主时返回空列表，前端不报错。"""
+        try:
+            nb = _nb()
+            tabs = await asyncio.to_thread(nb.list_tabs)
+            return {"tabs": tabs or []}
+        except Exception:
+            return {"tabs": []}
+
     _bus.register("browser.attach", _browser_attach)
     _bus.register("browser.set_rect", _browser_set_rect)
     _bus.register("browser.set_rect_for", _browser_set_rect_for)
@@ -1813,6 +1823,7 @@ def _register_builtin_commands() -> None:
     _bus.register("browser.back", _browser_back)
     _bus.register("browser.forward", _browser_forward)
     _bus.register("browser.state", _browser_state)
+    _bus.register("browser.tabs.list", _browser_tabs_list)
     _bus.register("browser.close", _browser_close)
 
     # ---- 原生浮动子窗口（v2.3.2，仅 Windows 窗口模式）----
