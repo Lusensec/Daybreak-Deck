@@ -271,7 +271,12 @@ def get_session(agent_id: str, session_id: str = "", limit: int | None = None, b
     if limit:
         lim = max(1, min(int(limit), total))
         b = max(0, min(int(before or 0), total))
-        page = msgs[max(0, b - lim):b]
+        if b == 0:
+            # 首屏（before=0）：返回最近 lim 条
+            page = msgs[max(0, total - lim):total]
+        else:
+            # 向上翻页（before>0）：返回更早一窗
+            page = msgs[max(0, b - lim):b]
     return {
         "session_id": sid,
         "messages": page,

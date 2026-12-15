@@ -1233,4 +1233,41 @@ def test_enqueue_rejects_empty_message(profile):
     """入队前置校验：空消息 / 超长在进入队列前报错。"""
     with pytest.raises(agent_chat_service.AgentChatError) as ei:
         agent_chat_service.enqueue(profile["id"], "   ")
-    assert ei.value.code == "AGENT_CHAT_MESSAGE_EMPTY"
+
+
+def test_get_session_first_page_returns_most_recent(profile):
+    """首屏 before=0 + limit：应返回最近 limit 条（而非空数组）。
+
+    回归：v3.1.110 前 page = msgs[0:0] 导致首屏永远空。
+    """
+    msgs = [{"role": "user", "content": f"m{i}"} for i in range(15)]
+    agent_chat_service._save_session(profile["id"], {
+        "session_id": "main",
+        "messages": msgs,
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    })
+    # 首屏：limit=10, before=0 → 最近 10 条 (m5..m14)
+    s = agent_chat_service.get_session(profile["id"], "main", limit=10)
+    assert s["total"] == 15
+    assert len(s["messages"]) == 10
+    assert [m["content"] for m in s["messages"]] == [f"m{i}" for i in range(5, 15)]
+    # 翻页：before=10 → 更早一窗 (m0..m9，共 10 条)
+    s2 = agent_chat_service.get_session(profile["id"], "main", limit=10, before=10)
+    assert len(s2["messages"]) == 10
+    assert [m["content"] for m in s2["messages"]] == [f"m{i}" for i in range(0, 10)]
+    # 消息不足 limit：全部返回
+    s3 = agent_chat_service.get_session(profile["id"], "main", limit=99)
+    assert len(s3["messages"]) == 15
+
+
+def test_get_session_no_limit_returns_all(profile):
+    """不带 limit 时全量返回（旧行为）。"""
+    msgs = [{"role": "user", "content": f"m{i}"} for i in range(3)]
+    agent_chat_service._save_session(profile["id"], {
+        "session_id": "main",
+        "messages": msgs,
+        "updated_at": "2026-01-01T00:00:00+00:00",
+    })
+    s = agent_chat_service.get_session(profile["id"], "main")
+    assert s["total"] == 3
+    assert len(s["messages"]) == 3

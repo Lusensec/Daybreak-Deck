@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.110"
+APP_VERSION = "3.1.111"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.111":
+"""
+Agent 会话历史分页首屏空页修复：
+1、agent_chat_service.get_session 首屏（before=0）原切片 msgs[0:0] 导致首屏永远返回空页；现 before=0 时返回最近 limit 条，before>0 时仍返回更早一窗，total 语义不变
+2、新增回归测试（首屏最近 N 条 / 翻页窗口 / 消息不足 limit 全量返回 / 不带 limit 全量旧行为）
+""",
     "v3.1.110":
 """
 浏览器页管理弹窗不被原生浏览器窗口遮挡：
