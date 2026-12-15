@@ -1080,7 +1080,9 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         except Exception:  # noqa: BLE001 —— 增量落盘失败不回滚、不打断对话
             pass
 
-    _emit("start", session_id=sid)
+    # user_message 随 start 事件广播：跨窗口（如对话区在浮窗、发起方在主窗口/工作流）
+    # 收到事件的 JS 实例按需建 live 快照时能还原用户提问，而不是空用户气泡
+    _emit("start", session_id=sid, user_message=user_text)
     cancelled = False
     # 报错轮标记：非取消类异常（超时 / 模型失败等）先走统一落盘路径保存本轮，
     # 再在保存后冒泡，避免「报错对话记录」在切换菜单 / 重载会话后丢失

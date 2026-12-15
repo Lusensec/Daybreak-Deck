@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.106"
+APP_VERSION = "3.1.107"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.107":
+"""
+live 快照聚合器下沉共享（浮窗实时渲染跨窗口对话）+ Agent 历史分页渲染：
+1、useLiveRunBootstrap 从 AppShell 双 useEffect 下沉为共享 hook，AppShell 与 FloatShell 各挂一份（SSE 每窗口一条流、事件广播到所有实例，各自聚合互不影响）；agent.chat.start 携带 user_message，跨窗口/工作流发起（本实例无发送入口）的 run 按需建快照并还原用户提问
+2、Agent 对话历史分页渲染：初始只渲染最近 10 条普通消息（摘要块恒置顶），滚到顶部 80px 内加载上一批，useLayoutEffect 恢复滚动锚定；目录跳转目标不在当前批次时延迟定位；新会话/载入会话从最小批次开始
+""",
     "v3.1.106":
 """
 Agent 会话增量落盘（崩溃收窄）+ 思考块滚轮边界转交：

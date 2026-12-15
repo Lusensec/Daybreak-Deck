@@ -369,6 +369,17 @@ body.agents-resizing {
   overflow-y: auto;
 }
 
+/* 历史分页占位条：还有更早批次时显示在可见消息之上（点击/滚动触发加载） */
+.agents-chat__earlier {
+  align-self: center;
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+
 /* 对话滚动区视口：滚动容器 + 悬浮「跳到底部」按钮的定位上下文 */
 .agents-chat__viewport {
   position: relative;

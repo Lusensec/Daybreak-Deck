@@ -17,8 +17,7 @@ import { useBrowserStore, BROWSER_MENU, BROWSER_HOME_NAME } from "../features/br
 import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
 import { useAgentTabs, agentEntryPath } from "../features/agent/tabs";
-import { useLiveAgentRun } from "../features/agent/liveAgentRun";
-import { useLiveRun } from "../features/agent/liveRun";
+import { useLiveRunBootstrap } from "../features/agent/liveRun";
 import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
 import { useDetachStore } from "../features/floating/detachStore";
 import { useDetachDrag } from "../features/floating/useDetachDrag";
@@ -384,18 +383,9 @@ export default function AppShell() {
     };
   }, []);
 
-  // 常驻：跟踪"进行中的全局 Agent 对话"的终结。agent.chat.done / agent.chat.error 触发即清除
-  // 应用级 in-flight 标记（features/agent/liveAgentRun）。AppShell 跨路由常驻，故 Agent 页
-  // 卸载期间任务结束时也能被清理，避免"离开期间已结束"被 Agent 页误判为仍在运行而接回。
-  useEffect(() => {
-    const onTerminal = (p: Record<string, unknown>) => {
-      useLiveAgentRun.getState().clear(String(p.agent_id ?? ""), String(p.request_id ?? ""));
-    };
-    const u1 = subscribeEvent("agent.chat.done", onTerminal);
-    const u2 = subscribeEvent("agent.chat.error", onTerminal);
-    const u3 = subscribeEvent("agent.chat.cancelled", onTerminal);
-    return () => { u1(); u2(); u3(); };
-  }, []);
+  // 应用级 live 快照聚合器（与 FloatShell 共享，见 features/agent/liveRun）：
+  // agent.chat.* SSE → useLiveRun 快照 + 终结事件清 useLiveAgentRun in-flight 标记
+  useLiveRunBootstrap();
 
   // 子窗口「主窗口打开」入口（window.navigate，后端已把主窗提前）：导航到目标路由，
   // 走 confirmLeaveWorkflow 守卫（主窗正在编辑工作流画布时先确认）
@@ -407,21 +397,6 @@ export default function AppShell() {
     });
     return () => { u(); };
   }, [location.pathname, navigate]);
-
-  // 常驻：把 agent.chat.* 事件持续聚合到应用级快照（features/agent/liveRun）。
-  // Agent 页卸载期间事件不会丢，回到页面时据此还原离开期间流过的正文/思考/工具时间线。
-  useEffect(() => {
-    const types = [
-      "agent.chat.start",
-      "agent.chat.delta", "agent.chat.reasoning", "agent.chat.step",
-      "agent.chat.approval_request", "agent.chat.approval_resolved",
-      "agent.chat.error", "agent.chat.done", "agent.chat.cancelled",
-    ];
-    const unsubs = types.map((t) => subscribeEvent(t, (p) => {
-      useLiveRun.getState().handle(t, p as Record<string, unknown>);
-    }));
-    return () => { unsubs.forEach((fn) => fn()); };
-  }, []);
 
   // 连接桥接（dev 手动点连接；prod 由上方自动置 connected=true）
   useEffect(() => {

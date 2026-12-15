@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Routes, Route, useLocation, useNavigate } from "react-router";
 import { Minus, X } from "lucide-react";
 import { connectBridge, fetchBridgeToken, sendCommand } from "../../services/ws";
+import { useLiveRunBootstrap } from "../agent/liveRun";
 import { bindMenuEvents, useMenuStore } from "../menu/store";
 import { ToastHost } from "../../components/toast";
 import { PromptDialogHost } from "../../components/PromptDialog";
@@ -64,6 +65,11 @@ export default function FloatShell() {
   const resizeTeardown = useRef<null | (() => void)>(null);
   const loc = useLocation();
   const navigate = useNavigate();
+
+  // 浮窗是独立 JS 实例（无 AppShell）：顶层挂载共享的 live 快照聚合器（hook 规则要求
+  // 组件顶层无条件调用）——agent.chat.* SSE 在本窗聚合进 useLiveRun，工作流/跨窗口
+  // 发起的 Agent 对话才能在本窗 Agent 详情页实时渲染（思考/工具/正文）
+  useLiveRunBootstrap();
 
   // 浮窗内的 SPA 跳转（如「首页」卡片）会丢掉查询串；补回 float=1，避免刷新后把
   // 独立子窗口变回主界面（内容仍由上面冻结的参数决定，这里只是保住 URL 身份）。

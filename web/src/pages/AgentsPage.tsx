@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useMemo, useRef, useState,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ClipboardEvent as ReactClipboardEvent, type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent, type UIEvent as ReactUIEvent,
 } from "react";
@@ -1475,6 +1475,18 @@ export function AgentDetailPage() {
   const prevScrollHeightRef = useRef(0);
   // 「不在底部」状态：驱动对话区悬浮的「跳到底部」按钮显隐
   const [atBottom, setAtBottom] = useState(true);
+  // ---- 历史分页渲染：初始只渲染最近 10 条普通消息（摘要块恒置顶不参与分页），
+  // 滚到顶部再往前一批 10 条加载，避免一次性构建 40 条消息的 DOM ----
+  const HISTORY_PAGE_SIZE = 10;
+  const [visibleCount, setVisibleCount] = useState(HISTORY_PAGE_SIZE);
+  const prependingRef = useRef(false);
+  const pendingJumpRef = useRef("");
+  const prevLayoutRef = useRef({ top: 0, h: 0 });
+  const isSummary = (m: ChatMessage) => m.role === "assistant" && !!m.isHistorySummary;
+  const summaryMsgs = messages.filter(isSummary);
+  const normalMsgs = messages.filter((m) => !isSummary(m));
+  const visibleMsgs = normalMsgs.slice(-visibleCount);
+  const hasEarlier = normalMsgs.length > visibleCount;
 
   // 滚动时更新「是否处于底部附近」（距底 < 80px 视为在底部）
   function onListScroll(e: ReactUIEvent<HTMLDivElement>) {
@@ -1496,7 +1508,44 @@ export function AgentDetailPage() {
     prevScrollHeightRef.current = curHeight;
     setAtBottom(nearBottomRef.current);
     scheduleOutlineActive();
+    // 滚到顶部且还有更早批次 → 向前加载 10 条（滚动锚定由 prependingRef 的 layout effect 完成）
+    if (el.scrollTop < 80 && hasEarlier && !prependingRef.current) {
+      loadEarlierMessages();
+    }
   }
+
+  /** 向前加载更早的一批历史消息（10 条/批）：prepend 前记录布局，layout effect 恢复视口 */
+  function loadEarlierMessages() {
+    if (prependingRef.current || !hasEarlier) return;
+    const el = listRef.current;
+    if (!el) return;
+    prependingRef.current = true;
+    prevLayoutRef.current = { top: el.scrollTop, h: el.scrollHeight };
+    setVisibleCount((v) => Math.min(normalMsgs.length, v + HISTORY_PAGE_SIZE));
+  }
+
+  // prepend 渲染完成后：滚动锚定（保持视口不动）+ 目录重算 + 延迟的目录跳转
+  useLayoutEffect(() => {
+    if (!prependingRef.current) return;
+    prependingRef.current = false;
+    const el = listRef.current;
+    if (!el) return;
+    const delta = el.scrollHeight - prevLayoutRef.current.h;
+    el.scrollTop = prevLayoutRef.current.top + delta;
+    // 程序化 scrollTop 调整会再触发一次 scroll 事件：同步跟随判定基准，避免误判用户意图
+    prevScrollTopRef.current = el.scrollTop;
+    prevScrollHeightRef.current = el.scrollHeight;
+    scheduleOutlineActive();
+    if (pendingJumpRef.current) {
+      const mid = pendingJumpRef.current;
+      pendingJumpRef.current = "";
+      const target = el.querySelector<HTMLElement>(`[data-mid="${mid}"]`);
+      if (target) {
+        const top = target.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+        el.scrollTo({ top: Math.max(0, top - 12), behavior: "smooth" });
+      }
+    }
+  }, [visibleCount]);
 
   // 目录激活项：取「最后一个越过滚动区顶部基准线」的用户消息（与 Trae 的当前刻度一致）
   function updateOutlineActive() {
@@ -1521,6 +1570,16 @@ export function AgentDetailPage() {
   // 目录跳转：先解除「贴底跟随」，否则流式增量会把视图重新拉回底部
   function jumpToMessage(mid: string) {
     const box = listRef.current;
+    // 目标不在当前渲染批次（被分页隐藏）→ 先扩可见范围，渲染完成后的 layout effect 再定位
+    const idx = normalMsgs.findIndex((m) => m.id === mid);
+    if (idx >= 0 && idx < normalMsgs.length - visibleCount) {
+      nearBottomRef.current = false;
+      setAtBottom(false);
+      pendingJumpRef.current = mid;
+      prependingRef.current = true;
+      setVisibleCount(Math.min(normalMsgs.length, normalMsgs.length - idx));
+      return;
+    }
     const target = box?.querySelector<HTMLElement>(`[data-mid="${mid}"]`);
     if (!box || !target) return;
     nearBottomRef.current = false;
@@ -1898,6 +1957,8 @@ export function AgentDetailPage() {
       const wfLive = wf && !wf.ended
         && (wf.session_id ? wf.session_id === sessionId : sessionId === "main")
         ? wf : null;
+      // 载入（新）会话时从最小批次开始渲染，向上滚动再逐批加载更早消息
+      setVisibleCount(HISTORY_PAGE_SIZE);
       if (!live || !live.streaming) {
         setMessages(wfLive ? [...historyMsgs, {
           id: `stream-${wfLive.request_id}`,
@@ -2874,6 +2935,7 @@ export function AgentDetailPage() {
     try {
       await sendCommand("agent.session.reset", { id, session_id: sessionId });
       setMessages([]);
+      setVisibleCount(HISTORY_PAGE_SIZE); // 新会话从最小批次重新开始
       setChatError("");
       setSessionTitle(""); // 会话文件已删，回落「对话 / 节点调试对话」，新消息落盘后随 loadAgent 更新
       toast.ok("已开始新对话");
@@ -2929,6 +2991,63 @@ export function AgentDetailPage() {
           .map((t) => ({ name: t.tool.name, status: t.tool.status })),
       }
     : null;
+
+  /** 单条消息渲染（摘要块置顶与分页批次共用；key 由调用方 map 传入） */
+  const renderMsg = (msg: ChatMessage) => (
+    <div
+      className={`agents-chat__msg agents-chat__msg--${msg.role}`}
+      key={msg.id}
+      data-mid={msg.id}
+      data-role={msg.role}
+    >
+      {msg.role === "assistant" && msg.isHistorySummary ? (
+        <HistorySummaryBlock text={msg.content} />
+      ) : msg.role === "assistant" ? (
+        <>
+          <span className="agents-chat__avatar"><Sparkles size={12} /></span>
+          <AssistantMessageContent
+            msg={msg}
+            onToggle={toggleTimelineItem}
+          />
+        </>
+      ) : (
+        <div className="agents-chat__content">
+          <div className="agents-chat__bubble">
+            <Markdown skillChips className="chat-md">{msg.content}</Markdown>
+            {msg.attachPaths?.length || msg.attachmentNames?.length ? (
+              <span className="agents-chat__attach">
+                {msg.attachPaths && msg.attachPaths.length ? (
+                  msg.attachPaths.map((p, i) =>
+                    IMAGE_EXT_SET.has(p.split(".").pop()?.toLowerCase() ?? "") ? (
+                      <img
+                        key={`att-${i}`}
+                        className="agents-chat__attach-img"
+                        src={localAgentFileUrl(p)}
+                        alt=""
+                        title="点击放大"
+                        onClick={() => setPreviewImg(localAgentFileUrl(p))}
+                      />
+                    ) : (
+                      <span key={`att-${i}`} className="agents-chat__attach-file">
+                        {p.split(/[\\/]/).pop()}
+                      </span>
+                    ),
+                  )
+                ) : (
+                  msg.attachmentNames?.join("、")
+                )}
+              </span>
+            ) : null}
+          </div>
+          <MessageMeta
+            role="user"
+            sentAt={msg.sentAt}
+            copyText={msg.content}
+          />
+        </div>
+      )}
+    </div>
+  );
 
   return (
     <div className="wf-page agents-detail">
@@ -3897,61 +4016,18 @@ export function AgentDetailPage() {
                 </p>
               </div>
             ) : (
-              messages.map((msg) => (
-                <div
-                  className={`agents-chat__msg agents-chat__msg--${msg.role}`}
-                  key={msg.id}
-                  data-mid={msg.id}
-                  data-role={msg.role}
-                >
-                  {msg.role === "assistant" && msg.isHistorySummary ? (
-                    <HistorySummaryBlock text={msg.content} />
-                  ) : msg.role === "assistant" ? (
-                    <>
-                      <span className="agents-chat__avatar"><Sparkles size={12} /></span>
-                      <AssistantMessageContent
-                        msg={msg}
-                        onToggle={toggleTimelineItem}
-                      />
-                    </>
-                  ) : (
-                    <div className="agents-chat__content">
-                      <div className="agents-chat__bubble">
-                        <Markdown skillChips className="chat-md">{msg.content}</Markdown>
-                        {msg.attachPaths?.length || msg.attachmentNames?.length ? (
-                          <span className="agents-chat__attach">
-                            {msg.attachPaths && msg.attachPaths.length ? (
-                              msg.attachPaths.map((p, i) =>
-                                IMAGE_EXT_SET.has(p.split(".").pop()?.toLowerCase() ?? "") ? (
-                                  <img
-                                    key={`att-${i}`}
-                                    className="agents-chat__attach-img"
-                                    src={localAgentFileUrl(p)}
-                                    alt=""
-                                    title="点击放大"
-                                    onClick={() => setPreviewImg(localAgentFileUrl(p))}
-                                  />
-                                ) : (
-                                  <span key={`att-${i}`} className="agents-chat__attach-file">
-                                    {p.split(/[\\/]/).pop()}
-                                  </span>
-                                ),
-                              )
-                            ) : (
-                              msg.attachmentNames?.join("、")
-                            )}
-                          </span>
-                        ) : null}
-                      </div>
-                      <MessageMeta
-                        role="user"
-                        sentAt={msg.sentAt}
-                        copyText={msg.content}
-                      />
-                    </div>
-                  )}
-                </div>
-              ))
+              <>
+                {/* 摘要块恒置顶（不参与分页）：早期对话压缩产物，展开可看摘要全文 */}
+                {summaryMsgs.map(renderMsg)}
+                {/* 分页占位：还有更早批次时提示向上滚动按需加载（不占滚动跟随判定） */}
+                {hasEarlier ? (
+                  <div className="agents-chat__earlier">
+                    向上滚动加载更早的 {Math.min(HISTORY_PAGE_SIZE, normalMsgs.length - visibleCount)} 条消息
+                  </div>
+                ) : null}
+                {/* 普通消息：仅渲染最近 visibleCount 条（HISTORY_PAGE_SIZE 递增），降低首帧 DOM 负担 */}
+                {visibleMsgs.map(renderMsg)}
+              </>
             )}
             {sending && !messages.some((m) => m.streaming) ? (
               <div className="agents-chat__msg agents-chat__msg--assistant">

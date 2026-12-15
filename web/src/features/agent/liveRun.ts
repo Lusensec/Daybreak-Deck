@@ -1,5 +1,8 @@
 import { create } from "zustand";
+import { useEffect } from "react";
 import { useBrowserStore, normalizeUrl } from "../browser/store";
+import { subscribeEvent } from "../../services/ws";
+import { useLiveAgentRun } from "./liveAgentRun";
 
 /** ============================ 时间线类型 ============================ */
 /** 工具行状态：running 执行中 / waiting 等审批 / done 完成 / denied 被拒 / error 失败 */
@@ -160,16 +163,16 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
     if (!rid) return;
     let run = get().runs[rid];
     if (!run) {
-      // 工作流驱动的运行没有页面发送入口：收到事件时按需建快照，
-      // 从而跨路由/卸载持续聚合（如工作流 Agent 节点运行）。
+      // 按需建快照：工作流驱动（wf- 前缀）与跨窗口发起（对话区在浮窗、执行从主窗口/
+      // 工作流画布发出，本实例没有页面发送入口）都靠这里兜住，持续聚合不丢流式
       const agentId = String(p.agent_id ?? "");
-      if (!agentId || !rid.startsWith("wf-")) return;
+      if (!agentId) return;
       get().start({
         agent_id: agentId,
         request_id: rid,
-        user_message: "",
+        user_message: typeof p.user_message === "string" ? p.user_message : "",
         sent_at: new Date().toISOString(),
-        source: "workflow",
+        source: rid.startsWith("wf-") ? "workflow" : "page",
         session_id: typeof p.session_id === "string" ? p.session_id : undefined,
       });
       run = get().runs[rid];
@@ -324,3 +327,39 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
     set((s) => ({ runs: { ...s.runs } }));
   },
 }));
+
+/**
+ * 应用级 live 快照聚合器（下沉共享版）：把 agent.chat.* SSE 事件持续喂给 useLiveRun，
+ * 并在终结事件时清除 useLiveAgentRun 的 in-flight 标记。
+ *
+ * 原先只挂在 AppShell（主窗口跨路由常驻）——浮窗（?float=1，独立 JS 实例，FloatShell
+ * 不渲染 AppShell）没有聚合器 → 浮窗内的 Agent 详情页拿不到 in-flight 快照，工作流/
+ * 跨窗口发起的对话不实时。现在主窗口（AppShell）与浮窗（FloatShell）各挂一份：
+ * SSE 是每窗口一条流、事件广播到所有实例，各自聚合互不影响。
+ */
+export function useLiveRunBootstrap() {
+  // 终结（done / error / cancelled）→ 清 in-flight 标记（避免「离开期间已结束」被误判为仍在运行）
+  useEffect(() => {
+    const onTerminal = (p: Record<string, unknown>) => {
+      useLiveAgentRun.getState().clear(String(p.agent_id ?? ""), String(p.request_id ?? ""));
+    };
+    const u1 = subscribeEvent("agent.chat.done", onTerminal);
+    const u2 = subscribeEvent("agent.chat.error", onTerminal);
+    const u3 = subscribeEvent("agent.chat.cancelled", onTerminal);
+    return () => { u1(); u2(); u3(); };
+  }, []);
+
+  // 全部 agent.chat.* 事件 → 应用级快照（Agent 页卸载/跨窗口期间事件不丢）
+  useEffect(() => {
+    const types = [
+      "agent.chat.start",
+      "agent.chat.delta", "agent.chat.reasoning", "agent.chat.step",
+      "agent.chat.approval_request", "agent.chat.approval_resolved",
+      "agent.chat.error", "agent.chat.done", "agent.chat.cancelled",
+    ];
+    const unsubs = types.map((t) => subscribeEvent(t, (p) => {
+      useLiveRun.getState().handle(t, p as Record<string, unknown>);
+    }));
+    return () => { unsubs.forEach((fn) => fn()); };
+  }, []);
+}
