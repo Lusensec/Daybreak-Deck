@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.103"
+APP_VERSION = "3.1.104"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.104":
+"""
+浏览器 Profile 切换即时生效（登录态真正隔离）+ 档案存储路径可见：
+1、ProfileManager 下拉切换 profile 时当前标签随之重建：新增 browser store switchTabProfile（同 menu/name/url 以目标 profile 后缀身份重建并激活，旧标签销毁、原生宿主释放，attach 副作用按新 tab_id 创建指向新 user data folder 的宿主）；已脱离标签跳过重建仅更新记忆
+2、BrowserPage activeTab 解析优先取 store 激活态（同 menu/name 多份后缀副本时不再误命中旧宿主），重建期间 1.5s 地址栏回写保护
+3、browser.profile.list 新增 dir_abs 字段（档案数据目录绝对路径），ProfileManager 条目下方等宽小字展示（hover 全路径）
+""",
     "v3.1.103":
 """
 浏览器页 Profile 下拉菜单不被原生浏览器窗口遮挡：

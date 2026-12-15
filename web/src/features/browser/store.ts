@@ -27,6 +27,9 @@ interface BrowserState {
   ensureTab: (menu: string, name: string, url: string, profileSuffix?: string) => BrowserTab;
   openUrlTab: (url: string, profileSuffix?: string) => BrowserTab;
   closeTab: (id: string) => { remaining: number; nextId: string };
+  /** 切换某标签绑定的 profile：销毁旧标签（同 URL 以新/原 profile 后缀重建），激活重建结果；
+   *  原生模式下旧宿主随之释放，attach 副作用按新 tab_id 创建指向新 user data folder 的宿主 → 登录态隔离生效 */
+  switchTabProfile: (id: string, profileSuffix?: string) => BrowserTab | null;
   setActive: (id: string) => void;
   /** 更新固定「首页」标签的地址（来自通用设置 browser_home_url） */
   setHomeUrl: (url: string) => void;
@@ -179,6 +182,23 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   },
 
   setActive: (id) => set({ activeId: id }),
+
+  /** 切换标签的 profile 绑定：以同 menu/name/url 的新后缀身份重建并激活，随后关闭旧标签
+   *  （首页标签受常驻规则不可关闭则保留）；原生模式下 attach 副作用按新 tab_id 创建宿主，
+   *  后端据此路由到对应 user data folder → 登录态随 profile 切换真正隔离 */
+  switchTabProfile: (id, profileSuffix) => {
+    const st = get();
+    const tab = st.tabs.find((t) => t.id === id);
+    if (!tab) return null;
+    const nextId = profileSuffix
+      ? applyProfileSuffix(makeTabId(tab.menu, tab.name), profileSuffix)
+      : makeTabId(tab.menu, tab.name);
+    if (nextId === id) return tab;
+    // 目标身份已存在（该工具此前已在同 profile 下开过）→ openTab 去重激活即可
+    const next = st.openTab(tab.menu, tab.name, tab.url, st.returnTo, profileSuffix);
+    st.closeTab(id);
+    return next;
+  },
 
   setHomeUrl: (url) => {
     if (!url) return;

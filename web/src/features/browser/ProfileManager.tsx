@@ -29,6 +29,8 @@ export interface BrowserProfile {
   created_at: string;
   last_used_at: string;
   disk_mb: number | null;
+  /** 数据目录绝对路径（browser.profile.list 返回；旧版后端可能缺失） */
+  dir_abs?: string;
 }
 
 interface ProfileManagerProps {
@@ -208,6 +210,11 @@ export function ProfileManager({ embedded = false, onClose }: ProfileManagerProp
                     {disk && p.last_used_at ? <span>·</span> : null}
                     {p.last_used_at ? <span>最后使用 {p.last_used_at.slice(0, 10)}</span> : null}
                   </span>
+                  {p.dir_abs ? (
+                    <span className="profile-mgr__path" title={p.dir_abs}>
+                      {p.dir_abs}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="profile-mgr__actions">
                   {!p.is_shared ? (

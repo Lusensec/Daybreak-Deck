@@ -184,15 +184,18 @@ def list_profiles() -> list[dict]:
     for p in profiles:
         if not isinstance(p, dict):
             continue
+        dir_rel = str(p.get("dir", ""))
         entry = {
             "id": str(p.get("id", "")),
             "name": str(p.get("name", "")),
-            "dir": str(p.get("dir", "")),
+            "dir": dir_rel,
             "is_shared": bool(p.get("is_shared", False)),
             "user_agent": str(p.get("user_agent", "")),
             "created_at": str(p.get("created_at", "")),
             "last_used_at": str(p.get("last_used_at", "")),
-            "disk_mb": _disk_mb(_DATA_DIR / str(p.get("dir", ""))),
+            "disk_mb": _disk_mb(_DATA_DIR / dir_rel),
+            # 数据目录的绝对路径（便于用户在设置页直接查看/辨别各 profile 的存储位置）
+            "dir_abs": str(_DATA_DIR / dir_rel) if dir_rel else "",
         }
         out.append(entry)
     return out

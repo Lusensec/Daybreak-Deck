@@ -26,6 +26,9 @@ export function BrowserPage() {
   const navigate = useNavigate();
   const toast = useToast();
   const tabs = useBrowserStore((s) => s.tabs);
+  // v3.1.x：profile 隔离后同一 menu/name 可能存在多份（默认 + ·<profile> 后缀），
+  // 路由参数无法区分 → 优先按 store 激活态解析当前标签，路由匹配兜底
+  const activeId = useBrowserStore((s) => s.activeId);
   // 每个标签的刷新代数：只递增当前标签 → key 变化 → iframe 重新挂载
   const [nonces, setNonces] = useState<Record<string, number>>({});
   const [opening, setOpening] = useState(false);
@@ -44,7 +47,11 @@ export function BrowserPage() {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const knownTabsRef = useRef<string[]>([]);
 
-  const activeTab = tabs.find((t) => t.menu === menu && t.name === name);
+  // 路由即激活标签：同一 menu/name 可能同时存在默认与 ·<profile> 后缀两份（profile 隔离重建），
+  // 优先取 store 激活态，避免 find() 命中旧后缀副本导致切换 profile 后 attach 仍指向旧宿主
+  const activeTab = activeId && tabs.some((t) => t.id === activeId)
+    ? tabs.find((t) => t.id === activeId)
+    : tabs.find((t) => t.menu === menu && t.name === name);
   const activeTabId = activeTab?.id ?? "";
   // v2.3.25：该标签已拖出为子窗口 → 主窗口只显示「已脱离」占位，不再 attach（否则会出现两份页面）
   const detachKey = activeTabId ? `browser::${activeTabId}` : "";
@@ -115,6 +122,24 @@ export function BrowserPage() {
     };
   }, [profileOpen]);
   const activeProfileObj = profiles.find((p) => p.id === activeProfile);
+
+  /**
+   * 选中 profile（""=默认）：除了影响后续新开标签，还要让**当前标签**真正换到目标 profile——
+   * 旧标签销毁（L249 effect 自动 browser.close 释放旧宿主）、以同 menu/name/url 的
+   * 新后缀身份重建并激活 → attach 副作用按新 tab_id 创建宿主 → 后端路由到对应 user data folder。
+   * 已脱离标签（子窗口持有宿主）跳过重建，仅更新新开标签的 profile 记忆。
+   */
+  function applyProfile(id: string) {
+    setActiveProfile(id);
+    setProfileOpen(false);
+    if (!activeTab || detached) return;
+    // 当前标签的 profile 后缀（tab id 形如 菜单::名称·<profile>；无后缀=默认）
+    const currentSuffix = activeTab.id.includes("·") ? activeTab.id.slice(activeTab.id.indexOf("·") + 1) : "";
+    if ((id || "") === currentSuffix) return; // 同绑定：无需重建
+    useBrowserStore.getState().switchTabProfile(activeTab.id, id || undefined);
+    // 重建期间给 attach/首次导航留出时间，不把 about:blank 回写地址栏（与切标签同款保护）
+    urlSyncHoldUntil.current = Date.now() + 1500;
+  }
   // 显示名：shared/空 → 「默认」；超长（>6 字）截断加 …
   const profileLabel = activeProfile === "" || !activeProfileObj
     ? "默认"
@@ -427,7 +452,7 @@ export function BrowserPage() {
             <button
               ref={profileBtnRef}
               className="browser-page__btn browser-page__profile__btn"
-              title="浏览器 Profile（影响新开标签）"
+              title="浏览器 Profile（切换将重建当前标签，登录态随之隔离）"
               onClick={() => {
                 if (!profileOpen) {
                   // 打开前取按钮在视口中的位置，菜单 fixed 定位在按钮下方（右缘对齐，防出屏）
@@ -448,7 +473,7 @@ export function BrowserPage() {
               <div className="browser-page__profile-menu" style={{ left: menuPos.left, top: menuPos.top }}>
                 <button
                   className={"browser-page__profile__item" + (activeProfile === "" ? " active" : "")}
-                  onClick={() => { setActiveProfile(""); setProfileOpen(false); }}
+                  onClick={() => applyProfile("")}
                 >
                   共享 profile（默认）
                 </button>
@@ -456,7 +481,7 @@ export function BrowserPage() {
                   <button
                     key={p.id}
                     className={"browser-page__profile__item" + (activeProfile === p.id ? " active" : "")}
-                    onClick={() => { setActiveProfile(p.id); setProfileOpen(false); }}
+                    onClick={() => applyProfile(p.id)}
                   >
                     {p.name}
                   </button>
