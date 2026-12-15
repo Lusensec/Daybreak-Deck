@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.107"
+APP_VERSION = "3.1.108"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.108":
+"""
+内置浏览器扩展管理（Chrome/Edge 兼容 unpacked / CRX，WebView2 LoadExtensionPath）：
+1、新增 browser_extension_service（config/browser_extensions.json 注册表，原子写 / 损坏即 seed）：unpacked 目录原地引用、.crx 自动解包到 data/extensions/（16B 头 + zip）；启用开关 + 按 profile 白名单（null = 全部启用项，[] = 全关）；Agent 专属标签（浏览器::Agent-*）恒不加载，保证工具选择器稳定性
+2、native_browser 创建宿主时解析「全局启用 ∩ profile 白名单」扩展目录，经 CoreWebView2EnvironmentOptions.LoadExtensionPath 传入（仅新建宿主生效，扩展配置变更需关闭宿主重建；无扩展时走原 CreationProperties 路径零变化）
+3、新增 browser.extension.list/add/remove/toggle/assign/reload 六路由 + browser.extension.changed SSE 广播；前端 ExtensionManager 管理面板（设置页浏览器标签内嵌 + 浏览器页 Puzzle 入口下拉）
+""",
     "v3.1.107":
 """
 live 快照聚合器下沉共享（浮窗实时渲染跨窗口对话）+ Agent 历史分页渲染：

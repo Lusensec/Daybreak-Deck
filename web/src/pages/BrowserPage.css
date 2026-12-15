@@ -69,7 +69,7 @@
 /* 首个按钮不画左边框，避免与工具条外边框叠成双线 */
 .browser-page__btn:first-child { border-left: 0; }
 
-/* ---- Profile 切换器（工具条内：URL 输入 → ＋ → Profile → 外部打开，紧凑成组）---- */
+/* ---- Profile 切换器（工具条内：URL 输入 → ＋ → 扩展 → Profile → 外部打开，紧凑成组）---- */
 .browser-page__profile {
   position: relative;
   display: inline-flex;
@@ -125,6 +125,63 @@
 .browser-page__profile__item.active {
   color: var(--accent);
   font-weight: 500;
+}
+
+/* ---- 扩展按钮（工具条内：URL 输入 → ＋ → 扩展 → Profile → 外部打开，紧凑成组）---- */
+.browser-page__ext {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+
+/* 扩展下拉菜单：portal 挂 body，fixed 定位在按钮下方（同 profile-menu 机制） */
+.browser-page__ext-menu {
+  position: fixed;
+  z-index: 1200;
+  min-width: 200px;
+  max-width: 280px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 16px rgba(0,0,0,0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.browser-page__ext-menu__item {
+  padding: 5px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.browser-page__ext-menu__item:hover {
+  background: var(--heading-active);
+}
+/* 提示项（无已启用扩展）：灰色斜体 */
+.browser-page__ext-menu__item--hint {
+  color: var(--muted);
+  opacity: 0.65;
+  font-style: italic;
+  cursor: default;
+}
+.browser-page__ext-menu__item--hint:hover {
+  background: transparent;
+}
+/* 分割线 */
+.browser-page__ext-menu__divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
 }
 
 /* iframe 容器：占满工具条之外的剩余高度 */

@@ -21,6 +21,8 @@ export const NATIVE_BROWSER_OVERLAY_SELECTOR = [
   ".wf-varmodal-mask",
   // 浏览器页 Profile 下拉菜单（portal 挂 body，定位在原生浏览器视口上方区域，不隐藏会被原生窗口盖住）
   ".browser-page__profile-menu",
+  // 浏览器页扩展下拉菜单（同 profile 菜单机制）
+  ".browser-page__ext-menu",
 ].join(", ");
 
 export function useNativeBrowserSuspend(

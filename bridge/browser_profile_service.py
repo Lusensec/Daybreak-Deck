@@ -194,6 +194,8 @@ def list_profiles() -> list[dict]:
             "created_at": str(p.get("created_at", "")),
             "last_used_at": str(p.get("last_used_at", "")),
             "disk_mb": _disk_mb(_DATA_DIR / dir_rel),
+            # 扩展白名单（None = 默认全部启用项；list = 白名单；[] = 全关）
+            "extensions": p.get("extensions"),
             # 数据目录的绝对路径（便于用户在设置页直接查看/辨别各 profile 的存储位置）
             "dir_abs": str(_DATA_DIR / dir_rel) if dir_rel else "",
         }
@@ -353,6 +355,26 @@ def get_profile(profile_id: str) -> Optional[dict]:
     with _LOCK:
         data = _load()
     return _find_profile(data.get("profiles", []), pid)
+
+
+def set_profile_extensions(profile_id: str, ext_ids: Optional[list]) -> None:
+    """写 profile 的扩展白名单（内置浏览器扩展按 profile 分配）。
+
+    None = 移除该字段（恢复默认：全部启用扩展）；list = 白名单（[] = 全关）。
+    """
+    pid = str(profile_id or "").strip()
+    if not pid:
+        raise BrowserProfileError("PROFILE_BAD_ID", "profile ID 不能为空")
+    with _LOCK:
+        data = _load()
+        entry = _find_profile(data.get("profiles", []), pid)
+        if entry is None:
+            raise BrowserProfileError("PROFILE_NOT_FOUND", f"profile 不存在：{pid}")
+        if ext_ids is None:
+            entry.pop("extensions", None)
+        else:
+            entry["extensions"] = [str(x) for x in ext_ids]
+        _save(data)
 
 
 def profile_dir_for(profile_id: str) -> str:

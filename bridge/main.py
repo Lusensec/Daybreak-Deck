@@ -66,6 +66,7 @@ from . import workflow_chat_service
 from . import agent_profile_service
 from . import agent_chat_service
 from . import browser_profile_service
+from . import browser_extension_service
 from . import agent_service
 from . import schedule_service
 from . import plugin_service
@@ -1618,6 +1619,72 @@ def _register_builtin_commands() -> None:
     _bus.register("browser.profile.rename", _browser_profile_rename)
     _bus.register("browser.profile.delete", _browser_profile_delete)
     _bus.register("browser.profile.touch", _browser_profile_touch)
+
+    # ---- 内置浏览器扩展管理（config/browser_extensions.json；WebView2 LoadExtensionPath）----
+    def _ext_call(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except browser_extension_service.BrowserExtensionError as e:
+            raise BridgeError(e.code, e.message) from None
+
+    async def _browser_ext_list(_p, _ws) -> dict:
+        exts = await asyncio.to_thread(_ext_call, browser_extension_service.list_extensions)
+        # 各 profile 的扩展白名单（null = 默认全启用项；list = 白名单）
+        profiles = []
+        for pf in await asyncio.to_thread(_profile_call, browser_profile_service.list_profiles):
+            row = dict(pf)
+            row["extensions"] = pf.get("extensions")
+            profiles.append(row)
+        return {"extensions": exts, "profiles": profiles}
+
+    async def _browser_ext_add(p, _ws) -> dict:
+        path = str(p.get("path", "")).strip()
+        if not path:
+            raise BridgeError("EXTENSION_INVALID", "缺少扩展路径")
+        is_crx = path.lower().endswith(".crx")
+        entry = await asyncio.to_thread(
+            _ext_call, browser_extension_service.add_from_crx if is_crx
+            else browser_extension_service.add_unpacked, path)
+        await _bus.broadcast("browser.extension.changed", {"event": "added", "id": entry.get("id")})
+        return entry
+
+    async def _browser_ext_remove(p, _ws) -> dict:
+        r = await asyncio.to_thread(
+            _ext_call, browser_extension_service.remove, str(p.get("id", "")))
+        await _bus.broadcast("browser.extension.changed", {"event": "removed", "id": r.get("id")})
+        return {"ok": True, "id": r.get("id")}
+
+    async def _browser_ext_toggle(p, _ws) -> dict:
+        r = await asyncio.to_thread(
+            _ext_call, browser_extension_service.set_enabled,
+            str(p.get("id", "")), bool(p.get("enabled", True)))
+        await _bus.broadcast("browser.extension.changed",
+                             {"event": "toggled", "id": r.get("id"), "enabled": r.get("enabled")})
+        return {"ok": True, **r}
+
+    async def _browser_ext_assign(p, _ws) -> dict:
+        pid = str(p.get("profile_id", "")).strip()
+        if not pid:
+            raise BridgeError("PROFILE_BAD_ID", "缺少 profile_id")
+        raw = p.get("ids")
+        ids = None if raw is None else [str(x) for x in raw]
+        r = await asyncio.to_thread(_ext_call, browser_extension_service.assign_profile, pid, ids)
+        await _bus.broadcast("browser.extension.changed", {"event": "assigned", "profile_id": pid})
+        return {"ok": True, **r}
+
+    async def _browser_ext_reload(_p, _ws) -> dict:
+        # 扩展加载绑定在 WebView2 环境创建时（不可热更）→ 关闭全部原生宿主，
+        # 前端随后重新 attach 即按新扩展配置重建
+        from . import native_browser as _nb_ext
+        await asyncio.to_thread(_nb_ext.close_all)
+        return {"ok": True}
+
+    _bus.register("browser.extension.list", _browser_ext_list)
+    _bus.register("browser.extension.add", _browser_ext_add)
+    _bus.register("browser.extension.remove", _browser_ext_remove)
+    _bus.register("browser.extension.toggle", _browser_ext_toggle)
+    _bus.register("browser.extension.assign", _browser_ext_assign)
+    _bus.register("browser.extension.reload", _browser_ext_reload)
 
     # ---- 原生内嵌浏览器（v2.3.0，仅 Windows 窗口模式）----
     # 目标网页作为原生 WebView2 的顶层文档加载，绕过 X-Frame-Options / CSP 的内嵌限制。

@@ -11,6 +11,7 @@ import { useSettingsModal } from "../store/settingsModal";
 import { useMenuStore } from "../features/menu/store";
 import { BROWSER_HOME_URL } from "../features/browser/store";
 import { ProfileManager } from "../features/browser/ProfileManager";
+import { ExtensionManager } from "../features/browser/ExtensionManager";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeChoice } from "../theme/ThemeProvider";
@@ -2393,6 +2394,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
           {/* ================= 浏览器 Profile（内嵌 ProfileManager 管理列表） ================= */}
           {tab === "browser" ? <ProfileManager embedded /> : null}
+          {/* ================= 浏览器扩展（内嵌 ExtensionManager 管理列表） ================= */}
+          {tab === "browser" ? <ExtensionManager embedded /> : null}
 
           {/* ================= 更新设置（GitHub 检查更新 + 工作台介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}

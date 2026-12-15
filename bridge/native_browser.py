@@ -225,19 +225,36 @@ class _Host:
         form.Controls.Add(self.container)
 
         self.view = ec.WebView2()
-        props = ec.CoreWebView2CreationProperties()
-        props.UserDataFolder = profile_dir
-        # 与 pywebview 主 WebView2 保持相同的滚动行为（ElasticOverscroll），并追加
-        # 后台节流开关：工作流的隐藏会话不可见，必须避免 Chromium 降频导致等待超时
-        props.AdditionalBrowserArguments = _EXTRA_BROWSER_ARGS
-        self.view.CreationProperties = props
         self.container.Controls.Add(self.view)
         self.view.Dock = ec.WinForms.DockStyle.Fill
         # 先 Show 再隐藏：WebView2 需要控件已有窗口句柄才能完成异步初始化
         self.container.Show()
         self.container.Visible = False
         self.view.CoreWebView2InitializationCompleted += self._on_ready
-        self.view.EnsureCoreWebView2Async(None)
+        # 扩展加载（Chrome/Edge 兼容 unpacked/CRX）：LoadExtensionPath 必须在环境
+        # 创建时传入（无法热加载）；按 tab_id 路由到「全局启用 ∩ profile 白名单」，
+        # Agent 专属标签恒不加载（工具选择器稳定性，见 browser_extension_service）
+        ext_dirs = []
+        try:
+            from . import browser_extension_service
+            ext_dirs = browser_extension_service.extension_dirs_for_tab(tab_id) or []
+        except Exception as e:
+            print(f"[bridge] 扩展目录解析失败 tab={tab_id}：{e}")
+        if ext_dirs:
+            opts = ec.CoreWebView2EnvironmentOptions()
+            opts.AdditionalBrowserArguments = _EXTRA_BROWSER_ARGS
+            for d in ext_dirs:
+                opts.LoadExtensionPath(d)
+            env = ec.CreateCoreWebView2EnvironmentWithOptions(None, profile_dir, opts)
+            env.WaitWithDefaultContext()
+            self.view.EnsureCoreWebView2Async(env, None)
+        else:
+            # 无扩展：保持原路径（CreationProperties），行为零变化
+            props = ec.CoreWebView2CreationProperties()
+            props.UserDataFolder = profile_dir
+            props.AdditionalBrowserArguments = _EXTRA_BROWSER_ARGS
+            self.view.CreationProperties = props
+            self.view.EnsureCoreWebView2Async(None)
 
     # ---- WebView2 生命周期 ----
     def _apply_ua_override(self) -> None:

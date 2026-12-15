@@ -1,0 +1,407 @@
+/**
+ * 浏览器扩展管理
+ *
+ * embedded=false（弹窗壳）：createPortal 到 document.body，遮罩 + 居中面板 + 标题栏
+ * embedded=true（内嵌）：只渲染 .ext-mgr__body（供 SettingsModal 的 tab 用，不带壳）
+ *
+ * 视觉对齐 ProfileManager.css：深色主题、圆角卡片、var(--*) 设计令牌。
+ */
+
+/* ===== 弹窗壳（embedded=false） ===== */
+
+/* 遮罩：独立弹窗时层级同 .profile-mgr__mask（1000） */
+.ext-mgr__mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 10, 14, 0.55);
+  backdrop-filter: blur(4px);
+  padding: 24px;
+}
+
+.ext-mgr__panel {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(100vw - 48px));
+  height: min(560px, calc(100vh - 48px));
+  flex: 0 0 auto;
+  position: relative;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 26px 72px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+}
+
+.ext-mgr__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--top-row-h);
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  flex: 0 0 auto;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+
+.ext-mgr__title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  color: var(--text);
+}
+.ext-mgr__title::before {
+  content: "";
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+
+.ext-mgr__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.ext-mgr__close:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--accent-lo);
+}
+
+/* ===== 管理内容本体（embedded 与弹窗共用） ===== */
+
+.ext-mgr__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* ---- 区块小标题 ---- */
+.ext-mgr__section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+/* ---- 添加扩展：路径输入框 + 按钮 ---- */
+.ext-mgr__add {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.ext-mgr__add-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 10px;
+  font-size: 12.5px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  color: var(--text);
+  background: var(--entry-bg);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.ext-mgr__add-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.ext-mgr__add-input::placeholder { color: var(--muted); opacity: 0.6; }
+
+/* ---- 扩展列表 ---- */
+.ext-mgr__list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ext-mgr__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  transition: background 0.15s, border-color 0.15s;
+}
+.ext-mgr__item:hover {
+  background: var(--accent-lo);
+  border-color: var(--accent);
+}
+/* 禁用行（enabled=false）：降亮度提示 */
+.ext-mgr__item--disabled {
+  opacity: 0.65;
+}
+
+.ext-mgr__info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ext-mgr__name {
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* source 徽标 */
+.ext-mgr__badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--heading-bg);
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+.ext-mgr__badge--crx {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+/* 版本号灰字 */
+.ext-mgr__version {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.75;
+  flex: 0 0 auto;
+}
+
+/* 路径截断（hover 显示全路径） */
+.ext-mgr__path {
+  flex: 1 0 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  opacity: 0.55;
+  color: var(--muted);
+}
+
+/* 操作列：开关 + 删除 */
+.ext-mgr__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+/* 启用/停用开关（仿 checkbox toggle 样式） */
+.ext-mgr__switch {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.ext-mgr__switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  margin: 0;
+}
+.ext-mgr__switch-track {
+  position: absolute;
+  inset: 0;
+  background: var(--border);
+  border-radius: 10px;
+  transition: background 0.15s;
+}
+.ext-mgr__switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s;
+  pointer-events: none;
+}
+.ext-mgr__switch input:checked ~ .ext-mgr__switch-track {
+  background: var(--accent);
+}
+.ext-mgr__switch input:checked ~ .ext-mgr__switch-thumb {
+  transform: translateX(16px);
+}
+.ext-mgr__switch input:disabled ~ .ext-mgr__switch-track {
+  opacity: 0.5;
+}
+
+/* 删除按钮 */
+.ext-mgr__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-family: var(--font-ui);
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.ext-mgr__btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-lo);
+}
+.ext-mgr__btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 危险操作 */
+.ext-mgr__btn--danger {
+  color: var(--error);
+}
+.ext-mgr__btn--danger:hover {
+  border-color: var(--error);
+  color: var(--error);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+}
+
+/* 主操作按钮 */
+.ext-mgr__btn--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.ext-mgr__btn--primary:hover {
+  filter: brightness(1.08);
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* 小尺寸按钮（分配区「恢复默认」） */
+.ext-mgr__btn--small {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+
+/* ---- 空态 ---- */
+.ext-mgr__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 8px 0;
+}
+
+/* ---- 按 Profile 分配区块 ---- */
+.ext-mgr__assign-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.ext-mgr__assign-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ext-mgr__assign-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  min-width: 80px;
+  flex: 0 0 auto;
+}
+
+/* checkbox 组：小方块多选 */
+.ext-mgr__checkboxes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  flex: 1 1 auto;
+}
+
+.ext-mgr__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.ext-mgr__check input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  cursor: pointer;
+  accent-color: var(--accent);
+  flex: 0 0 auto;
+}
+.ext-mgr__check-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100px;
+}
+
+/* 重新加载按钮 */
+.ext-mgr__reload {
+  align-self: stretch;
+  justify-content: center;
+  height: 34px;
+  margin-top: 2px;
+}
+
+/* 加载态 */
+.ext-mgr__body .spin {
+  animation: ext-mgr-spin 0.8s linear infinite;
+}
+@keyframes ext-mgr-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

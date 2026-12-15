@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, Plus, Puzzle, RefreshCw } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { BROWSER_MENU, normalizeUrl, useBrowserStore } from "../features/browser/store";
 import type { BrowserProfile } from "../features/browser/ProfileManager";
+import type { BrowserExtension } from "../features/browser/ExtensionManager";
+import { ExtensionManager } from "../features/browser/ExtensionManager";
 import { useNativeBrowserSuspend } from "../features/browser/useNativeBrowserSuspend";
 import { useToast } from "../components/toast";
 import { useDetachStore } from "../features/floating/detachStore";
@@ -152,6 +154,50 @@ export function BrowserPage() {
     if (addressFocused.current) return;
     setAddress(activeTab?.url ?? "");
   }, [activeTabId, activeTab?.url]);
+
+  // ---- 浏览器扩展 ----
+  const [extList, setExtList] = useState<BrowserExtension[]>([]);
+  const [extOpen, setExtOpen] = useState(false);       // 扩展下拉菜单开合
+  const [extMgrOpen, setExtMgrOpen] = useState(false);  // 扩展管理弹窗开合
+  const extBtnRef = useRef<HTMLButtonElement>(null);
+  const [extMenuPos, setExtMenuPos] = useState<{ left: number; top: number } | null>(null);
+
+  // 加载扩展列表（挂载 + SSE 变更时刷新；失败静默，按钮仍可用）
+  useEffect(() => {
+    let canceled = false;
+    const loadExt = () => {
+      sendCommand("browser.extension.list", {})
+        .then((r) => { if (!canceled) setExtList((r.extensions as BrowserExtension[]) ?? []); })
+        .catch(() => {});
+    };
+    loadExt();
+    const unsub = subscribeEvent("browser.extension.changed", loadExt);
+    return () => { canceled = true; unsub(); };
+  }, []);
+
+  // 扩展菜单点击外部关闭 + Escape + 窗口缩放时收起（同 profile 菜单交互）
+  useEffect(() => {
+    if (!extOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!e.target || !(e.target instanceof HTMLElement)) return;
+      if (!e.target.closest(".browser-page__ext") && !e.target.closest(".browser-page__ext-menu")) {
+        setExtOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setExtOpen(false); };
+    const onResize = () => setExtOpen(false);
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [extOpen]);
+
+  // 已启用扩展列表（简化：全部 enabled 的扩展，不按 tab 的 profile 过滤）
+  const enabledExtNames = extList.filter((e) => e.enabled).map((e) => e.name);
 
   // 标签切换/新开标签：给 attach 与首次导航留出时间，期间不把 about:blank 回写
   useEffect(() => {
@@ -446,7 +492,54 @@ export function BrowserPage() {
         >
           <Plus size={15} />
         </button>
-        {/* 工具条按钮顺序：URL 输入 → ＋ → Profile 切换器 → 外部打开（紧凑成组，仅多于 1 个 profile 时显示） */}
+        {/* 浏览器扩展按钮（恒显示，便于 0 扩展时也能进管理） */}
+        <div className="browser-page__ext">
+          <button
+            ref={extBtnRef}
+            className="browser-page__btn browser-page__btn--icon"
+            title="浏览器扩展（拼图）"
+            onClick={() => {
+              if (!extOpen) {
+                const r = extBtnRef.current?.getBoundingClientRect();
+                if (r) {
+                  const width = 200;
+                  const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
+                  setExtMenuPos({ left, top: r.bottom + 4 });
+                }
+              }
+              setExtOpen((v) => !v);
+            }}
+          >
+            <Puzzle size={14} />
+          </button>
+          {extOpen && extMenuPos && createPortal(
+            <div
+              className="browser-page__ext-menu"
+              style={{ left: extMenuPos.left, top: extMenuPos.top }}
+            >
+              {enabledExtNames.length > 0 ? (
+                enabledExtNames.map((name) => (
+                  <div key={name} className="browser-page__ext-menu__item" title={name}>
+                    {name}
+                  </div>
+                ))
+              ) : (
+                <div className="browser-page__ext-menu__item browser-page__ext-menu__item--hint">
+                  暂无已启用扩展
+                </div>
+              )}
+              <div className="browser-page__ext-menu__divider" />
+              <button
+                className="browser-page__ext-menu__item"
+                onClick={() => { setExtMgrOpen(true); setExtOpen(false); }}
+              >
+                管理扩展…
+              </button>
+            </div>,
+            document.body,
+          )}
+        </div>
+        {/* 工具条按钮顺序：URL 输入 → ＋ → 扩展 → Profile 切换器 → 外部打开（紧凑成组，仅多于 1 个 profile 时显示） */}
         {profiles.length > 1 && (
           <div className="browser-page__profile">
             <button
@@ -539,6 +632,9 @@ export function BrowserPage() {
           ))
         )}
       </div>
+
+      {/* 扩展管理弹窗（从工具条扩展按钮的下拉菜单中打开） */}
+      {extMgrOpen ? <ExtensionManager onClose={() => setExtMgrOpen(false)} /> : null}
     </div>
   );
 }
