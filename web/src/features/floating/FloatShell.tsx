@@ -6,6 +6,7 @@ import { useLiveRunBootstrap } from "../agent/liveRun";
 import { bindMenuEvents, useMenuStore } from "../menu/store";
 import { ToastHost } from "../../components/toast";
 import { PromptDialogHost } from "../../components/PromptDialog";
+import { ConfirmDialogHost } from "../../components/ConfirmDialog";
 import { useSettingsModal } from "../../store/settingsModal";
 import { FloatingMenuCanvas, renderMenuContent, isFixedMenu } from "./menuContent";
 import { FLOAT_MIN, FLOAT_MAX } from "./detachStore";
@@ -151,23 +152,28 @@ export default function FloatShell() {
       pending = { x: Math.round(latest.x - offX), y: Math.round(latest.y - offY) };
       flush();
     };
-    const begin = async () => {
-      // 兜底：以按下时的「屏幕坐标 - client 偏移」当作窗口原点
-      let bx = sx - cx;
-      let by = sy - cy;
-      try {
-        const r = await sendCommand(
-          "float.drag_begin", { key, sx, sy, ratio, title_h: cy }, 5000,
-        );
-        const rect = (r?.rect ?? r) as { x?: number; y?: number };
-        if (Number.isFinite(Number(rect.x))) bx = Number(rect.x);
-        if (Number.isFinite(Number(rect.y))) by = Number(rect.y);
-      } catch { /* 用兜底坐标 */ }
-      if (finished) return;
-      offX = sx - bx;
-      offY = sy - by;
+    const begin = () => {
+      // 立即用同步兜底偏移启动拖动：窗口原点 X ≈ screenX - clientX，故 offX = clientX（按下点即窗框相对
+      // 原点偏移）。首帧就能移动——消除冷启动时等 float.drag_begin 往返导致的「按住却拖不动」卡顿。
+      const bx = sx - cx; // 窗口原点 X 的同步近似（无缩放时精确）
+      const by = sy - cy;
+      offX = sx - bx; // = cx
+      offY = sy - by; // = cy
       ready = true;
       schedule();
+      // 后台校准：float.drag_begin 返回真实窗口矩形（含全屏还原/DPI 修正），就绪后覆盖偏移
+      // 并补一帧，使拖动从「近似跟随」平滑过渡到「精确跟随」（不阻塞首帧）。
+      void sendCommand(
+        "float.drag_begin", { key, sx, sy, ratio, title_h: cy }, 5000,
+      ).then((r) => {
+        const rect = ((r as { rect?: { x?: number; y?: number } })?.rect ?? r) as { x?: number; y?: number };
+        if (finished) return;
+        const rx = Number(rect.x);
+        const ry = Number(rect.y);
+        if (Number.isFinite(rx)) offX = sx - rx;
+        if (Number.isFinite(ry)) offY = sy - ry;
+        schedule();
+      }).catch(() => {});
     };
     const onMove = (ev: PointerEvent) => {
       latest = { x: ev.screenX, y: ev.screenY };
@@ -388,6 +394,9 @@ export default function FloatShell() {
       ) : null}
       <ToastHost />
       <PromptDialogHost />
+      {/* 自绘确认框宿主：浮窗是独立 JS 实例，缺它则 confirmOpen() 的 Promise 永不 resolve，
+          删除/移除类操作的确认弹窗无反应 */}
+      <ConfirmDialogHost />
     </div>
   );
 }

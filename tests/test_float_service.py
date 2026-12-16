@@ -52,8 +52,10 @@ class _FakeWin:
 @pytest.fixture(autouse=True)
 def _reset():
     fs._FLOATS.clear()
+    fs._HANDOFFS.clear()
     yield
     fs._FLOATS.clear()
+    fs._HANDOFFS.clear()
 
 
 @pytest.fixture
@@ -252,6 +254,43 @@ def test_create_same_key_replaces_old_window(monkeypatch, fake_webview):
     assert old.destroyed is True
     assert fs.list_keys()["keys"] == ["MenuA"]
     assert fs._FLOATS["MenuA"]["window"] is fake_webview[1]["window"]
+
+
+def test_take_handoff_missing_returns_none(monkeypatch):
+    _enable(monkeypatch)
+    assert fs.take_handoff("Ghost") is None
+
+
+def test_create_stores_and_take_handoff(monkeypatch, fake_webview):
+    """主窗口脱离时暂存快照，新浮窗首帧 take_handoff 取走（弹出即失效）。"""
+    _enable(monkeypatch)
+    snap = {"session_id": "main", "messages": [{"role": "user", "content": "hi"}],
+            "total": 1, "fetched": 1, "title": "新对话"}
+    fs.create("agent::a1", "A", "agent", "", "", 10, 10, 760, 480,
+              target="a1", handoff=snap)
+    assert fs.take_handoff("agent::a1") == snap
+    # 第二次取：已弹出 → None
+    assert fs.take_handoff("agent::a1") is None
+
+
+def test_close_clears_handoff(monkeypatch, fake_webview):
+    """浮窗关闭时清理对应快照，避免残留。"""
+    _enable(monkeypatch)
+    fs.create("agent::a1", "A", "agent", "", "", 10, 10, 760, 480,
+              target="a1", handoff={"session_id": "main", "messages": []})
+    assert fs.take_handoff("agent::a1") is not None
+    fs.create("agent::a1", "A", "agent", "", "", 10, 10, 760, 480,
+              target="a1", handoff={"messages": ["v2"]})
+    assert fs.take_handoff("agent::a1") == {"messages": ["v2"]}
+
+
+def test_create_without_handoff_clears_stale(monkeypatch, fake_webview):
+    """重建同 key 浮窗且未带 handoff 时，清掉旧快照（不串味）。"""
+    _enable(monkeypatch)
+    fs.create("agent::a1", "A", "agent", "", "", 10, 10, 760, 480,
+              target="a1", handoff={"messages": ["stale"]})
+    fs.create("agent::a1", "A", "agent", "", "", 10, 10, 760, 480, target="a1")
+    assert fs.take_handoff("agent::a1") is None
 
 
 def test_norm_size_clamps_to_min(monkeypatch):

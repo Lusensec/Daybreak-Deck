@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.112"
+APP_VERSION = "3.1.113"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.113":
+"""
+浮窗会话状态透传（脱离 Agent 浮窗快路径）+ 文件选择对话框 STA 修复 + 浮窗交互修复：
+1、float_service 快照 handoff：主窗口脱离新建独立浮窗时把已加载的 Agent 会话快照交给后端暂存（TTL 60s，float.handoff 取出即失效，浮窗关闭清理）；AgentDetailPage 仅在对话空闲（非发送/非流式）时透传干净快照，流式中浮窗走常规加载 + liveRun 续接；浮窗首帧命中则复用快照，跳过冗余 agent.session 拉取
+2、dialog_service.pick_file 弹框前把调用线程 COM 初始化为 STA（to_thread 的 MTA worker 线程上 IFileOpenDialog 无法完成选择，点「打开」无反应）
+3、浮窗拖动首帧不再阻塞：同步兜底偏移立即移动，float.drag_begin 后台校准覆盖；浮窗补 ConfirmDialogHost（独立 JS 实例缺确认宿主，删除/移除确认弹窗无反应）
+""",
     "v3.1.112":
 """
 原生浏览器主题同步（WebView2 背景色与 color-scheme 跟随应用明暗主题）：

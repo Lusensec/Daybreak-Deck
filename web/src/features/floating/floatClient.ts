@@ -29,6 +29,8 @@ export interface FloatSpec {
   y: number;
   width?: number;
   height?: number;
+  /** 主窗口脱离时透传给新浮窗的状态快照（如 Agent 会话最近消息），浮窗首帧读取后避免再拉 */
+  handoff?: unknown;
 }
 
 /** 拖出脱离：返回 true=原生窗口，false=浮层回退 */
@@ -48,6 +50,7 @@ export async function detachToFloat(spec: FloatSpec): Promise<boolean> {
         height: spec.height ?? FLOAT_H,
         url: spec.url ?? "",
         target: spec.target ?? "",
+        handoff: spec.handoff ?? null,
       },
       30000,
     );

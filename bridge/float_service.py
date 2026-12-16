@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from typing import Any, Callable, Optional
 from urllib.parse import quote, urlencode
 
@@ -38,6 +39,28 @@ _FLOATS: "dict[str, dict[str, Any]]" = {}
 _EMIT: Optional[Callable[[str, dict], None]] = None
 _PORT_GETTER: Optional[Callable[[], Optional[int]]] = None
 _WINDOWED_GETTER: Optional[Callable[[], bool]] = None
+
+# 浮窗「状态透传」：主窗口脱离 Agent 时把已加载的会话快照交给后端暂存，新建的独立
+# 浮窗（独立 JS 实例）首帧读取后直接复用，避免再拉一次 agent.session 的前 10 条。
+# 键 = 浮窗 key；带时间戳做 TTL 兜底（浮窗创建后长期未打开则丢弃，防内存堆积）。
+_HANDOFFS: "dict[str, dict[str, Any]]" = {}
+_HANDOFF_TTL = 60.0
+
+
+def _prune_stale_handoffs() -> None:
+    now = time.monotonic()
+    for k in [k for k, v in _HANDOFFS.items() if now - float(v.get("ts", 0.0)) > _HANDOFF_TTL]:
+        _HANDOFFS.pop(k, None)
+
+
+def take_handoff(key: str) -> Optional[Any]:
+    """取出并移除某个浮窗的状态透传快照；超 TTL 或不存在返回 None。"""
+    with _LOCK:
+        _prune_stale_handoffs()
+        rec = _HANDOFFS.pop(str(key or "").strip(), None)
+    if rec is None:
+        return None
+    return rec.get("data")
 
 # 尺寸约束（与前端 detachStore 的 FLOAT_MIN/FLOAT_MAX 同源；不强制超过屏幕）
 _FLOAT_MIN_W, _FLOAT_MIN_H = 420, 300
@@ -180,6 +203,7 @@ def _closed_cb(key: str, win) -> None:
         rec = _FLOATS.get(key)
         if rec is not None and rec.get("window") is win:
             _FLOATS.pop(key, None)
+            _HANDOFFS.pop(key, None)
         else:
             return
     _dispose_browser(key)
@@ -220,7 +244,7 @@ def _win_rect(win) -> dict:
 
 def create(key: str, label: str, kind: str, menu: str, nav: str,
            x: Any = None, y: Any = None, width: Any = 760, height: Any = 480,
-           url: str = "", target: str = "") -> dict:
+           url: str = "", target: str = "", handoff: Any = None) -> dict:
     """创建（或重建）一个原生浮动窗口。x/y 为拖拽松手处相对主窗口视口的 CSS 坐标。
 
     kind=browser 时会把目标网页地址带进 URL，由 FloatShell 在窗口内再嵌一个原生 WebView2。
@@ -278,6 +302,12 @@ def create(key: str, label: str, kind: str, menu: str, nav: str,
             raise FloatError("FLOAT_CREATE_FAILED", "浮动窗口创建失败")
         _FLOATS[key] = {"window": win, "kind": kind, "menu": menu, "nav": nav,
                         "label": label, "fullscreen": False, "normal": None}
+        # 透传快照：主窗口刚脱离时暂存，新浮窗首帧读取；无 handoff 时清掉旧值（重建场景）
+        _prune_stale_handoffs()
+        if handoff is not None:
+            _HANDOFFS[key] = {"data": handoff, "ts": time.monotonic()}
+        else:
+            _HANDOFFS.pop(key, None)
         try:
             win.events.closed += (lambda: _closed_cb(key, win))
         except Exception as e:
@@ -312,6 +342,7 @@ def _destroy_and_notify(key: str, rec: dict) -> None:
         still = _FLOATS.get(key)
         if still is rec:
             _FLOATS.pop(key, None)
+            _HANDOFFS.pop(key, None)
     if still is rec:
         _emit("float.closed", {"key": key})
 

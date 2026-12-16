@@ -1295,6 +1295,10 @@ export function AgentDetailPage() {
     const vw = window.innerWidth;
     const x = Math.round(vw * 0.5); // 主窗口视口中心附近
     const y = 100;
+    // 仅当对话空闲（未发送/未停止/无进行中流式）才透传「干净」会话快照；流式中则不传，
+    // 让新浮窗走常规加载 + liveRun 续接，避免把半成品流式消息原样搬到浮窗。
+    const live = useLiveRun.getState().byAgent(id);
+    const canHandoff = !sending && !stopping && !live?.streaming;
     const ok = await detachToFloat({
       key: agentFloatKey,
       label: doc?.name || "Agent",
@@ -1305,6 +1309,17 @@ export function AgentDetailPage() {
       width: 640,
       height: 480,
       target: id,
+      // 把主窗口已加载的会话快照交给新浮窗（独立 JS 实例），浮窗首帧直接复用，
+      // 不再重复拉一次 agent.session 的前 10 条；无快照时浮窗回退常规加载。
+      handoff: canHandoff
+        ? {
+            session_id: sessionId,
+            messages,
+            total: histTotal,
+            fetched: histFetched,
+            title: sessionTitle,
+          }
+        : null,
     });
     if (!ok) toast.err("原生子窗口不可用（非窗口模式）");
   }
@@ -1959,6 +1974,30 @@ export function AgentDetailPage() {
       setReferences(Array.isArray(u.references)
         ? (u.references as AgentReference[]).filter((x) => x && x.workflow_id)
         : []);
+      // 浮窗快路径：主窗口脱离时透传的会话快照（float.handoff 弹出即失效）。命中且会话一致时
+      // 直接复用，跳过冗余的 agent.session 首屏拉取（独立 JS 实例无需再拉同一份最近 10 条）。
+      if (isFloatWindow) {
+        let handoff: {
+          session_id?: string; messages?: ChatMessage[];
+          total?: number; fetched?: number; title?: string;
+        } | null = null;
+        try {
+          const hr = await sendCommand("float.handoff", { key: agentFloatKey }, 3000);
+          const h = (hr as { handoff?: unknown } | null)?.handoff;
+          if (h && typeof h === "object" && Array.isArray((h as { messages?: unknown }).messages)) {
+            handoff = h as typeof handoff;
+          }
+        } catch { handoff = null; }
+        if (handoff && (handoff.session_id ?? "main") === sessionId) {
+          const msgs = handoff.messages ?? [];
+          forceScrollRef.current = true;
+          setSessionTitle(typeof handoff.title === "string" ? handoff.title : "");
+          setHistTotal(typeof handoff.total === "number" ? handoff.total : msgs.length);
+          setHistFetched(typeof handoff.fetched === "number" ? handoff.fetched : msgs.length);
+          setMessages(msgs);
+          return; // finally 收尾 setLoading(false)
+        }
+      }
       // 首屏只取最近 HISTORY_PAGE_SIZE 条（后端分页），传输量从全量降到一窗，
       // 更早消息滚到顶时经 loadEarlierMessages 按需拉取
       const s = await sendCommand("agent.session", {

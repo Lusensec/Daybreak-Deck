@@ -80,6 +80,7 @@ def pick_file(title: str = "选择工具路径", initial_dir: str = "", filter: 
         raise DialogError("DIALOG_UNSUPPORTED", "文件选择对话框仅支持 Windows 系统")
     comdlg32 = ctypes.windll.comdlg32
     kernel32 = ctypes.windll.kernel32
+    ole32 = ctypes.windll.ole32
     FILEOPENFILENAMEW = _fileopenfilename_struct()
 
     # 64 位下必须显式声明 argtypes/restype（默认按 C int 传参会把指针截断为 32 位）
@@ -87,6 +88,11 @@ def pick_file(title: str = "选择工具路径", initial_dir: str = "", filter: 
     comdlg32.GetOpenFileNameW.restype = wintypes.BOOL
     kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
     kernel32.GetModuleHandleW.restype = wintypes.HANDLE
+    # COM 声明（与 pick_folder 一致）：Vista+ 的 GetOpenFileNameW 底层走 IFileOpenDialog（COM）
+    ole32.CoInitialize.argtypes = [ctypes.c_void_p]
+    ole32.CoInitialize.restype = ctypes.c_long
+    ole32.CoUninitialize.argtypes = []
+    ole32.CoUninitialize.restype = ctypes.c_long
 
     buf = ctypes.create_unicode_buffer(_MAX_PATH)
     f = FILEOPENFILENAMEW()
@@ -107,8 +113,17 @@ def pick_file(title: str = "选择工具路径", initial_dir: str = "", filter: 
         f.lpstrFilter = ctypes.cast(filter_buf, wintypes.LPCWSTR)
         # lpstrFilter 是局部变量：保持引用直到 API 返回（否则 ctypes 回收缓冲）
         f._filter_buf = filter_buf  # type: ignore[attr-defined]
-    ok = comdlg32.GetOpenFileNameW(ctypes.byref(f))
-    return buf.value if ok else ""
+    # STA 初始化：asyncio.to_thread 的 worker 线程默认 MTA 且未初始化 COM，而
+    # GetOpenFileNameW 底层 IFileOpenDialog 需要 STA，否则对话框能弹出但无法完成
+    # 选择（点「打开」无反应）。把调用线程初始化为 STA（首次 CoInitialize 生效即 STA）
+    # 再弹框，消除线程池「看脸发牌」导致的不确定性。
+    co_initialized = ole32.CoInitialize(None) == 0
+    try:
+        ok = comdlg32.GetOpenFileNameW(ctypes.byref(f))
+        return buf.value if ok else ""
+    finally:
+        if co_initialized:
+            ole32.CoUninitialize()
 
 
 def pick_folder(title: str = "选择工具文件夹", _initial_dir: str = "") -> str:

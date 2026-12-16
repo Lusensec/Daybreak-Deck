@@ -1928,7 +1928,7 @@ def _register_builtin_commands() -> None:
             str(p.get("key", "")), str(p.get("label", "")), str(p.get("kind", "menu")),
             str(p.get("menu", "")), str(p.get("nav", "首页")),
             p.get("x"), p.get("y"), p.get("width", 760), p.get("height", 480),
-            str(p.get("url", "")), str(p.get("target", "")),
+            str(p.get("url", "")), str(p.get("target", "")), p.get("handoff"),
         )
 
     async def _float_close(p, _ws):
@@ -1972,6 +1972,12 @@ def _register_builtin_commands() -> None:
     async def _float_list(_p, _ws):
         return await asyncio.to_thread(_fs.list_keys)
 
+    async def _float_handoff(p, _ws):
+        """取回主窗口脱离 Agent 时暂存的会话快照（弹出后即失效）；无则 handoff=None。"""
+        key = str(p.get("key", ""))
+        data = await asyncio.to_thread(_fs.take_handoff, key)
+        return {"key": key, "handoff": data}
+
     # 浮动子窗口内嵌浏览器（拖出的浏览器标签）：父窗体是该浮窗，不影响主窗口标签
     async def _browser_attach_float(p, _ws):
         return await asyncio.to_thread(
@@ -2000,6 +2006,7 @@ def _register_builtin_commands() -> None:
     _bus.register("float.resize", _float_resize)
     _bus.register("float.get_rect", _float_get_rect)
     _bus.register("float.list", _float_list)
+    _bus.register("float.handoff", _float_handoff)
     _bus.register("browser.attach_float", _browser_attach_float)
     _bus.register("browser.set_float_rect", _browser_set_float_rect)
     _bus.register("browser.hide_float", _browser_hide_float)
