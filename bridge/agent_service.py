@@ -230,6 +230,20 @@ _BROWSER_TOOLS = {
         },
         "required": [],
     },
+    "browser_upload_file": {
+        "description": "向页面的 <input type=file>（可隐藏，不依赖任何「上传/导入」按钮）"
+                       "注入本地文件：直接把文件塞进 file input 并触发 change，"
+                       "通用覆盖拖拽上传 / 隐藏上传组件。用于在表单里上传文件",
+        "properties": {
+            "selector": {"type": "string",
+                         "description": "目标 <input type=file> 的选择器（隐藏 input 也可）"},
+            "path": {"type": "string",
+                     "description": "要上传的本地文件绝对路径（浏览器进程需可读）"},
+            "timeout": {"type": "number", "default": 30,
+                        "description": "最长等待秒数，默认 30，上限 120"},
+        },
+        "required": ["selector", "path"],
+    },
 }
 
 
@@ -1666,6 +1680,16 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
                      "用 browser_click 传对应 x/y 即可点击；"
                      "query 未命中时换关键词或留空查看视口内全部可点击元素"),
         }
+    if browser_name == "browser_upload_file":
+        selector = _require_str(args, "selector")
+        path = _require_str(args, "path")
+        timeout = _light_browser_timeout(args, remaining)
+        out = browser_automation.upload_file(
+            tab_id, selector, path, timeout=timeout, cancel_event=cancel_event)
+        out["note"] = ("文件已注入该 file input 并触发 change；"
+                       "若页面未反应，可能选择器未指向真正的 <input type=file>，"
+                       "或用 browser_screenshot 观察后调整 selector 重试")
+        return out
     raise RuntimeError(f"未知浏览器工具：{browser_name}")
 
 

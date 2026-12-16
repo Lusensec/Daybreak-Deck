@@ -816,6 +816,58 @@ def pick_elements(tab_id: str, query: str = "", limit: int = 50,
     return [it for it in items if isinstance(it, dict)][:limit]
 
 
+def upload_file(
+    tab_id: str, selector: str, path: str, timeout: float = 30, cancel_event=None,
+) -> dict:
+    """向页面里的 <input type="file">（可隐藏）注入本地文件（CDP DOM.setFileInputFiles）。
+
+    不依赖任何「上传按钮」：直接给 input.files 赋值并自动派发 change，通用覆盖
+    隐藏 file input / 拖拽上传组件。path 须为浏览器进程可读的本地路径（建议绝对路径）。
+    走 CDP 官方文件注入 API，比 JS 手工构造 DataTransfer 更稳、且不要求 input 可见。
+    """
+    _require_supported()
+    _ms(timeout)
+    _cancelled(cancel_event, tab_id)
+    selector = str(selector or "").strip()
+    if not selector:
+        raise BrowserAutomationError("UPLOAD_BAD_SELECTOR",
+                                     f"file input 选择器为空 (tab={tab_id})")
+    file_path = str(path or "").strip()
+    if not file_path:
+        raise BrowserAutomationError("UPLOAD_BAD_PATH",
+                                     f"文件路径为空 (tab={tab_id})")
+    if not Path(file_path).is_file():
+        raise BrowserAutomationError(
+            "UPLOAD_FILE_NOT_FOUND", f"文件不存在或不可读：{file_path}")
+
+    deadline = time.monotonic() + float(timeout)
+    def _left() -> float:
+        return max(1.0, deadline - time.monotonic())
+
+    # 1) 启用 DOM 域 + 拿根节点，按选择器定位 <input type=file> 的 nodeId
+    call_cdp(tab_id, "DOM.enable", {}, timeout=_left(), cancel_event=cancel_event)
+    root = call_cdp(tab_id, "DOM.getDocument", {"depth": 0},
+                     timeout=_left(), cancel_event=cancel_event) or {}
+    root_id = (root.get("root") or {}).get("nodeId")
+    if not root_id:
+        raise BrowserAutomationError("UPLOAD_NO_DOC",
+                                     f"未获取到页面根节点 (tab={tab_id})")
+    found = call_cdp(tab_id, "DOM.querySelector",
+                     {"nodeId": root_id, "query": selector},
+                     timeout=_left(), cancel_event=cancel_event) or {}
+    node_id = found.get("nodeId")
+    if not node_id:
+        raise BrowserAutomationError(
+            "UPLOAD_SELECTOR_NOT_FOUND",
+            f"未找到 <input type=file>（selector={selector}）；"
+            "请确认选择器指向真实的 file input（隐藏 input 也可以）")
+    # 2) 直接给 input.files 赋值（CDP 官方上传 API，自动派发 change 事件）
+    call_cdp(tab_id, "DOM.setFileInputFiles",
+             {"files": [file_path], "nodeId": node_id},
+             timeout=_left(), cancel_event=cancel_event)
+    return {"ok": True, "selector": selector, "path": file_path, "nodeId": node_id}
+
+
 def screenshot(
     tab_id: str, path: str, timeout: float = 30, full_page: bool = True,
     cancel_event=None,

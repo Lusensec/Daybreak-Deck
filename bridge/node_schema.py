@@ -50,7 +50,7 @@ NODE_SCHEMA: list[dict] = [
                 *_BUILTIN_DEFAULT_TOOLS,
                 "browser:browser_open", "browser:browser_wait", "browser:browser_click",
                 "browser:browser_input", "browser:browser_extract", "browser:browser_js",
-                "browser:browser_screenshot",
+                "browser:browser_screenshot", "browser:browser_upload_file",
             ],
             "knowledge": [], "knowledge_bases": [], "skills": [], "workspace": "",
         },

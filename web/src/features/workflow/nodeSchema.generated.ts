@@ -53,7 +53,8 @@ export const NODE_SCHEMA: NodeSchemaItem[] = [
         "browser:browser_input",
         "browser:browser_extract",
         "browser:browser_js",
-        "browser:browser_screenshot"
+        "browser:browser_screenshot",
+        "browser:browser_upload_file"
       ],
       "knowledge": [],
       "knowledge_bases": [],

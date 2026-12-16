@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.113"
+APP_VERSION = "3.1.114"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.114":
+"""
+浏览器文件上传工具（browser_upload_file，CDP 官方文件注入 API）：
+1、browser_automation.upload_file：DOM.setFileInputFiles 直接把本地文件塞进 <input type=file>（可隐藏、不依赖上传按钮）并自动派发 change，通用覆盖拖拽/隐藏上传组件；选择器未命中 / 文件不存在 / 无文档根节点均给出明确错误码
+2、Agent 浏览器工具新增 browser_upload_file（selector + path + timeout，_run_browser_tool 分支透传注入结果与排错提示）；工作流 agent 节点可用工具与前端 nodeSchema 同步登记；AgentsPage 工具说明列表补一行
+""",
     "v3.1.113":
 """
 浮窗会话状态透传（脱离 Agent 浮窗快路径）+ 文件选择对话框 STA 修复 + 浮窗交互修复：

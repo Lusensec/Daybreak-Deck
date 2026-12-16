@@ -340,6 +340,57 @@ def test_screenshot_passes_full_page_flag(monkeypatch, tmp_path):
     assert captured["cancel_event"] is token
 
 
+def test_upload_file_cdp_sequence(monkeypatch, tmp_path):
+    """upload_file：DOM.enable → getDocument → querySelector → setFileInputFiles 顺序，
+    并校验 files 传本地路径、nodeId 从 querySelector 结果透传。"""
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    calls = []
+    file = tmp_path / "a.txt"
+    file.write_text("hi", encoding="utf-8")
+
+    def _cdp(tab_id, method, params=None, timeout=30, cancel_event=None):
+        calls.append(method)
+        if method == "DOM.getDocument":
+            return {"root": {"nodeId": 1}}
+        if method == "DOM.querySelector":
+            return {"nodeId": 42}
+        return {}
+
+    monkeypatch.setattr(ba, "call_cdp", _cdp)
+    out = ba.upload_file("t1", "input[type=file]", str(file), timeout=5)
+    assert calls == ["DOM.enable", "DOM.getDocument", "DOM.querySelector",
+                     "DOM.setFileInputFiles"]
+    assert out["ok"] is True and out["nodeId"] == 42
+    # setFileInputFiles 收到的 files 是本地绝对路径
+    set_files = [m for m in calls if m == "DOM.setFileInputFiles"]
+    assert set_files and out["path"] == str(file)
+
+
+def test_upload_file_missing_file_raises(monkeypatch, tmp_path):
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba.upload_file("t1", "input", str(tmp_path / "nope.bin"), timeout=5)
+    assert e.value.code == "UPLOAD_FILE_NOT_FOUND"
+
+
+def test_upload_file_selector_not_found(monkeypatch, tmp_path):
+    file = tmp_path / "a.txt"
+    file.write_text("hi", encoding="utf-8")
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+
+    def _cdp(tab_id, method, params=None, timeout=30, cancel_event=None):
+        if method == "DOM.getDocument":
+            return {"root": {"nodeId": 1}}
+        if method == "DOM.querySelector":
+            return {"nodeId": 0}  # 未命中
+        return {}
+
+    monkeypatch.setattr(ba, "call_cdp", _cdp)
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba.upload_file("t1", "input[type=file]", str(file), timeout=5)
+    assert e.value.code == "UPLOAD_SELECTOR_NOT_FOUND"
+
+
 def test_wait_element_cancel_event_raises_immediately(monkeypatch):
     monkeypatch.setattr(ba, "_require_supported", lambda: None)
     monkeypatch.setattr(ba, "eval_js", lambda *_a, **_kw: None)

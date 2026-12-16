@@ -591,6 +591,7 @@ const BROWSER_TOOLS = [
   { name: "browser_js", label: "执行 JS", desc: "browser_js（手动模式需确认）" },
   { name: "browser_screenshot", label: "页面截图", desc: "browser_screenshot" },
   { name: "browser_pick", label: "选取元素", desc: "browser_pick 枚举视口内可点击元素（编号+坐标），选择器写不出时用它定位" },
+  { name: "browser_upload_file", label: "上传文件", desc: "browser_upload_file 向 <input type=file>（可隐藏，不依赖上传按钮）注入本地文件" },
 ];
 
 function errText(e: unknown): string {

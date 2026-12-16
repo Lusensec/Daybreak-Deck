@@ -1044,6 +1044,27 @@ def test_agent_browser_pick_branch(iso_root, monkeypatch):
     assert "browser_click" in out["note"]
 
 
+def test_agent_browser_upload_file_branch(iso_root, monkeypatch):
+    """browser_upload_file：透传 selector/path 到 browser_automation.upload_file，回传注入结果。"""
+    captured: dict = {}
+
+    def _fake_upload(tab_id, selector, path, timeout=30, cancel_event=None):
+        captured["selector"] = selector
+        captured["path"] = path
+        return {"ok": True, "selector": selector, "path": path, "nodeId": 7}
+
+    monkeypatch.setattr(agent_service.browser_automation, "upload_file", _fake_upload)
+    ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
+    out = agent_service._run_browser_tool(
+        "browser_upload_file",
+        {"selector": "input[type=file]", "path": r"C:\data\a.txt"},
+        30000, None, "tab-1", ctx)
+    assert captured["selector"] == "input[type=file]"
+    assert captured["path"] == r"C:\data\a.txt"
+    assert out["ok"] is True and out["nodeId"] == 7
+    assert "file input" in out["note"]
+
+
 def test_screenshot_image_part_compresses_or_none(iso_root, monkeypatch):
     """_screenshot_image_part：真实 PNG → 压缩 JPEG data-url；文件缺失 → None。"""
     from PIL import Image
