@@ -114,8 +114,8 @@ def open_tool_folder(menu: str, name: str) -> dict:
         if os.path.isdir(select):
             os.startfile(select)  # noqa: S606 —— 目录打开
         else:
-            # explorer /select 定位到文件（注意 /select, 后必须直接跟路径，无空格）
-            subprocess.Popen(["explorer", f"/select,{select}"])
+            # explorer /select,：路径含空格时必须引号包裹（Explorer 自行解析命令行，标准 argv 传参无效）
+            subprocess.Popen(f'explorer /select,"{select}"', shell=True)
     elif _sys.platform == "darwin":
         subprocess.Popen(["open", open_dir])
     else:

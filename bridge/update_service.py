@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.114"
+APP_VERSION = "3.1.115"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.115":
+"""
+两处小修：定位文件含空格路径 + 提示弹窗窄屏排版
+1、execute_service.open_tool_folder：explorer /select 定位文件时路径含空格会失败（Explorer 自行解析命令行，标准 argv 传参无效），改为 shell=True + 引号包裹路径
+2、PromptDialog 弹窗：hint 文字超长时省略号截断（不再挤压换行），操作按钮 flex-shrink:0 + nowrap（min-width 76→88），窄容器下按钮不再被压窄换行
+""",
     "v3.1.114":
 """
 浏览器文件上传工具（browser_upload_file，CDP 官方文件注入 API）：
