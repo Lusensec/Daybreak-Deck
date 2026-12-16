@@ -333,6 +333,8 @@ export default function AppShell() {
     if (!windowed) return;
     const rgb = isDark ? [0x1e, 0x1f, 0x24] : [0xf4, 0xf6, 0xf8];
     void sendCommand("window.set_background", { r: rgb[0], g: rgb[1], b: rgb[2] }).catch(() => {});
+    // 原生 WebView2 宿主同步：DefaultBackgroundColor + color-scheme（非原生模式静默忽略）
+    void sendCommand("browser.set_theme", { r: rgb[0], g: rgb[1], b: rgb[2], scheme: isDark ? "dark" : "light" }).catch(() => {});
   }, [windowed, isDark]);
 
   // 路由切到固定功能页（非工具画布）时隐藏导航栏行（旧版：离开工具菜单后导航栏消失）

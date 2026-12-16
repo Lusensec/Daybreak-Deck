@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.111"
+APP_VERSION = "3.1.112"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.112":
+"""
+原生浏览器主题同步（WebView2 背景色与 color-scheme 跟随应用明暗主题）：
+1、native_browser.set_theme_color：把主题背景色同步到全部 WebView2 宿主实例（宿主容器 BackColor + Controller.DefaultBackgroundColor + 已加载页面注入 color-scheme），新宿主创建时同样生效——加载/空白/错误态与主题同色，不再白闪
+2、新增 browser.set_theme RPC（bridge/main.py，经 UI 线程调度）；AppShell 明暗主题切换与 window.set_background 并发调用，非原生模式静默忽略
+""",
     "v3.1.111":
 """
 Agent 会话历史分页首屏空页修复：

@@ -28,6 +28,10 @@ _HOSTS: dict[str, "_Host"] = {}
 _SUSPENDED = False
 # UI 线程调度超时：Invoke 本身没有超时，UI 线程不抽消息时会永久阻塞调用线程
 _UI_TIMEOUT = 30.0
+# 当前主题背景色（RGB 0-255 三元组）与色域，由 browser.set_theme RPC 同步
+# 默认深色：与 AppShell 的 --bg 初始值一致
+_THEME_BG: tuple[int, int, int] = (0x1E, 0x1F, 0x24)
+_THEME_SCHEME: str = "dark"
 
 
 class NativeBrowserError(Exception):
@@ -220,7 +224,7 @@ class _Host:
         self.container.FormBorderStyle = getattr(wf.WinForms.FormBorderStyle, "None")
         self.container.TopLevel = False
         self.container.AutoScaleMode = getattr(wf.WinForms.AutoScaleMode, "None")
-        self.container.BackColor = wf.Color.FromArgb(0x1E, 0x1F, 0x24)
+        self.container.BackColor = wf.Color.FromArgb(*_THEME_BG)
         self.container.Visible = False
         form.Controls.Add(self.container)
 
@@ -312,17 +316,27 @@ class _Host:
                 self.view.ZoomFactor = self._zoom
             except Exception as e:
                 print(f"[bridge] 恢复浏览器缩放失败 tab={self.tab_id}: {e}")
+            # 设置 WebView2 渲染表面默认背景色（加载/空白/错误态与主题同色，不再白闪）
             try:
-                # 隐藏网页默认滚动条轨道（保留滚动能力），避免深色主题下露出白条
+                controller = self.view.Controller
+                if controller is not None:
+                    controller.DefaultBackgroundColor = wf.Color.FromArgb(255, *_THEME_BG)
+            except Exception as e:
+                print(f"[bridge] 设置浏览器默认背景色失败 tab={self.tab_id}: {e}")
+            try:
+                # 隐藏网页默认滚动条轨道（保留滚动能力）+ 注入 color-scheme 让 Chromium
+                # 内部控件（表单/滚动条/默认背景）跟随主题色域
+                scheme = _THEME_SCHEME
                 script = (
                     "(() => { const s = document.createElement('style'); "
-                    "s.textContent = ':root{scrollbar-width:none;-ms-overflow-style:none}"
+                    f"s.textContent = ':root{{scrollbar-width:none;-ms-overflow-style:none;"
+                    f"color-scheme:{scheme}}}"
                     "::-webkit-scrollbar{width:0;height:0;display:none}'; "
                     "document.documentElement.appendChild(s); })();"
                 )
                 core.AddScriptToExecuteOnDocumentCreated(script)
             except Exception as e:
-                print(f"[bridge] 滚动条样式注入失败（忽略）：{e}")
+                print(f"[bridge] 浏览器样式注入失败（忽略）：{e}")
             # 应用 profile 的 UA 覆盖（在 pending_url 导航前生效）
             self._apply_ua_override()
             if self._pending_url:
@@ -787,6 +801,58 @@ def apply_settings() -> None:
             _ui(host.form, _do)
         except Exception:
             pass
+
+
+# ---- 主题同步：前端切换明暗主题时更新所有 WebView2 宿主的背景色与 color-scheme ----
+
+def set_theme_color(r: int, g: int, b: int, scheme: str = "dark") -> dict:
+    """同步主题背景色到所有原生浏览器实例（宿主容器 + WebView2 渲染表面 + color-scheme）。"""
+    global _THEME_BG, _THEME_SCHEME
+    _THEME_BG = (max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+    _THEME_SCHEME = scheme if scheme in ("dark", "light") else "dark"
+
+    if not available():
+        return {"ok": True, "updated": 0}
+
+    wf = _winforms()
+    color = wf.Color.FromArgb(*_THEME_BG)
+    color_alpha = wf.Color.FromArgb(255, *_THEME_BG)
+    script = f"document.documentElement.style.colorScheme='{_THEME_SCHEME}'"
+
+    with _LOCK:
+        hosts = list(_HOSTS.values())
+
+    count = 0
+    for host in hosts:
+        def _do(h=host, _color=color, _color_alpha=color_alpha, _script=script):
+            # 更新宿主容器背景
+            try:
+                h.container.BackColor = _color
+            except Exception:
+                pass
+            # 更新 WebView2 渲染表面默认背景色
+            try:
+                controller = h.view.Controller
+                if controller is not None:
+                    controller.DefaultBackgroundColor = _color_alpha
+            except Exception:
+                pass
+            # 对已加载页面即时切换 color-scheme（新页面走 AddScriptToExecuteOnDocumentCreated）
+            try:
+                if h.ready:
+                    core = h.view.CoreWebView2
+                    if core is not None:
+                        core.ExecuteScriptAsync(_script)
+            except Exception:
+                pass
+
+        try:
+            _ui(host.form, _do, timeout=5.0)
+            count += 1
+        except Exception:
+            pass
+
+    return {"ok": True, "updated": count}
 
 
 # ---- v2.3.2：把原生 WebView2 嵌入任意 pywebview 窗体（浮动子窗口里的浏览器标签） ----

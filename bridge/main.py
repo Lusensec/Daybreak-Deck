@@ -1813,6 +1813,21 @@ def _register_builtin_commands() -> None:
     _bus.register("browser.hide", _browser_hide)
     _bus.register("browser.hide_for", _browser_hide_for)
 
+    # ---- 原生浏览器主题同步（WebView2 DefaultBackgroundColor + color-scheme）----
+    async def _browser_set_theme(p, _ws):
+        r = int(p.get("r", 0x1E))
+        g = int(p.get("g", 0x1F))
+        b = int(p.get("b", 0x24))
+        scheme = str(p.get("scheme", "dark"))
+        try:
+            nb = _nb()
+            result = await asyncio.to_thread(nb.set_theme_color, r, g, b, scheme)
+            return result
+        except Exception:
+            return {"ok": False}
+
+    _bus.register("browser.set_theme", _browser_set_theme)
+
     # ---- 用系统默认浏览器打开任意 URL（地址栏「新标签页」标签的外部打开）----
     async def _shell_open_url(p, _ws):
         url = str(p.get("url", "")).strip()
