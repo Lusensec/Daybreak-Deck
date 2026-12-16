@@ -612,6 +612,18 @@ def click(
     if xy is not None:
         x, y = float(xy[0]), float(xy[1])
         _cancelled(cancel_event, tab_id)
+        # 先告知光标位置，再按下/释放；部分框架依赖 mousemove 更新内部指针状态
+        call_cdp(
+            tab_id,
+            "Input.dispatchMouseEvent",
+            {
+                "type": "mouseMoved",
+                "x": x,
+                "y": y,
+                "button": "left",
+            },
+            timeout=_left(),
+        )
         for event_type in ("mousePressed", "mouseReleased"):
             call_cdp(
                 tab_id,
@@ -644,7 +656,7 @@ def click(
 
     rect_script = (
         "(() => { const el = document.querySelector(%s); if (!el) return null; "
-        "el.scrollIntoView({block: 'center', inline: 'center'}); "
+        "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'}); "
         "const r = el.getBoundingClientRect(); "
         "return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()" % sel
     )
@@ -654,6 +666,18 @@ def click(
             "CLICK_FAILED", f"未取得元素坐标 (tab={tab_id}, selector={selector})"
         )
     x, y = float(rect.get("x", 0)), float(rect.get("y", 0))
+    # 先告知光标位置，再按下/释放
+    call_cdp(
+        tab_id,
+        "Input.dispatchMouseEvent",
+        {
+            "type": "mouseMoved",
+            "x": x,
+            "y": y,
+            "button": "left",
+        },
+        timeout=_left(),
+    )
     for event_type in ("mousePressed", "mouseReleased"):
         call_cdp(
             tab_id,
@@ -799,6 +823,9 @@ def pick_elements(tab_id: str, query: str = "", limit: int = 50,
         "const r = el.getBoundingClientRect(); "
         "if (r.width < 4 || r.height < 4) continue; "
         "if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) continue; "
+        "const cx = r.left + r.width / 2, cy = r.top + r.height / 2; "
+        "const top = document.elementFromPoint(cx, cy); "
+        "if (top && top !== el && !el.contains(top)) continue; "
         "const sig = el.tagName + '|' + Math.round(r.left) + '|' + Math.round(r.top); "
         "if (seen.has(sig)) continue; seen.add(sig); "
         "const text = (el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 40); "

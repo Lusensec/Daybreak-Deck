@@ -519,9 +519,10 @@ def test_click_xy_dispatches_cdp_at_coordinates(monkeypatch):
 
     out = ba.click("t1", "", xy=(10.0, 20.5))
     assert out == {"clicked": True, "mode": "cdp", "x": 10.0, "y": 20.5}
-    assert [m for m, _ in captured] == [
-        "Input.dispatchMouseEvent", "Input.dispatchMouseEvent"]
-    assert all(p["type"] in ("mousePressed", "mouseReleased") for _, p in captured)
+    # 先 mouseMoved 告知光标位置（部分框架依赖 mousemove 更新指针状态），再按下/释放
+    assert [p["type"] for _, p in captured] == [
+        "mouseMoved", "mousePressed", "mouseReleased"]
+    assert all(m == "Input.dispatchMouseEvent" for m, _ in captured)
     assert all(p["x"] == 10.0 and p["y"] == 20.5 for _, p in captured)
 
 

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.116"
+APP_VERSION = "3.1.117"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.117":
+"""
+浏览器自动化点击与元素枚举精度增强（browser_click / browser_pick）：
+1、click 在 mousePressed/mouseReleased 前先 dispatch 一次 mouseMoved（xy 直点与选择器定位两条路径都有）——部分前端框架依赖 mousemove 更新内部指针状态，缺了它点击会被当成「无移入」而忽略
+2、选择器定位的滚动改为 scrollIntoView behavior:'instant'（关掉平滑滚动动画，坐标取即时生效，避免取到动画中途的旧坐标）
+3、pick_elements 枚举新增 elementFromPoint 最顶层遮挡判定：中心点被其他元素盖住（且非其子元素）的跳过，不再把「看不见的元素」当成可点击候选
+""",
     "v3.1.116":
 """
 浏览器文件上传两级容错（browser_upload_file 兼容不支持 CDP DOM 域的 WebView2 运行时）：
