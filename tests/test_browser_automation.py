@@ -386,9 +386,67 @@ def test_upload_file_selector_not_found(monkeypatch, tmp_path):
         return {}
 
     monkeypatch.setattr(ba, "call_cdp", _cdp)
+
+    def _js(tab_id, script, timeout=30):
+        return {"ok": False, "reason": "selector_not_found"}
+
+    monkeypatch.setattr(ba, "eval_js", _js)
     with pytest.raises(ba.BrowserAutomationError) as e:
         ba.upload_file("t1", "input[type=file]", str(file), timeout=5)
     assert e.value.code == "UPLOAD_SELECTOR_NOT_FOUND"
+
+
+def test_upload_file_cdp_fails_falls_back_to_js(monkeypatch, tmp_path):
+    """CDP DOM.setFileInputFiles 抛 0x80070057 类错误 → 自动降级 JS DataTransfer。"""
+    file = tmp_path / "a.txt"
+    file.write_text("hi", encoding="utf-8")
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+
+    def _cdp_fail(tab_id, method, params=None, timeout=30, cancel_event=None):
+        if method == "DOM.getDocument":
+            return {"root": {"nodeId": 1}}
+        if method == "DOM.querySelector":
+            return {"nodeId": 42}
+        if method == "DOM.setFileInputFiles":
+            raise ba.BrowserAutomationError("CDP_ERROR", "E_INVALIDARG: 值不在预期的范围内")
+        return {}
+
+    monkeypatch.setattr(ba, "call_cdp", _cdp_fail)
+    captured = {}
+
+    def _js(tab_id, script, timeout=30):
+        captured["has_datatransfer"] = "DataTransfer" in script
+        captured["has_base64"] = "atob(" in script
+        return {"ok": True, "name": "a.txt", "size": 2}
+
+    monkeypatch.setattr(ba, "eval_js", _js)
+    out = ba.upload_file("t1", "input[type=file]", str(file), timeout=5)
+    assert out["ok"] is True and out["mode"] == "js_datatransfer"
+    assert captured["has_datatransfer"] and captured["has_base64"]
+
+
+def test_upload_file_both_paths_fail_reports_both(monkeypatch, tmp_path):
+    """CDP 失败 + JS 也抛错 → 汇总两条路径的失败原因。"""
+    file = tmp_path / "a.txt"
+    file.write_text("hi", encoding="utf-8")
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+
+    def _cdp_fail(tab_id, method, params=None, timeout=30, cancel_event=None):
+        if method == "DOM.getDocument":
+            return {"root": {"nodeId": 1}}
+        if method == "DOM.querySelector":
+            return {"nodeId": 42}
+        raise ba.BrowserAutomationError("CDP_ERROR", "DOM 域不支持")
+
+    monkeypatch.setattr(ba, "call_cdp", _cdp_fail)
+    monkeypatch.setattr(
+        ba, "eval_js",
+        lambda *a, **k: (_ for _ in ()).throw(
+            ba.BrowserAutomationError("JS_ERROR", "脚本异常")))
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba.upload_file("t1", "input[type=file]", str(file), timeout=5)
+    assert e.value.code == "UPLOAD_JS_FAILED"
+    assert "CDP" in e.value.message and "JS" in e.value.message
 
 
 def test_wait_element_cancel_event_raises_immediately(monkeypatch):

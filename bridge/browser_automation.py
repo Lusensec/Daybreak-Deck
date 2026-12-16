@@ -74,6 +74,9 @@ _SELECTOR_MAX_LEN = 200
 _SELECTOR_PAIRS = {"(": ")", "[": "]", "{": "}"}
 _SELECTOR_CLOSERS = {")", "]", "}"}
 _EXTRACT_WAIT_CAP = 10.0
+# browser_upload_file 的 JS 降级（DataTransfer）体积上限：脚本内嵌 base64（约 1.33x 膨胀），
+# 超过此值 JS 脚本过大易被 WebView2 拒绝，改由 CDP DOM.setFileInputFiles（传路径）承载大文件
+_UPLOAD_JS_MAX_BYTES = 1_000_000
 
 
 def _validate_selector(selector: Any, tab_id: str) -> str:
@@ -819,11 +822,15 @@ def pick_elements(tab_id: str, query: str = "", limit: int = 50,
 def upload_file(
     tab_id: str, selector: str, path: str, timeout: float = 30, cancel_event=None,
 ) -> dict:
-    """向页面里的 <input type="file">（可隐藏）注入本地文件（CDP DOM.setFileInputFiles）。
+    """向页面里的 <input type="file">（可隐藏）注入本地文件。
 
-    不依赖任何「上传按钮」：直接给 input.files 赋值并自动派发 change，通用覆盖
+    不依赖任何「上传按钮」：直接给 input.files 赋值并派发 change，通用覆盖
     隐藏 file input / 拖拽上传组件。path 须为浏览器进程可读的本地路径（建议绝对路径）。
-    走 CDP 官方文件注入 API，比 JS 手工构造 DataTransfer 更稳、且不要求 input 可见。
+
+    两级容错：
+      1) 首选 CDP DOM.setFileInputFiles（官方上传 API，传路径不传字节，大文件友好）；
+      2) CDP DOM 域被拒（部分 WebView2 运行时不支持 / 参数 E_INVALIDARG）时，自动降级
+         到 eval_js + DataTransfer/File（不依赖 DOM 域，但脚本携带 base64，有体积上限）。
     """
     _require_supported()
     _ms(timeout)
@@ -844,28 +851,68 @@ def upload_file(
     def _left() -> float:
         return max(1.0, deadline - time.monotonic())
 
-    # 1) 启用 DOM 域 + 拿根节点，按选择器定位 <input type=file> 的 nodeId
-    call_cdp(tab_id, "DOM.enable", {}, timeout=_left(), cancel_event=cancel_event)
-    root = call_cdp(tab_id, "DOM.getDocument", {"depth": 0},
-                     timeout=_left(), cancel_event=cancel_event) or {}
-    root_id = (root.get("root") or {}).get("nodeId")
-    if not root_id:
-        raise BrowserAutomationError("UPLOAD_NO_DOC",
-                                     f"未获取到页面根节点 (tab={tab_id})")
-    found = call_cdp(tab_id, "DOM.querySelector",
-                     {"nodeId": root_id, "query": selector},
-                     timeout=_left(), cancel_event=cancel_event) or {}
-    node_id = found.get("nodeId")
-    if not node_id:
+    # ---- 路径 1（首选）：CDP DOM.setFileInputFiles ----
+    cdp_error: Optional[str] = None
+    try:
+        call_cdp(tab_id, "DOM.enable", {}, timeout=_left(), cancel_event=cancel_event)
+        root = call_cdp(tab_id, "DOM.getDocument", {"depth": 0},
+                         timeout=_left(), cancel_event=cancel_event) or {}
+        root_id = (root.get("root") or {}).get("nodeId")
+        found = call_cdp(tab_id, "DOM.querySelector",
+                         {"nodeId": root_id, "query": selector},
+                         timeout=_left(), cancel_event=cancel_event) or {}
+        node_id = found.get("nodeId")
+        if not node_id:
+            # CDP 侧未命中：交给 JS 兜底再试（JS querySelector 覆盖更广），失败再定论
+            cdp_error = "selector_not_found_in_dom"
+        else:
+            call_cdp(tab_id, "DOM.setFileInputFiles",
+                     {"files": [file_path], "nodeId": node_id},
+                     timeout=_left(), cancel_event=cancel_event)
+            return {"ok": True, "selector": selector, "path": file_path,
+                    "nodeId": node_id, "mode": "cdp",
+                    "note": "文件已通过 CDP 注入该 file input 并触发 change"}
+    except BrowserAutomationError as e:
+        cdp_error = f"{e.code}: {e.message}"
+
+    # ---- 路径 2（降级）：eval_js + DataTransfer + File（不依赖 DOM 域 CDP）----
+    data = Path(file_path).read_bytes()
+    if len(data) > _UPLOAD_JS_MAX_BYTES:
+        raise BrowserAutomationError(
+            "UPLOAD_JS_TOO_LARGE",
+            f"CDP 上传失败（{cdp_error}），且文件 {len(data)} 字节超过 JS 降级上限 "
+            f"{_UPLOAD_JS_MAX_BYTES}（脚本携带 base64）；请升级支持 DOM 域的 WebView2 运行时")
+    b64 = base64.b64encode(data).decode("ascii")
+    file_name = Path(file_path).name
+    script = (
+        "(() => { const sel = " + _js_literal(selector) + "; "
+        "const input = document.querySelector(sel); "
+        "if (!input) return {ok:false, reason:'selector_not_found'}; "
+        "const bin = atob(" + _js_literal(b64) + "); "
+        "const bytes = new Uint8Array(bin.length); "
+        "for (let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i); "
+        "const dt = new DataTransfer(); "
+        "dt.items.add(new File([bytes], " + _js_literal(file_name) + ")); "
+        "input.files = dt.files; "
+        "input.dispatchEvent(new Event('change', {bubbles:true})); "
+        "return {ok:true, name: " + _js_literal(file_name) + ", size: bytes.length}; })()"
+    )
+    try:
+        result = eval_js(tab_id, script, timeout=_left())
+    except BrowserAutomationError as e:
+        raise BrowserAutomationError(
+            "UPLOAD_JS_FAILED",
+            f"CDP 与 JS 两条上传路径均失败（CDP：{cdp_error}；JS：{e.code}: {e.message}）") from None
+    r = result if isinstance(result, dict) else {}
+    if not r.get("ok"):
         raise BrowserAutomationError(
             "UPLOAD_SELECTOR_NOT_FOUND",
-            f"未找到 <input type=file>（selector={selector}）；"
-            "请确认选择器指向真实的 file input（隐藏 input 也可以）")
-    # 2) 直接给 input.files 赋值（CDP 官方上传 API，自动派发 change 事件）
-    call_cdp(tab_id, "DOM.setFileInputFiles",
-             {"files": [file_path], "nodeId": node_id},
-             timeout=_left(), cancel_event=cancel_event)
-    return {"ok": True, "selector": selector, "path": file_path, "nodeId": node_id}
+            f"未找到 <input type=file>（selector={selector}）：CDP 侧 {cdp_error}，"
+            "JS 侧也未命中；请确认选择器指向真实的 file input（隐藏 input 也可以）")
+    return {"ok": True, "selector": selector, "path": file_path,
+            "size": int(r.get("size") or len(data)), "mode": "js_datatransfer",
+            "note": ("CDP DOM 域不可用，已用 JS DataTransfer 兜底注入"
+                     f"（CDP 失败原因：{cdp_error}）")}
 
 
 def screenshot(

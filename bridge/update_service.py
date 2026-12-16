@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.115"
+APP_VERSION = "3.1.116"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.116":
+"""
+浏览器文件上传两级容错（browser_upload_file 兼容不支持 CDP DOM 域的 WebView2 运行时）：
+1、upload_file 首选 CDP DOM.setFileInputFiles（传路径不传字节，大文件友好）；DOM 域被拒（E_INVALIDARG 等）时自动降级 eval_js + DataTransfer/File 注入（不依赖 DOM 域，但脚本内嵌 base64，超 1MB 上限报 UPLOAD_JS_TOO_LARGE）
+2、两条路径均失败时汇总各自原因（UPLOAD_JS_FAILED / UPLOAD_SELECTOR_NOT_FOUND）；新增 CDP 失败降级 JS、双路径失败等回归测试
+""",
     "v3.1.115":
 """
 两处小修：定位文件含空格路径 + 提示弹窗窄屏排版
