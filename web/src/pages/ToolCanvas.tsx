@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { Loader2, Plus, Star, X } from "lucide-react";
+import { Package, Plus, RefreshCw, Star, X } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { launchTool } from "../features/browser/launch";
@@ -9,6 +9,7 @@ import { useSettingsModal } from "../store/settingsModal";
 import { CtxMenu, type CtxItem, type CtxState } from "../components/DynamicMenuNav";
 import { ToolIcon } from "../components/ToolIcon";
 import { promptOpen } from "../components/PromptDialog";
+import { Badge, Button, EmptyState, PageHeader, SearchInput, Skeleton, Spinner, Toolbar } from "../ui";
 import "./ToolCanvas.css";
 
 interface ToolItem {
@@ -45,6 +46,8 @@ export function ToolCanvas() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
+  /** 工具搜索（纯前端，按名称 / 备注过滤） */
+  const [query, setQuery] = useState("");
   const toast = useToast();
   const openSettings = useSettingsModal((s) => s.openModal);
   const menus = useMenuStore((s) => s.menus);
@@ -53,8 +56,20 @@ export function ToolCanvas() {
   /** 首页网格里从其它导航「加入首页」的引用卡片：可点击运行，但不属于本导航数组，无法在本导航内排序 */
   const isHomePinRef = (t: ToolItem) => nav === "首页" && !!t.工具使用 && t.工具使用 !== nav;
 
+  /** 过滤开启时禁止拖拽排序：排序下标基于原始 tools 数组，过滤后下标不再一致 */
+  const filtering = query.trim() !== "";
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return tools;
+    return tools.filter(
+      (t) => t.工具名称.toLowerCase().includes(q) || (t.备注 ?? "").toLowerCase().includes(q),
+    );
+  }, [tools, query]);
+
   // ---- v2.2.5：首页固定（pin）集合，key = `${menu}::${name}` ----
   const [pins, setPins] = useState<Set<string>>(new Set());
+  /** 当前菜单下已加入首页的工具数（标题描述用） */
+  const pinnedHere = [...pins].filter((k) => k.startsWith(`${menu}::`)).length;
   const loadPins = async () => {
     try {
       const r = await sendCommand("home.tools.get", {});
@@ -356,7 +371,7 @@ export function ToolCanvas() {
   }
 
   function onCardPointerDown(e: React.PointerEvent, idx: number) {
-    if (e.button !== 0 || busy !== "") return;
+    if (e.button !== 0 || busy !== "" || filtering) return;
     // 首页里从其它导航「加入首页」的卡片是引用，不属于本导航数组，无法在本导航内排序
     const item = toolsRef.current[idx];
     if (item && isHomePinRef(item)) return;
@@ -395,48 +410,110 @@ export function ToolCanvas() {
         setBlankCtx({ x: e.clientX, y: e.clientY });
       }}
     >
-      <div className="tool-canvas__head">
-        <span className="tool-canvas__crumb">
-          {menuInfo ? (
-            <span className="tool-canvas__dot" style={{ background: menuInfo.menu_color || "#2980b9" }} />
-          ) : null}
-          <strong>{menu || "（菜单不存在）"}</strong>
-          <span className="tool-canvas__sep">/</span>
-          <span>{nav}</span>
-        </span>
-        <button
-          className="tool-canvas__add-btn"
-          title={`在「${menu} / ${nav}」下添加工具`}
-          onClick={() => openSettings({ tab: "tools", menu, nav })}
-        >
-          <Plus size={14} />
-          添加工具
-        </button>
-      </div>
+      <PageHeader
+        breadcrumb={[
+          { label: "工作台", onClick: () => navigate("/") },
+          { label: menu || "（菜单不存在）" },
+        ]}
+        icon={<span className="tool-canvas__menu-dot" style={{ background: menuInfo?.menu_color || "#0f6cbd" }} />}
+        title={nav}
+        description={
+          <>
+            共 {tools.length} 个工具
+            {pinnedHere ? ` · ${pinnedHere} 个已加入首页` : ""}
+            {menu ? ` · 菜单「${menu}」` : ""}
+          </>
+        }
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<RefreshCw size={14} className={loading ? "spin" : ""} />}
+              disabled={loading}
+              onClick={() => void loadGrid()}
+            >
+              刷新
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Plus size={14} />}
+              onClick={() => openSettings({ tab: "tools", menu, nav })}
+            >
+              添加工具
+            </Button>
+          </>
+        }
+      />
+
+      <Toolbar
+        left={
+          <>
+            <SearchInput
+              value={query}
+              onValueChange={setQuery}
+              placeholder="搜索工具名称或备注"
+              aria-label="搜索工具"
+            />
+            {filtering ? (
+              <span className="tool-canvas__count">{filtered.length} / {tools.length} 个工具</span>
+            ) : null}
+          </>
+        }
+      />
 
       {loading ? (
-        <div className="tool-canvas__empty"><Loader2 size={16} className="spin" /> 加载工具中…</div>
+        <div className="tool-canvas__skeleton">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <Skeleton key={i} height={92} className="tool-canvas__skeleton-card" />
+          ))}
+        </div>
       ) : err ? (
-        <div className="tool-canvas__empty tool-canvas__empty--err">
-          {String(err).includes("MENU_NOT_FOUND") ? "该菜单不存在（可能已被删除）" : `加载失败：${err}`}
-        </div>
+        <EmptyState
+          icon={<Package size={20} />}
+          title={String(err).includes("MENU_NOT_FOUND") ? "该菜单不存在" : "工具加载失败"}
+          description={
+            String(err).includes("MENU_NOT_FOUND")
+              ? "该菜单可能已被删除，请到「工作台设置 → 菜单管理」确认。"
+              : String(err)
+          }
+          action={
+            <Button size="sm" variant="secondary" onClick={() => void loadGrid()}>
+              重试
+            </Button>
+          }
+        />
       ) : tools.length === 0 ? (
-        <div className="tool-canvas__empty">
-          <div>「{menu} / {nav}」下暂无工具</div>
-          <button
-            className="tool-canvas__add"
-            title={`在「${menu} / ${nav}」下添加工具`}
-            onClick={() => openSettings({ tab: "tools", menu, nav })}
-          >
-            <Plus size={26} />
-          </button>
-          <div className="tool-canvas__hint">
-            点击 ＋ 在「{menu} / {nav}」下添加工具
-          </div>
-        </div>
+        <EmptyState
+          icon={<Package size={20} />}
+          title="暂无工具"
+          description={`「${menu} / ${nav}」下还没有工具，添加后可在此一键启动。`}
+          action={
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Plus size={14} />}
+              onClick={() => openSettings({ tab: "tools", menu, nav })}
+            >
+              添加工具
+            </Button>
+          }
+        />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={<Package size={20} />}
+          title="没有匹配的工具"
+          description={`未找到包含「${query.trim()}」的工具名称或备注。`}
+          action={
+            <Button size="sm" variant="secondary" onClick={() => setQuery("")}>
+              清空搜索
+            </Button>
+          }
+        />
       ) : (
         <div className={"tool-grid" + (dragIdx >= 0 ? " is-dragging" : "")}>
-          {tools.map((t, i) => (
+          {filtered.map((t, i) => (
             <button
               key={t.工具名称}
               data-idx={i}
@@ -447,7 +524,7 @@ export function ToolCanvas() {
                 (isHomePinRef(t) ? " tool-btn--pin-ref" : "") +
                 (i === dragIdx ? " tool-btn--dragging" : "")
               }
-              title={`${t.启动方式} · ${t.工具路径}${pins.has(`${menu}::${t.工具名称}`) ? "\n★ 已加入首页" : ""}${t.工具使用 ? "\n用途：" + t.工具使用 : ""}${!t.active ? "\n（路径不存在，已置灰）" : ""}\n${isHomePinRef(t) ? `来自「${t.工具使用}」，请到该导航内排序` : "按住拖动可排序"}；右键更多操作`}
+              title={`${t.启动方式} · ${t.工具路径}${pins.has(`${menu}::${t.工具名称}`) ? "\n★ 已加入首页" : ""}${t.工具使用 ? "\n用途：" + t.工具使用 : ""}${!t.active ? "\n（路径不存在，已置灰）" : ""}\n${filtering ? "搜索中不可排序，清空搜索后可拖动排序" : isHomePinRef(t) ? `来自「${t.工具使用}」，请到该导航内排序` : "按住拖动可排序"}；右键更多操作`}
               onClick={() => {
                 if (clickSuppressed.current) return; // 拖拽松手后的那次 click
                 if (!t.active || busy !== "") return;
@@ -460,13 +537,17 @@ export function ToolCanvas() {
               }}
             >
               <span className="tool-btn__top">
-                <span className="tool-btn__lead">
-                  {busy === t.工具名称 ? <Loader2 size={14} className="spin" /> : <ToolIcon name={t.图标} />}
-                  {pins.has(`${menu}::${t.工具名称}`) ? (
-                    <Star size={11} strokeWidth={2.2} className="tool-btn__pin" aria-label="已加入首页" />
-                  ) : null}
+                <span className="tool-btn__icon-box">
+                  {busy === t.工具名称 ? <Spinner size={16} /> : <ToolIcon name={t.图标} size={18} />}
                 </span>
-                <span className="tool-btn__run">{t.启动方式}</span>
+                <span className="tool-btn__badges">
+                  {pins.has(`${menu}::${t.工具名称}`) ? (
+                    <Star size={12} strokeWidth={2.2} className="tool-btn__pin" aria-label="已加入首页" />
+                  ) : null}
+                  <Badge tone={t.启动方式 === "链接打开" || t.启动方式 === "下载链接" ? "accent" : "neutral"}>
+                    {t.启动方式}
+                  </Badge>
+                </span>
               </span>
               <span className="tool-btn__name">{t.工具名称}</span>
               <span className="tool-btn__remark">{t.备注?.trim() || "无备注"}</span>

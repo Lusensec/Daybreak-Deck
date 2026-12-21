@@ -13,7 +13,7 @@ import { FLOAT_MIN, FLOAT_MAX } from "./detachStore";
 import { syncBrowserTabs } from "./floatClient";
 import { HANDLES, computeResizedRect, type Dir } from "../../components/WindowResizer";
 import "./FloatingWindow.css";
-import { ErrorBoundary, retryableLazy } from "../../components/ErrorBoundary";
+import { ErrorBoundary, useRetryableLazy } from "../../components/ErrorBoundary";
 
 const BRIDGE_HOSTED = !import.meta.env.DEV;
 /** 工作流 / Agent 子窗口：复用主应用的编辑页与详情页（懒加载，避免首包变重） */
@@ -60,7 +60,7 @@ export default function FloatShell() {
   const dotColor = menus.find((m) => m.name === menu)?.menu_color || "#2980b9";
   const { open: settingsOpen, closeModal } = useSettingsModal();
   // 设置弹窗可重试懒加载（chunk 加载失败可重新 import，避免子窗整屏白屏）
-  const [SettingsModalLazy, retrySettingsModal] = retryableLazy(
+  const [SettingsModalLazy, retrySettingsModal] = useRetryableLazy(
     () => import("../../components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
   );
   const resizeTeardown = useRef<null | (() => void)>(null);

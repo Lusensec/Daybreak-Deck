@@ -1,31 +1,34 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useNavigate } from "react-router";
 import {
-  Settings,
-  Wifi,
-  WifiOff,
+  Bot,
+  ChevronRight,
   FolderOpen,
+  GitBranch,
+  Globe,
+  LayoutDashboard,
   RefreshCw,
+  Settings,
 } from "lucide-react";
 import { sendCommand, useConnStore } from "../services/ws";
 import { useSettingsModal } from "../store/settingsModal";
 import { useMenuStore } from "../features/menu/store";
+import { useBrowserStore, BROWSER_MENU, BROWSER_HOME_NAME } from "../features/browser/store";
+import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
+import { useAgentTabs, agentEntryPath } from "../features/agent/tabs";
+import { Badge, Button, Card, EmptyState, PageHeader, Skeleton } from "../ui";
 import "./HomePage.css";
 
-interface Feature {
+/** 首页：工作台总览（桥接状态 / 菜单与工具规模）+ 我的菜单 + 快捷入口。
+ *  数据全部来自现有 store（menu.list / app.env），不新增后端接口。 */
+
+interface Shortcut {
   key: string;
-  to?: string;
   title: string;
   desc: string;
   icon: React.ComponentType<{ size?: number | string }>;
-  action?: "settings";
+  go: () => void;
 }
-
-/** v2.1.3：系统固定功能面板（AI 对话 / 汉英翻译 / 编解码 / 终端管理 / 临时笔记）已移除，
- *  首页入口只保留「工作台设置」；日常使用走下方用户自定义菜单卡。 */
-const FEATURES: Feature[] = [
-  { key: "settings", title: "工作台设置", desc: "菜单栏 / 导航栏 / 工具 / 菜单展示 / 快捷键 / 更新记录", icon: Settings, action: "settings" },
-];
 
 export function HomePage() {
   const conn = useConnStore((s) => s.status);
@@ -35,7 +38,18 @@ export function HomePage() {
   const menuLoading = useMenuStore((s) => s.loading);
   const refreshMenus = useMenuStore((s) => s.refresh);
   const online = conn === "online";
-  // 标题右侧版本号：与侧栏一致，取后端单一来源 app.env.version（失败静默）
+
+  // 固定入口路由（与侧栏一致：工作流 / Agent 回到上次停留页；浏览器指向激活标签）
+  const workflowTabId = useWorkflowTabs((s) => s.activeId);
+  const agentTabId = useAgentTabs((s) => s.activeId);
+  const browserTabs = useBrowserStore((s) => s.tabs);
+  const browserActiveId = useBrowserStore((s) => s.activeId);
+  const browserTab = browserTabs.find((t) => t.id === browserActiveId) ?? browserTabs[0];
+  const browserTo = browserTab
+    ? `/browser/${encodeURIComponent(browserTab.menu)}/${encodeURIComponent(browserTab.name)}`
+    : `/browser/${encodeURIComponent(BROWSER_MENU)}/${encodeURIComponent(BROWSER_HOME_NAME)}`;
+
+  // 版本号：取后端单一来源 app.env.version（失败静默）
   const [version, setVersion] = useState("");
   useEffect(() => {
     sendCommand("app.env", {})
@@ -48,7 +62,10 @@ export function HomePage() {
       .catch(() => {});
   }, []);
 
-  // 点菜单卡 → 该菜单上架到顶栏（v2.2.0）+ 进该菜单第一个导航的工具画布页
+  const navCount = menus.reduce((n, m) => n + m.navigation_bar_name.length, 0);
+  const toolCount = menus.reduce((n, m) => n + m.tool_count, 0);
+
+  /** 点菜单卡 → 进入该菜单首个导航的工具画布 */
   function openMenu(name: string, navs: string[]) {
     const st = useMenuStore.getState();
     st.pinMenu(name);
@@ -57,87 +74,165 @@ export function HomePage() {
     navigate(`/tools/${encodeURIComponent(name)}/${encodeURIComponent(nav)}`);
   }
 
+  const shortcuts: Shortcut[] = [
+    { key: "workflows", title: "工作流", desc: "节点编排与画布", icon: GitBranch, go: () => navigate(workflowEntryPath(workflowTabId)) },
+    { key: "agents", title: "Agent", desc: "定义库与独立会话", icon: Bot, go: () => navigate(agentEntryPath(agentTabId)) },
+    { key: "browser", title: "浏览器", desc: "内置浏览器标签页", icon: Globe, go: () => navigate(browserTo) },
+    { key: "settings", title: "工作台设置", desc: "菜单 / 导航 / 工具 / 快捷键", icon: Settings, go: () => openSettingsModal() },
+  ];
+
+  const connText = online
+    ? "已连接"
+    : conn === "reconnecting"
+      ? "重连中"
+      : conn === "connecting"
+        ? "连接中"
+        : "未连接";
+
   return (
     <div className="home">
-      <div className="card home-card">
-        <h1 className="home-title">
-          破晓工作台
-          {version ? <span className="home-title__ver">v{version}</span> : null}
-        </h1>
-        <p className="home-sub">Daybreak Deck · Web 端</p>
+      <PageHeader
+        icon={<LayoutDashboard size={18} />}
+        title="工作台总览"
+        description={
+          <>
+            全部菜单、工具与固定入口一览{version ? <span className="home-ver">v{version}</span> : null}
+          </>
+        }
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<RefreshCw size={14} className={menuLoading ? "home-spin" : ""} />}
+              disabled={menuLoading || !online}
+              onClick={() => void refreshMenus()}
+            >
+              刷新
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Settings size={14} />}
+              onClick={() => openSettingsModal()}
+            >
+              工作台设置
+            </Button>
+          </>
+        }
+      />
 
-        <div className="home-status" data-state={online ? "online" : "offline"}>
-          {online ? <Wifi size={14} /> : <WifiOff size={14} />}
-          <span>桥接 {conn === "online" ? "已连接" : conn === "reconnecting" ? "重连中…" : conn === "connecting" ? "连接中…" : "未连接"}</span>
-        </div>
+      {/* 状态概览：桥接连接 + 菜单 / 导航 / 工具规模 */}
+      <div className="home-stats">
+        <Card padding="sm" className="home-stat">
+          <span className="home-stat__label">桥接状态</span>
+          <span className="home-stat__value">
+            <Badge tone={online ? "success" : "danger"}>{connText}</Badge>
+          </span>
+        </Card>
+        <Card padding="sm" className="home-stat">
+          <span className="home-stat__label">菜单栏</span>
+          <span className="home-stat__value">{menus.length}</span>
+        </Card>
+        <Card padding="sm" className="home-stat">
+          <span className="home-stat__label">导航栏</span>
+          <span className="home-stat__value">{navCount}</span>
+        </Card>
+        <Card padding="sm" className="home-stat">
+          <span className="home-stat__label">工具</span>
+          <span className="home-stat__value">{toolCount}</span>
+        </Card>
       </div>
 
-      {/* 动态用户菜单（config.json，menu.list 数据驱动，置顶展示） */}
-      <div className="home-menus">
-        <div className="home-menus__head">
-          <span className="home-menus__title"><FolderOpen size={14} /> 我的菜单</span>
-          <span className="home-menus__hint">来自 config/config.json，点卡片进入工具画布</span>
-          <button
-            className="home-menus__refresh"
-            title="刷新菜单"
-            onClick={() => void refreshMenus()}
-            disabled={menuLoading || !online}
-          >
-            <RefreshCw size={12} className={menuLoading ? "spin" : ""} /> 刷新
-          </button>
+      {/* 我的菜单：config.json 数据驱动，点卡片进入工具画布 */}
+      <Card padding="none" className="home-section">
+        <div className="home-section__head">
+          <span className="home-section__title">
+            <FolderOpen size={15} /> 我的菜单
+          </span>
+          <span className="home-section__hint">来自 config/config.json，点击卡片进入工具画布</span>
         </div>
-        {menus.length === 0 ? (
-          <div className="home-menus__empty">
-            {online
-              ? "暂无自定义菜单 —— 在「工作台设置 → 菜单管理」添加菜单栏后会显示在这里"
-              : "桥接未连接，菜单列表暂不可用"}
+
+        {menuLoading && menus.length === 0 ? (
+          <div className="home-menus">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} height={60} className="home-menu-skeleton" />
+            ))}
           </div>
+        ) : menus.length === 0 ? (
+          <EmptyState
+            icon={<FolderOpen size={20} />}
+            title={online ? "暂无自定义菜单" : "菜单列表暂不可用"}
+            description={
+              online
+                ? "在「工作台设置 → 菜单管理」中添加菜单栏，之后会显示在这里。"
+                : "桥接服务未连接，连接后可加载菜单与工具列表。"
+            }
+            action={
+              <Button size="sm" variant="secondary" onClick={() => openSettingsModal({ tab: "menus" })}>
+                打开菜单管理
+              </Button>
+            }
+          />
         ) : (
-          <div className="home-grid">
+          <div className="home-menus">
             {menus.map((m) => (
               <button
                 key={m.name}
-                className="home-tile home-tile--menu"
+                type="button"
+                className="home-menu-card"
                 onClick={() => openMenu(m.name, m.navigation_bar_name)}
-                title={m.navigation_bar_name.join(" / ")}
+                title={m.navigation_bar_name.join(" / ") || "该菜单暂无导航栏"}
               >
-                <span className="home-tile__icon">
-                  <span className="home-menu-dot" style={{ background: m.menu_color || "#2980b9" }} />
+                <span className="home-menu-card__icon">
+                  <FolderOpen size={16} />
                 </span>
-                <span className="home-tile__title">{m.name}</span>
-                <span className="home-tile__desc">
-                  {m.navigation_bar_name.length} 个导航 · {m.tool_count} 个工具
+                <span className="home-menu-card__body">
+                  <span className="home-menu-card__name">
+                    <span
+                      className="home-menu-card__dot"
+                      style={{ background: m.menu_color || "#0f6cbd" }}
+                      aria-hidden
+                    />
+                    {m.name}
+                  </span>
+                  <span className="home-menu-card__meta">
+                    {m.navigation_bar_name.length} 个导航 · {m.tool_count} 个工具
+                  </span>
                 </span>
+                <ChevronRight size={14} className="home-menu-card__caret" aria-hidden />
               </button>
             ))}
           </div>
         )}
-      </div>
+      </Card>
 
-      {/* 系统卡（v2.1.3：只剩「工作台设置」；其余固定功能面板已移除） */}
-      <div className="home-grid">
-        {FEATURES.map((f) => {
-          const Icon = f.icon;
-          if (f.action === "settings") {
+      {/* 快捷入口：固定功能页 */}
+      <Card padding="none" className="home-section">
+        <div className="home-section__head">
+          <span className="home-section__title">快捷入口</span>
+        </div>
+        <div className="home-shortcuts">
+          {shortcuts.map((s) => {
+            const Icon = s.icon;
             return (
-              <button key={f.key} className="home-tile home-tile--btn" onClick={() => openSettingsModal()}>
-                <span className="home-tile__icon"><Icon size={18} /></span>
-                <span className="home-tile__title">{f.title}</span>
-                <span className="home-tile__desc">{f.desc}</span>
+              <button
+                key={s.key}
+                type="button"
+                className="home-shortcut"
+                onClick={s.go}
+                title={s.desc}
+              >
+                <span className="home-shortcut__icon"><Icon size={16} /></span>
+                <span className="home-shortcut__text">
+                  <span className="home-shortcut__title">{s.title}</span>
+                  <span className="home-shortcut__desc">{s.desc}</span>
+                </span>
               </button>
             );
-          }
-          return (
-            <Link key={f.key} to={f.to!} className="home-tile">
-              <span className="home-tile__icon">
-                <Icon size={18} />
-              </span>
-              <span className="home-tile__title">{f.title}</span>
-              <span className="home-tile__desc">{f.desc}</span>
-            </Link>
-          );
-        })}
-      </div>
+          })}
+        </div>
+      </Card>
     </div>
   );
 }

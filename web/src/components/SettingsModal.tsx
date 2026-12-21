@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
 import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain, ChevronRight, Globe } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
@@ -19,6 +19,8 @@ import { promptOpen, usePromptStore } from "./PromptDialog";
 import { confirmOpen } from "./ConfirmDialog";
 import { useDraggable } from "../hooks/useDraggable";
 import { useResize } from "../hooks/useResize";
+import { useFocusTrap } from "../hooks/useFocusTrap";
+import { SearchInput } from "../ui";
 import "./SettingsModal.css";
 
 export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "memory" | "browser" | "update";
@@ -245,6 +247,9 @@ const RUN_TYPES = ["直接打开", "命令行打开", "文件夹打开", "链接
  */
 export function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [tab, setTab] = useState<TabKey>("general");
+  /** 左侧分类导航的搜索词（仅按分类名称过滤，不改变当前页签） */
+  const [tabQuery, setTabQuery] = useState("");
+  const railRef = useRef<HTMLElement | null>(null);
   // 原生浮动子窗口内渲染（URL 恒带 ?float=1，float_service._build_url）：
   // 面板铺满窗口、顶行压到 --top-row-h，去掉「窗中弹窗」的遮罩/圆角/留白
   const [floatMode] = useState(() => new URLSearchParams(window.location.search).has("float"));
@@ -313,12 +318,15 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const headRef = useRef<HTMLDivElement>(null);
   const { dragging, handleProps } = useDraggable(panelRef, headRef);
 
-  // 模态框可拉伸（右下角把手；min/max 约束，max 自动钳制到视口；重开复位为默认 1040x680）
+  // 焦点陷阱：打开时焦点进入面板，Tab 在面板内循环，关闭后归还原元素
+  useFocusTrap(panelRef, open);
+
+  // 模态框可拉伸（右下角把手；min/max 约束，max 自动钳制到视口；重开复位为默认 1120x720）
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
   const { onPointerDown: onResizeStart, resizing } = useResize({
     min: { w: 680, h: 420 },
     max: { w: 1600, h: 1000 },
-    getStartSize: () => size ?? { w: 1040, h: 680 },
+    getStartSize: () => size ?? { w: 1120, h: 720 },
     onResize: (w, h) => setSize({ w, h }),
   });
 
@@ -1329,6 +1337,25 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "update", label: "更新检查", icon: Download },
   ];
 
+  /** 左侧分类导航：按分类名称过滤 + 上下键切换（搜索框内 ↓ 进入列表） */
+  const railTabs = (() => {
+    const q = tabQuery.trim().toLowerCase();
+    return q ? TABS.filter((t) => t.label.toLowerCase().includes(q)) : TABS;
+  })();
+  const railTabNodes = () =>
+    Array.from(railRef.current?.querySelectorAll<HTMLButtonElement>(".settings-tab") ?? []);
+  function onRailKeyDown(e: ReactKeyboardEvent<HTMLElement>) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const nodes = railTabNodes();
+    if (!nodes.length) return;
+    e.preventDefault();
+    const idx = nodes.indexOf(document.activeElement as HTMLButtonElement);
+    const next = idx < 0
+      ? (e.key === "ArrowDown" ? nodes[0] : nodes[nodes.length - 1])
+      : nodes[(idx + (e.key === "ArrowDown" ? 1 : -1) + nodes.length) % nodes.length];
+    next.focus();
+  }
+
   // 「选择模型」弹框的派生值：按搜索词过滤 + 是否已全部选中（作用于过滤结果）
   const pickerFiltered = (() => {
     const q = pickerQuery.trim().toLowerCase();
@@ -1348,38 +1375,63 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           : fs
             ? { position: "fixed", left: 0, top: 0, width: "100vw", height: "100vh" }
             : pin
-              ? { position: "fixed", left: pin.left, top: pin.top, width: size?.w ?? 1040, height: size?.h ?? 680 }
+              ? { position: "fixed", left: pin.left, top: pin.top, width: size?.w ?? 1120, height: size?.h ?? 720 }
               : size ? { width: size.w, height: size.h } : undefined}
         role="dialog"
         aria-modal="true"
+        aria-labelledby="settings-modal-title"
       >
         <header className="settings-modal__head" ref={headRef} {...headProps}
           title={fs ? "双击 退出全屏" : "按住拖拽 / 双击 全屏"}>
-          <h2 className="settings-modal__title">工作台设置</h2>
+          <h2 className="settings-modal__title" id="settings-modal-title">工作台设置</h2>
           <span className="settings-modal__head-btns">
             <button
               className="settings-modal__full"
               title={fs ? "退出全屏" : "全屏"}
+              aria-label={fs ? "退出全屏" : "全屏"}
               onClick={() => setFs((v) => !v)}
             >
               {fs ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
-            <button className="settings-modal__close" onClick={onClose} title="关闭 (Esc)">
+            <button className="settings-modal__close" onClick={onClose} title="关闭 (Esc)" aria-label="关闭">
               <X size={16} />
             </button>
           </span>
         </header>
 
         <div className="settings-modal__body">
-          <nav className="settings-rail">
-            {TABS.map((t) => {
-              const Icon = t.icon;
-              return (
-                <button key={t.key} className={tab === t.key ? "settings-tab active" : "settings-tab"} onClick={() => setTab(t.key)}>
-                  <Icon size={14} /> {t.label}
-                </button>
-              );
-            })}
+          <nav className="settings-rail" ref={railRef} onKeyDown={onRailKeyDown} aria-label="设置分类">
+            <div className="settings-rail__search">
+              <SearchInput
+                value={tabQuery}
+                onValueChange={setTabQuery}
+                placeholder="搜索设置"
+                aria-label="搜索设置分类"
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowDown") return;
+                  e.preventDefault();
+                  railTabNodes()[0]?.focus();
+                }}
+              />
+            </div>
+            <div className="settings-rail__list">
+              {railTabs.map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.key}
+                    className={tab === t.key ? "settings-tab active" : "settings-tab"}
+                    aria-current={tab === t.key ? "page" : undefined}
+                    onClick={() => setTab(t.key)}
+                  >
+                    <Icon size={16} /> {t.label}
+                  </button>
+                );
+              })}
+              {railTabs.length === 0 ? (
+                <div className="settings-rail__empty">没有匹配的设置分类</div>
+              ) : null}
+            </div>
           </nav>
 
           <div className={"settings-content" + (FILL_TABS.has(tab) ? " settings-content--fill" : "")}>

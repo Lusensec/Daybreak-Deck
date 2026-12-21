@@ -331,7 +331,7 @@ body.wf-moving .wf-agent__head {
 
 .wf-agent__msg--user .wf-agent__bubble {
   border-color: transparent;
-  background: var(--accent);
+  background: var(--accent-strong);
   color: #fff;
 }
 
@@ -967,7 +967,7 @@ body.wf-moving .wf-agent__head {
   height: 14px;
   padding: 0 3px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--accent-strong);
   color: #fff;
   font-size: 9px;
   line-height: 14px;
@@ -982,7 +982,7 @@ body.wf-moving .wf-agent__head {
   height: 34px;
   border: 0;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--accent-strong);
   color: #fff;
   cursor: pointer;
   box-shadow: 0 4px 10px color-mix(in srgb, var(--accent) 30%, transparent);

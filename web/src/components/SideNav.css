@@ -1,93 +1,73 @@
-/* 左侧导航栏（v2.2.0）：
-   全部用户菜单栏常驻左侧（文件夹式，可展开其导航栏），整栏可折叠为图标条。
-   配色沿用主题令牌（--panel/--border/--muted/--accent-lo），浅深主题自动跟随。 */
+/* 左侧导航栏（v3.2 企业级壳层）：Fluent NavigationView 风格
+   固定入口 + 「我的菜单」可展开列表 + 底部设置；整栏可折叠为图标条、右边缘可拖宽。
+   配色全部走语义令牌，浅/深主题自动跟随。 */
 
 .side-nav {
+  position: relative;
   flex: 0 0 auto;
-  width: 252px;
+  width: 240px;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  background: var(--panel);
-  border-right: 1px solid var(--border);
+  background: var(--color-bg);
+  border-right: 1px solid var(--color-border);
   overflow: hidden;
-  transition: width 0.16s ease;
+  transition: width var(--duration-slow) var(--ease-standard);
   user-select: none;
 }
-.side-nav[data-collapsed="1"] { width: 52px; }
+.side-nav[data-collapsed="1"] { width: 48px; }
 
-/* ---- 头部：标题 + 全部展开/折叠整栏 ---- */
+/* ---- 头部：分区标题 + 全部展开 / 折叠整栏 ---- */
 .side-nav__head {
   display: flex;
   align-items: center;
-  gap: 6px;
-  /* 固定行高 + border-box：与顶栏 .menu-bar 的 38px 首行等齐，垂直内边距归零，
-     避免内容撑高或收缩态切换时出现高度跳动 */
-  height: var(--top-row-h);
+  gap: var(--space-2);
+  height: 40px;
   box-sizing: border-box;
-  padding: 0 8px;
+  padding: 0 var(--space-3) 0 var(--space-4);
   flex: 0 0 auto;
-  border-bottom: 1px solid var(--border);
 }
-.side-nav__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
+.side-nav__head-title {
   flex: 1 1 auto;
   min-width: 0;
-}
-/* v2.2.4：原顶栏品牌区（logo + 版本 + 已连接）移除，品牌文字并入侧栏顶部 */
-.side-nav__brand {
-  font-size: 14px;
-  font-weight: 800;
-  letter-spacing: 0.4px;
-  color: var(--text);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* 展开态标题右侧版本号：小号等宽字，不参与伸缩，避免挤压右侧按钮 */
-.side-nav__ver {
-  flex: 0 0 auto;
-  margin-left: 2px;
-  font-size: 11px;
-  font-family: var(--font-mono);
-  color: var(--muted);
-  white-space: nowrap;
+.side-nav__head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
 }
-/* v2.2.6：收缩为图标条时的品牌标识「晓」——与展开按钮同行，点击等同展开按钮 */
-.side-nav__brand-mark {
-  flex: 0 0 auto;
+.side-nav[data-collapsed="1"] .side-nav__head {
+  justify-content: center;
   padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: 15px;
-  font-weight: 800;
-  line-height: 20px;
-  cursor: pointer;
+  gap: 0;
 }
-.side-nav__brand-mark:hover { color: var(--accent); }
-.side-nav__head-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
-/* 收缩态：左右 4px、gap 归零，让「晓」字与展开按钮能塞进 52px 且不换行 */
-.side-nav[data-collapsed="1"] .side-nav__head { justify-content: center; padding: 0 4px; gap: 0; }
 .side-nav__icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  border: none;
-  border-radius: 5px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   cursor: pointer;
   flex: 0 0 auto;
+  transition: background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
-.side-nav__icon-btn:hover { background: var(--heading-active); color: var(--text); }
+.side-nav__icon-btn:hover { background: var(--color-surface-hover); color: var(--color-text); }
 
-/* v3.1.28 移动端：抽屉关闭按钮（仅移动端显示，桌面恒 display:none 不占布局） */
+/* 移动端抽屉关闭按钮（仅 <768px 显示） */
 .side-nav__close {
   display: none;
   align-items: center;
@@ -95,177 +75,259 @@
   width: 28px;
   height: 28px;
   flex: 0 0 auto;
-  border: none;
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
-.side-nav__close:hover { background: var(--heading-active); color: var(--text); }
+.side-nav__close:hover { background: var(--color-surface-hover); color: var(--color-text); }
 
-/* ---- 菜单树 ---- */
+/* ---- 搜索行 ---- */
+.side-nav__search {
+  flex: 0 0 auto;
+  padding: 0 var(--space-3) var(--space-2);
+}
+/* 复用 UI 原语 SearchInput，压到侧栏内：窄高、小字号 */
+.side-nav__search-ui { width: 100%; }
+.side-nav__search .ui-input {
+  height: var(--control-h-sm);
+  padding-left: 28px;
+  padding-right: 26px;
+  font-size: var(--text-xs);
+  border-radius: var(--radius-md);
+}
+.side-nav__search .ui-search__icon { left: 8px; }
+.side-nav__search .ui-search__clear { right: 4px; }
+
+/* ---- 菜单列表 ---- */
 .side-nav__list {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 6px 6px 8px;
+  padding: var(--space-1) var(--space-2) var(--space-3);
   display: flex;
   flex-direction: column;
   gap: 1px;
+  scrollbar-width: none;
 }
-/* v2.2.2：侧栏滑块样式统一移到 AppShell.css（与内容区同款：默认透明、悬停才显形） */
+.side-nav__list::-webkit-scrollbar { width: 0; height: 0; display: none; }
+
+.side-nav__section {
+  padding: var(--space-4) var(--space-3) var(--space-1);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-tertiary);
+}
 
 .side-nav__menu { display: flex; flex-direction: column; }
-/* v2.2.3：独立下拉箭头已移除，整行菜单按钮即展开/收缩开关 */
 .side-nav__row { display: flex; align-items: center; min-width: 0; }
 
-.side-nav__menu-btn {
+/* 行（固定入口 / 菜单 / 底部设置共用）：32px 行高、16px 图标、柔和强调激活底 + 左侧指示条 */
+.side-nav__item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-3);
   flex: 1 1 auto;
   min-width: 0;
-  height: 28px;
-  padding: 0 6px;
-  border: none;
-  border-radius: 6px;
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text);
-  font-size: 12.5px;
+  color: var(--color-text-secondary);
   font-family: var(--font-ui);
+  font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
+  transition: background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
-.side-nav__menu-btn:hover { background: var(--heading-active); }
-.side-nav__menu-btn.is-active { background: var(--accent-lo); color: var(--accent); font-weight: 600; }
-/* 折叠态：只剩文件夹图标，居中 */
-.side-nav[data-collapsed="1"] .side-nav__menu-btn { justify-content: center; padding: 0; height: 30px; }
-
-.side-nav__folder { flex: 0 0 auto; color: var(--muted); }
-.side-nav__menu-btn.is-active .side-nav__folder { color: var(--accent); }
-.side-nav__dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
-.side-nav__name {
+.side-nav__item:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.side-nav__item.is-active {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
+  font-weight: var(--weight-semibold);
+}
+.side-nav__item.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  background: var(--color-accent);
+}
+.side-nav__item:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: -2px;
+}
+.side-nav__item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  color: inherit;
+  opacity: 0.9;
+}
+.side-nav__item-label {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.side-nav__pin { flex: 0 0 auto; color: var(--accent); opacity: 0.85; }
+/* 折叠态：只剩图标并以 32×32 居中 */
+.side-nav[data-collapsed="1"] .side-nav__item {
+  justify-content: center;
+  padding: 0;
+  height: 32px;
+}
+/* 底部设置入口：与列表行同视觉，上方细分割线 */
+.side-nav__item--foot { color: var(--color-text-secondary); }
+
+.side-nav__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  flex: 0 0 auto;
+}
 .side-nav__count {
   flex: 0 0 auto;
-  min-width: 14px;
-  padding: 0 3px;
-  border-radius: 999px;
-  background: var(--heading-active);
-  color: var(--muted);
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-hover);
+  color: var(--color-text-tertiary);
   font-size: 10px;
-  line-height: 14px;
+  line-height: 16px;
   text-align: center;
-  opacity: 0.85;
 }
-.side-nav__menu-btn.is-active .side-nav__count { background: var(--panel); color: var(--accent); }
+.side-nav__item.is-active .side-nav__count {
+  background: var(--color-surface);
+  color: var(--color-accent-text);
+}
+.side-nav__tag {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  color: var(--color-accent);
+  font-size: 10px;
+  line-height: 12px;
+}
 
-/* ---- 导航栏列表（缩进 + 左导轨，像文件夹子项） ---- */
+/* 已脱离 / 拖放目标 */
+.side-nav__item.is-detached,
+.side-nav__nav.is-detached {
+  opacity: 0.6;
+  outline: 1px dashed var(--color-accent);
+  outline-offset: -1px;
+}
+.side-nav__item.is-drop-target,
+.side-nav__nav.is-drop-target {
+  outline: 2px dashed var(--color-accent);
+  outline-offset: -2px;
+}
+
+/* ---- 导航列表（缩进 + 左导轨） ---- */
 .side-nav__navs {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin: 1px 0 4px 15px;
-  padding-left: 7px;
-  border-left: 1px solid var(--border);
+  margin: 1px 0 var(--space-2) 20px;
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--color-border);
 }
 .side-nav__nav {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 25px;
-  padding: 0 6px;
-  border: none;
-  border-radius: 5px;
+  gap: var(--space-3);
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--color-text-secondary);
   font-family: var(--font-ui);
+  font-size: var(--text-xs);
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  transition: background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
-.side-nav__nav:hover { background: var(--heading-active); color: var(--text); }
-.side-nav__nav.is-active { background: var(--accent-lo); color: var(--accent); font-weight: 600; }
+.side-nav__nav:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.side-nav__nav.is-active {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
+  font-weight: var(--weight-semibold);
+}
+.side-nav__nav:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: -2px;
+}
 .side-nav__nav-bar {
   width: 3px;
-  height: 11px;
-  border-radius: 2px;
-  background: var(--border);
+  height: 12px;
+  border-radius: var(--radius-xs);
+  background: var(--color-border-strong);
   flex: 0 0 auto;
 }
-.side-nav__nav.is-active .side-nav__nav-bar { background: var(--accent); }
+.side-nav__nav.is-active .side-nav__nav-bar { background: var(--color-accent); }
+.side-nav__nav-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .side-nav__nav-empty {
-  padding: 4px 6px;
-  font-size: 11.5px;
-  color: var(--muted);
-  opacity: 0.8;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--text-2xs);
+  color: var(--color-text-tertiary);
 }
 .side-nav__empty {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 6px;
-  font-size: 12px;
-  color: var(--muted);
+  gap: var(--space-4);
+  padding: var(--space-7) var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
   text-align: center;
 }
 .side-nav__empty-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 5px 8px;
-  border: 1px dashed var(--border);
-  border-radius: 6px;
+  gap: var(--space-2);
+  padding: 5px 10px;
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
   cursor: pointer;
 }
-.side-nav__empty-btn:hover { border-color: var(--accent); color: var(--accent); }
+.side-nav__empty-btn:hover { border-color: var(--color-accent); color: var(--color-accent); }
 
-/* ---- 底部：管理菜单 ---- */
+/* ---- 底部设置 ---- */
 .side-nav__foot {
   flex: 0 0 auto;
-  padding: 6px;
-  border-top: 1px solid var(--border);
+  padding: var(--space-2);
+  border-top: 1px solid var(--color-border);
 }
-.side-nav__foot-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  width: 100%;
-  height: 28px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-family: var(--font-ui);
-  cursor: pointer;
-}
-.side-nav__foot-btn:hover { border-color: var(--accent); color: var(--accent); }
 
-/* ---- 右边缘拖拽手柄（v2.2.1）：左右拉伸侧栏宽度 ----
-   命中区 12px 宽，完全落在侧栏**内部**（right:0）——
-   .side-nav 是 overflow:hidden，若让手柄探出边界，超出部分会被裁剪；
-   且 WebView2 真实鼠标命中与 elementFromPoint 存在 ~1px 亚像素偏差，
-   太窄的命中区容易点空 → 这里留足 12px 保证稳定命中。
-   悬停/拖动时保持透明，仅以 col-resize 光标提示可拖拽。 */
+/* ---- 右边缘拖拽手柄：命中区 12px，落在侧栏内部（overflow:hidden 不裁切） ---- */
 .side-nav__resizer {
   position: absolute;
   top: 0;
@@ -276,84 +338,32 @@
   z-index: 5;
   background: transparent;
 }
-/* 侧栏需要定位上下文供 resizer 绝对定位 */
-.side-nav { position: relative; }
 
-/* ---- 顶部搜索行：与右侧导航行（32px + 1px 边框）齐平，下方实线分隔 ---- */
-.side-nav__search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 33px;
-  box-sizing: border-box;
-  padding: 0 10px;
-  flex: 0 0 auto;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
-}
-.side-nav__search-icon { color: var(--muted); flex: 0 0 auto; }
-.side-nav__search-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--entry-bg);
-  color: var(--text);
-  font-size: 12px;
-  font-family: var(--font-ui);
-  outline: none;
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-.side-nav__search-input::placeholder { color: var(--muted); }
-.side-nav__search-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-lo);
-}
-.side-nav__search-clear {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  flex: 0 0 auto;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-.side-nav__search-clear:hover { color: var(--text); background: var(--heading-active); }
-
-/* 搜索结果（替换菜单树展示，避免下拉被侧栏 overflow 裁剪） */
-.side-nav__search-results { display: flex; flex-direction: column; gap: 2px; padding: 6px; }
+/* ---- 搜索结果（替换菜单树展示，避免下拉被侧栏 overflow 裁剪） ---- */
+.side-nav__search-results { display: flex; flex-direction: column; gap: 2px; padding: var(--space-2) var(--space-1); }
 .side-nav__search-item {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-3);
   width: 100%;
-  padding: 7px 8px;
+  padding: 7px var(--space-3);
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text);
-  font-size: 12.5px;
+  color: var(--color-text);
+  font-size: var(--text-sm);
   font-family: var(--font-ui);
   text-align: left;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background var(--duration-fast) var(--ease-standard);
 }
-.side-nav__search-item:hover { background: var(--accent-lo); color: var(--accent); }
-.side-nav__search-item__menu { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-nav__search-item__sep { color: var(--muted); }
-.side-nav__search-item__nav { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.side-nav__search-empty { padding: 12px 10px; color: var(--muted); font-size: 12px; }
+.side-nav__search-item:hover { background: var(--color-accent-subtle); color: var(--color-accent-text); }
+.side-nav__search-item__menu { color: var(--color-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-nav__search-item__sep { color: var(--color-text-tertiary); }
+.side-nav__search-item__nav { font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-nav__search-empty { padding: var(--space-5) var(--space-3); color: var(--color-text-tertiary); font-size: var(--text-xs); }
 
-/* ---- 移动端抽屉（v3.1.28）：仅 <768px 生效，桌面零侵入 ----
-   策略：SideNav 平时不占布局（position:absolute 移出文档流，hidden 不可见）；
-   .side-nav--mobile-open 时切为 fixed 左滑出 overlay（z-index 高于遮罩 900），
-   宽度 80vw 上限 320px；右边缘拖拽手柄（resizer）在移动端隐藏（无意义）。 */
+/* ---- 移动端抽屉（v3.1.28）：仅 <768px 生效，桌面零侵入 ---- */
 @media (max-width: 768px) {
   .side-nav {
     position: absolute;
@@ -363,25 +373,21 @@
     width: 300px;
     max-width: 80vw;
     z-index: 950;
-    box-shadow: 4px 0 24px rgb(0 0 0 / 18%);
+    box-shadow: var(--shadow-16);
     transform: translateX(-100%);
-    transition: transform 0.22s ease;
-    border-right: 1px solid var(--border);
-    /* 抽屉内禁止横向滚动（仅纵向），避免与页面横向手势冲突 */
+    transition: transform var(--duration-slower) var(--ease-standard);
+    border-right: 1px solid var(--color-border);
+    background: var(--color-surface);
     overflow-y: auto;
     overflow-x: hidden;
     -webkit-overflow-scrolling: touch;
   }
   .side-nav--mobile-open { transform: translateX(0); }
-  /* 移动端抽屉关闭按钮：显示（桌面恒隐藏） */
   .side-nav__close { display: inline-flex; }
-  /* 抽屉展开/折叠态统一 300px（上限 80vw），!important 覆盖 JS 内联 width（桌面才生效）；
-     折叠态图标条（52px）在移动端无意义，统一展开宽度更友好 */
+  /* 抽屉统一展开宽度，!important 覆盖 JS 内联 width（折叠图标条在移动端无意义） */
   .side-nav[data-collapsed="0"],
   .side-nav[data-collapsed="1"] { width: 300px !important; max-width: 80vw; }
-  .side-nav[data-collapsed="1"] { width: 300px !important; }
-  .side-nav__head { padding: 0 8px; }
+  .side-nav__head { padding: 0 var(--space-3); }
   .side-nav__resizer { display: none; }
-  /* 抽屉里的搜索框：字号略大（触摸友好） */
-  .side-nav__search-input { font-size: 13px; }
+  .side-nav__search .ui-input { font-size: var(--text-sm); height: var(--control-h-md); }
 }

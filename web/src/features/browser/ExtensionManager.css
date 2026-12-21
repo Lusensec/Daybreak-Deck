@@ -304,15 +304,15 @@
 
 /* 主操作按钮 */
 .ext-mgr__btn--primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
   color: #fff;
 }
 .ext-mgr__btn--primary:hover {
   filter: brightness(1.08);
   color: #fff;
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
 }
 
 /* 小尺寸按钮（分配区「恢复默认」） */

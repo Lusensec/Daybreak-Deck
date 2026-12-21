@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { X } from "lucide-react";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import "./PromptDialog.css";
 
 /**
@@ -53,6 +54,10 @@ export function PromptDialogHost() {
   const close = usePromptStore((s) => s.close);
   const [value, setValue] = useState(initial);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // 焦点陷阱：打开时聚焦输入框，Tab 在弹框内循环，关闭后焦点归还原元素
+  useFocusTrap(dialogRef, !!resolve, inputRef);
 
   // 每次打开（initial 变化）重置输入值
   useEffect(() => { setValue(initial); }, [initial]);
@@ -83,10 +88,10 @@ export function PromptDialogHost() {
 
   return (
     <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) close(null); }}>
-      <div className="prompt-dialog" role="dialog" aria-modal="true">
+      <div ref={dialogRef} className="prompt-dialog" role="dialog" aria-modal="true" tabIndex={-1}>
         <div className="prompt-dialog__title">
           {title}
-          <button className="prompt-dialog__close" title="取消" onClick={() => close(null)}>
+          <button className="prompt-dialog__close" title="取消" aria-label="取消" onClick={() => close(null)}>
             <X size={14} />
           </button>
         </div>

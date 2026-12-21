@@ -1,176 +1,244 @@
+/* 首页：工作台总览（PageHeader + 状态概览 + 我的菜单 + 快捷入口） */
+
 .home {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--space-6);
+  max-width: 1240px;
+  margin: 0 auto;
 }
 
-.home-card {
-  max-width: none;
-}
-
-.home-title {
-  margin: 0 0 4px;
-  font-size: 20px;
-  color: var(--text);
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-/* 标题右侧版本号：小号等宽字，避免与主标题抢视觉 */
-.home-title__ver {
-  font-size: 12px;
-  font-weight: 500;
+/* 副标题里的版本号 */
+.home-ver {
+  margin-left: var(--space-3);
   font-family: var(--font-mono);
-  color: var(--muted);
+  font-size: var(--text-2xs);
+  color: var(--color-text-tertiary);
 }
 
-.home-sub {
-  margin: 0;
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.home-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 12px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  border: 1px solid var(--border);
-}
-.home-status[data-state="online"] { color: var(--success); border-color: var(--success); }
-.home-status[data-state="offline"] { color: var(--error); border-color: var(--error); }
-
-.home-grid {
+/* ---- 状态概览 ---- */
+.home-stats {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
 }
-
-@media (max-width: 900px) {
-  .home-grid { grid-template-columns: repeat(2, 1fr); }
-}
-
-.home-tile {
+.home-stat {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 14px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  text-decoration: none;
-  color: var(--text);
-  transition: border-color 0.15s, transform 0.15s;
+  gap: var(--space-2);
+  min-width: 0;
 }
-.home-tile:hover { border-color: var(--accent); transform: translateY(-2px); }
-
-/* 设置卡是 <button>，重置默认样式使其与 Link 卡一致 */
-.home-tile--btn {
-  width: 100%;
-  text-align: left;
-  font-family: var(--font-ui);
-  cursor: pointer;
-  border: 1px solid var(--border);
+.home-stat__label {
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.04em;
+  color: var(--color-text-tertiary);
 }
-.home-tile--btn:hover { border-color: var(--accent); transform: translateY(-2px); }
-
-.home-tile__icon {
+.home-stat__value {
   display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text);
+}
+
+/* ---- 分区卡片 ---- */
+.home-section {
+  overflow: hidden;
+}
+.home-section__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-alt);
+}
+.home-section__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text);
+  flex: 0 0 auto;
+}
+.home-section__hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-2xs);
+  color: var(--color-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 我的菜单 ---- */
+.home-menus {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6) var(--space-6);
+}
+.home-menu-skeleton {
+  border-radius: var(--radius-lg);
+}
+.home-menu-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--duration-normal) var(--ease-standard),
+    box-shadow var(--duration-normal) var(--ease-standard),
+    transform var(--duration-normal) var(--ease-standard);
+}
+.home-menu-card:hover {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-4);
+  transform: translateY(-1px);
+}
+.home-menu-card:active { transform: translateY(0); }
+.home-menu-card:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+.home-menu-card__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 32px;
   height: 32px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 8px;
-  background: var(--accent-lo);
-  color: var(--accent);
+  border-radius: var(--radius-lg);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  flex: 0 0 auto;
 }
-
-.home-tile__title { font-size: 14px; font-weight: 600; }
-.home-tile__desc { font-size: 12px; color: var(--muted); line-height: 1.4; }
-
-/* ===== 动态用户菜单区（config.json 驱动） ===== */
-.home-menus {
+.home-menu-card__body {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--space-1);
+  min-width: 0;
+  flex: 1 1 auto;
 }
-.home-menus__head {
+.home-menu-card__name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-menu-card__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  flex: 0 0 auto;
+}
+.home-menu-card__meta {
+  font-size: var(--text-2xs);
+  color: var(--color-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-menu-card__caret {
+  color: var(--color-text-tertiary);
+  flex: 0 0 auto;
+}
+.home-menu-card:hover .home-menu-card__caret { color: var(--color-accent); }
+
+/* ---- 快捷入口 ---- */
+.home-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6) var(--space-6);
+}
+.home-shortcut {
   display: flex;
   align-items: center;
-  gap: 10px;
-}
-.home-menus__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text);
-}
-.home-menus__hint { font-size: 12px; color: var(--muted); flex: 1 1 auto; }
-.home-menus__refresh {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--text);
-  font-size: 12px;
-  cursor: pointer;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
   font-family: var(--font-ui);
-}
-.home-menus__refresh:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-.home-menus__refresh:disabled { opacity: 0.4; cursor: not-allowed; }
-.home-menus__empty {
-  padding: 18px;
-  text-align: center;
-  font-size: 13px;
-  color: var(--muted);
-  background: var(--panel);
-  border: 1px dashed var(--border);
-  border-radius: 8px;
-}
-.home-menus .home-tile--menu { text-align: left; font-family: var(--font-ui); cursor: pointer; }
-.home-menus .home-tile--menu:hover { border-color: var(--accent); transform: translateY(-2px); }
-.home-menu-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 3px;
-  display: block;
-}
-.home-menus .home-tile__icon { background: transparent; }
-.spin { animation: hm-rot 0.8s linear infinite; }
-@keyframes hm-rot { to { transform: rotate(360deg); } }
-
-/* ===== v2.2.5：置顶工具卡（工具画布右键「加入首页」固定到这里）===== */
-.home-tile--tool {
-  position: relative;
   text-align: left;
-  font-family: var(--font-ui);
   cursor: pointer;
+  transition:
+    border-color var(--duration-normal) var(--ease-standard),
+    background var(--duration-normal) var(--ease-standard);
 }
-/* 路径失效的工具置灰（与画布 tool-btn--disabled 同语义） */
-.home-tile--tool-off { opacity: 0.5; cursor: not-allowed; }
-/* 右上角悬浮 × ：hover 卡片时浮现，点击移出首页（不触发启动） */
-.home-tile__unpin {
-  position: absolute;
-  top: 6px;
-  right: 6px;
+.home-shortcut:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-hover);
+}
+.home-shortcut:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+.home-shortcut__icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  color: var(--muted);
-  opacity: 0;
-  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-alt);
+  color: var(--color-text-secondary);
+  flex: 0 0 auto;
 }
-.home-tile--tool:hover .home-tile__unpin { opacity: 1; }
-.home-tile__unpin:hover { background: var(--error); color: #fff; }
+.home-shortcut:hover .home-shortcut__icon { color: var(--color-accent); }
+.home-shortcut__text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.home-shortcut__title {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-shortcut__desc {
+  font-size: var(--text-2xs);
+  color: var(--color-text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-spin { animation: home-rot 0.8s linear infinite; }
+@keyframes home-rot { to { transform: rotate(360deg); } }
+
+@media (max-width: 1100px) {
+  .home-menus { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .home-shortcuts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .home-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .home-menus,
+  .home-shortcuts { grid-template-columns: minmax(0, 1fr); }
+  .home-section__head { flex-wrap: wrap; gap: var(--space-2); }
+  .home-section__hint { white-space: normal; }
+}

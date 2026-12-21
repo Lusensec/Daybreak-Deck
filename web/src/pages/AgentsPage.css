@@ -662,7 +662,7 @@ body.agents-resizing {
 
 .agents-chat__msg--user .agents-chat__bubble {
   border-color: transparent;
-  background: var(--accent);
+  background: var(--accent-strong);
   color: #fff;
 }
 
@@ -1805,7 +1805,7 @@ body.agents-resizing {
 
 .agents-chat__mode-confirm__ok {
   border: 0;
-  background: var(--accent);
+  background: var(--accent-strong);
   color: #fff;
 }
 
@@ -2121,8 +2121,8 @@ body.agents-resizing {
 }
 
 .agents-approval__btn--allow {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
   color: #fff;
 }
 
@@ -2172,7 +2172,7 @@ body.agents-resizing {
   height: 32px;
   border: 0;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-strong);
   color: #fff;
   cursor: pointer;
   transition: filter 0.15s, opacity 0.15s;

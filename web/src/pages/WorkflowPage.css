@@ -318,8 +318,8 @@
 .wf-btn.primary:hover:not(:disabled) { filter: brightness(1.06); color: #fff; }
 .wf-btn.danger { color: var(--error); }
 .wf-btn.danger:hover:not(:disabled) {
-  border-color: var(--error);
-  background: var(--error);
+  border-color: var(--error-strong);
+  background: var(--error-strong);
   color: #fff;
 }
 .wf-btn.active {
@@ -1509,8 +1509,8 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-tbtn--stop { margin-left: 2px; color: var(--error); }
 .wf-tbtn--stop:hover:not(:disabled) {
-  border-color: var(--error);
-  background: var(--error);
+  border-color: var(--error-strong);
+  background: var(--error-strong);
   color: #fff;
 }
 

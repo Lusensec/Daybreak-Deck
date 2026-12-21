@@ -1,97 +1,34 @@
 import { Suspense, useEffect, useRef, useState } from "react";
-import { Outlet, NavLink, useLocation, useNavigate } from "react-router";
-import { Maximize, Copy, Minus, X, Menu } from "lucide-react";
+import { Outlet, useLocation, useNavigate } from "react-router";
+import { Maximize, Copy, Minus, X, Menu, Search, Settings } from "lucide-react";
 import { useTheme } from "../theme/ThemeProvider";
 import { connectBridge, disconnectBridge, useConnStore, sendCommand, fetchBridgeToken, subscribeEvent } from "../services/ws";
-import { DynamicMenuNav, NavBarRow, CtxMenu } from "./DynamicMenuNav";
-import type { CtxState } from "./DynamicMenuNav";
+import { NavBarRow } from "./DynamicMenuNav";
+import { CommandPalette } from "./CommandPalette";
 import { SideNav } from "./SideNav";
 import { WindowResizer } from "./WindowResizer";
 import { ToastHost, useToast } from "./toast";
 import { PromptDialogHost } from "./PromptDialog";
 import { ConfirmDialogHost } from "./ConfirmDialog";
 import { useSettingsModal } from "../store/settingsModal";
-import { bindMenuEvents, useMenuStore, isFixedVisible } from "../features/menu/store";
+import { bindMenuEvents, useMenuStore } from "../features/menu/store";
 import { FIXED_MENUS } from "../features/menu/fixedMenus";
-import { useBrowserStore, BROWSER_MENU, BROWSER_HOME_NAME } from "../features/browser/store";
+import { useBrowserStore } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
-import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
-import { useAgentTabs, agentEntryPath } from "../features/agent/tabs";
 import { useLiveRunBootstrap } from "../features/agent/liveRun";
-import { useWheelScrollHorizontal } from "../hooks/useWheelScroll";
 import { useDetachStore } from "../features/floating/detachStore";
-import { useDetachDrag } from "../features/floating/useDetachDrag";
-import { detachToFloat, closeFloat, bindFloatEvents, syncFloats } from "../features/floating/floatClient";
+import { closeFloat, bindFloatEvents, syncFloats } from "../features/floating/floatClient";
 import { FloatingWindowHost } from "../features/floating/FloatingWindow";
 import { GlobalShortcuts } from "../features/shortcuts/GlobalShortcuts";
 import { bindShortcutEvents } from "../features/shortcuts/store";
+import { IconButton } from "../ui";
 import "./AppShell.css";
 
-import { ErrorBoundary, retryableLazy } from "./ErrorBoundary";
+import { ErrorBoundary, useRetryableLazy } from "./ErrorBoundary";
 
 // bridge 自托管生产模式：同源部署（pnpm build 后由 python -m bridge.main 托管）。
 // 此模式下自动取 /api/token 并连接，隐藏 dev 桥接 dock。
 const BRIDGE_HOSTED = !import.meta.env.DEV;
-
-/**
- * 固定系统菜单按钮（可拖出顶栏脱离为子窗口）：
- *  - useDetachDrag(reorderable=false)：栏内松手=不重排（固定顺序），拖出顶栏=开子窗口
- *  - 已脱离态：虚线+降透明，点击 = 收回菜单栏（不跳路由）
- *  - 未脱离：普通 NavLink 路由跳转 + 右键 显示/隐藏
- *  - 注意：NavLink 是 <a>，浏览器原生可拖拽（真鼠标按住移动会触发 link-drag，
- *    掐断 pointer capture → 脱离手势必死）；必须 draggable=false + 拦截 dragstart
- *    （用户菜单按钮是 <button> 无此问题）
- */
-function FixedNavButton({ to, label, end, barRef, onCtx }: {
-  to: string; label: string; end?: boolean;
-  barRef: React.RefObject<HTMLElement | null>;
-  onCtx: (e: React.MouseEvent, name: string) => void;
-}) {
-  const navigate = useNavigate();
-  const { startDrag, suppressClick, ghost } = useDetachDrag({
-    name: label,
-    key: label,
-    label,
-    reorderable: false,
-    barRef,
-    detach: (x, y) => {
-      void detachToFloat({ key: label, label, kind: "menu", menu: label, nav: "首页", x, y });
-    },
-  });
-  const hoverMe = useDetachStore((s) => s.hoverTarget === label);
-  const detached = useDetachStore((s) => label in s.detached);
-  return (
-    <>
-      <NavLink
-        to={to}
-        end={end}
-        data-detach-btn={label}
-        draggable={false}
-        onDragStart={(e) => e.preventDefault()}
-        className={({ isActive }) =>
-          "nav-link" + (isActive ? " active" : "") +
-          (detached ? " nav-link--detached" : "") +
-          (hoverMe ? " nav-link--drop-target" : "")
-        }
-        title={detached ? "已脱离为子窗口，点击收回菜单栏" : "右键可 显示/隐藏 该菜单栏；拖出顶栏可脱离为子窗口"}
-        onPointerDown={startDrag}
-        onClick={(e) => {
-          if (suppressClick()) { e.preventDefault(); return; }
-          if (detached) { e.preventDefault(); closeFloat(label); return; }
-          e.preventDefault();
-          void (async () => {
-            if (await confirmLeaveWorkflow()) navigate(to);
-          })();
-        }}
-        onContextMenu={(e) => { e.preventDefault(); onCtx(e, label); }}
-      >
-        {label}
-        {detached ? <span className="nav-link__detached-tag">已脱离</span> : null}
-      </NavLink>
-      {ghost}
-    </>
-  );
-}
 
 export default function AppShell() {
   const { isDark } = useTheme();
@@ -103,36 +40,17 @@ export default function AppShell() {
   const [booting, setBooting] = useState(BRIDGE_HOSTED);
   const { open: settingsOpen, closeModal } = useSettingsModal();
   // 设置弹窗可重试懒加载（设置 UI 较重；chunk 加载失败可重新 import，不炸全屏）
-  const [SettingsModalLazy, retrySettingsModal] = retryableLazy(
+  const [SettingsModalLazy, retrySettingsModal] = useRetryableLazy(
     () => import("./SettingsModal").then((m) => ({ default: m.SettingsModal })),
   );
   const location = useLocation();
   const navigate = useNavigate();
-  const menuNavRef = useRef<HTMLElement>(null);
-  const topBarRef = useRef<HTMLElement>(null); // 顶栏参照 rect（判定「栏内/栏外」脱离边界）
-  useWheelScrollHorizontal(menuNavRef);
+  const topBarRef = useRef<HTMLElement>(null); // 顶栏参照 rect（拖移窗口热区判定）
   const toast = useToast();
-  // 固定菜单栏显隐（config.json __fixed_menu_visible__，menu.changed 自动刷新）+ 右键菜单
-  const fixedVisible = useMenuStore((s) => s.fixedVisible);
   const menus = useMenuStore((s) => s.menus);
-  const [fixedCtx, setFixedCtx] = useState<CtxState | null>(null);
-  // 顶部菜单栏/导航栏空白处右键 → 新增入口
-  const [blankCtx, setBlankCtx] = useState<CtxState | null>(null);
-  // 内置浏览器常驻入口：有激活标签时指向激活标签，否则指向默认首页标签。
-  // 该入口是普通 NavLink —— 不参与拖出脱离、不写 config.json（纯 UI 状态）。
-  const browserTabs = useBrowserStore((s) => s.tabs);
-  const browserActiveId = useBrowserStore((s) => s.activeId);
-  const browserTab = browserTabs.find((t) => t.id === browserActiveId) ?? browserTabs[0];
-  // 浏览器顶栏入口的跳转地址：有标签指向激活标签，否则指向默认首页标签
-  const browserTo = browserTab
-    ? `/browser/${encodeURIComponent(browserTab.menu)}/${encodeURIComponent(browserTab.name)}`
-    : `/browser/${encodeURIComponent(BROWSER_MENU)}/${encodeURIComponent(BROWSER_HOME_NAME)}`;
-  // 「工作流」入口回到上次停留的工作流页面（与其它顶部菜单记忆上次导航页一致）
-  const workflowTabId = useWorkflowTabs((s) => s.activeId);
-  const workflowTo = workflowEntryPath(workflowTabId);
-  // 「Agent」入口回到上次停留的 Agent 详情页
-  const agentTabId = useAgentTabs((s) => s.activeId);
-  const agentTo = agentEntryPath(agentTabId);
+  const [version, setVersion] = useState("");
+  // 全局命令面板（Ctrl+K）
+  const [paletteOpen, setPaletteOpen] = useState(false);
   // 全宽内容区（内容卡片无内边距/边框/圆角）：浏览器、工作流、全局 Agent
   const flushContent = ["/browser", "/workflows", "/agents"].some((p) => location.pathname.startsWith(p));
 
@@ -146,20 +64,17 @@ export default function AppShell() {
   // 路由变化自动关闭移动抽屉（导航后回内容区，避免抽屉盖在新页面内容上）
   useEffect(() => { setMobileNavOpen(false); }, [location.pathname]);
 
-  /** 顶栏非交互目标判定：按钮/链接/输入控件/可脱离项/图片 不参与拖移。
+  /** 顶栏非交互目标判定：按钮/链接/输入控件/图片不参与拖移。
    *  v2.0.20：显式排除 img —— <img> 默认可原生拖拽（draggable IDL=true 但无属性，
    *  `[draggable='true']` 选择器匹配不到），原生图片拖拽会吞掉 mouseup，窗口卡在拖拽态。
-   *  v2.1.2：收窄热区 —— 菜单按钮行（.menu-nav）与右侧控件行（.menu-bar-right）整块排除。
-   *  这两行是 flex 容器，按钮之间的 gap 空白其 target 就是容器本身，旧判定会放行，
-   *  导致「想点菜单却点进缝里 → 整个窗口被拖走」。现在只有品牌区与它们的真空白可拖。
-   *  v2.2.1：显式放行拖动垫片 .menu-nav__pad（顶栏中部空白区）——
-   *  用独立元素而非放行整个 .menu-nav，既满足「中部空白可拖窗口」，又不破坏 v2.1.2 的修复。 */
+   *  v3.2 企业级壳层：顶栏改为「品牌 | 全局搜索 | 状态与窗口控件」三段，
+   *  搜索入口与右侧控件组整块排除（flex 容器 gap 空白命中的是容器本身，
+   *  放行会导致「想点搜索却点进缝里 → 整个窗口被拖走」）。 */
+
   function isHeaderDragTarget(t: EventTarget | null): boolean {
     if (!(t instanceof HTMLElement)) return false;
     if (t.closest("button, a, input, select, textarea, img, [draggable='true']")) return false;
-    // 拖动垫片优先放行（在 .menu-nav 内，必须先于下面的 .menu-nav 排除判定）
-    if (t.closest(".menu-nav__pad")) return true;
-    if (t.closest(".menu-nav, .menu-bar-right")) return false;
+    if (t.closest(".app-topbar__center, .app-topbar__trail")) return false;
     return true;
   }
 
@@ -312,17 +227,18 @@ export default function AppShell() {
   /** v2.0.20：窗口尺寸固定为主屏工作区 80%，边缘/角落拉伸手柄与相关几何逻辑已移除
    *  （后端 resizable=False + _clamp_window_size 固定值双保险）。仅保留 最大化/还原。 */
 
-
-  /** 固定菜单右键：隐藏 / 显示菜单栏（参数存 config.json，1 显示 / 0 隐藏） */
-  async function toggleFixedMenu(name: string) {
-    const show = !isFixedVisible(fixedVisible, name);
-    try {
-      await sendCommand("menu.set_fixed_visible", { name, visible: show });
-      toast.ok(show ? `菜单栏「${name}」已显示` : `菜单栏「${name}」已隐藏（再次右键可恢复）`);
-    } catch (e) {
-      toast.err(`操作失败：${e instanceof Error ? e.message : e}`);
-    }
-  }
+  // 全局命令面板快捷键：Ctrl+K / ⌘K 打开（设置弹窗打开时不抢占，避免与改键冲突）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.key.toLowerCase() !== "k") return;
+      if (useSettingsModal.getState().open) return;
+      e.preventDefault();
+      setPaletteOpen((v) => !v);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // v2.1.2：卸载时拆掉可能残留的顶栏拖拽监听（热重载/路由卸载也不留僵尸）
   useEffect(() => () => { dragTeardown.current?.(); }, []);
@@ -421,7 +337,11 @@ export default function AppShell() {
       .then((r) => {
         const env = r as { windowed?: boolean; version?: string; maximized?: boolean };
         if (env.windowed) { setWindowed(true); }
-        // v2.2.4：品牌区已移除，version 不再在顶栏渲染（app.env 仍返回供其它用途）
+        // 顶栏品牌区展示版本号（统一去掉 v 前缀）
+        if (typeof env.version === "string") {
+          const v = env.version.replace(/^[vV]/, "").trim();
+          if (v) setVersion(v);
+        }
         // v2.2.3：页面重载后仍与真实窗口状态一致（几何驱动，不依赖内存 flag）
         if (typeof env.maximized === "boolean") { setMaximized(env.maximized); }
       })
@@ -473,155 +393,107 @@ export default function AppShell() {
     }
   }
 
+  // 顶栏连接状态文案（在线/连接中/重连中/未连接）
+  const connText = online
+    ? "已连接"
+    : conn === "connecting"
+      ? "连接中"
+      : conn === "reconnecting"
+        ? "重连中"
+        : "未连接";
+
   return (
     <div className="app-shell">
-      {/* v2.2.4：整个界面切分为「左侧导航栏 | 右列」。
-          顶栏（首页 + 已上架菜单 + 窗口控件）与导航行一并下沉到右列顶部；
-          原横跨整窗的品牌区（logo / 版本号 / 已连接状态）已移除，品牌文字并入左侧导航栏顶部。 */}
-      <div className="app-body">
-        <SideNav mobileOpen={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />
+      {/* v3.2 企业级壳层：全宽标题栏（品牌 | 全局搜索 | 连接状态/设置/窗口控件）+ 「左侧导航 | 内容列」。
+          菜单切换统一走左侧导航栏；原顶栏菜单按钮行已移除（浮窗导航仍由 DynamicMenuNav 承担）。 */}
+      <header
+        className="app-topbar"
+        ref={topBarRef}
+        onMouseDown={onHeaderDragStart}
+        onDoubleClick={onHeaderDblClick}
+      >
+        <div className="app-topbar__lead">
+          <button
+            className="app-topbar__hamburger"
+            title="打开导航栏"
+            aria-label="打开导航栏"
+            onClick={() => setMobileNavOpen((v) => !v)}
+          >
+            <Menu size={16} />
+          </button>
+          <span className="app-topbar__brand" title="破晓工作台">
+            <span className="app-topbar__logo" aria-hidden>晓</span>
+            <span className="app-topbar__name">破晓工作台</span>
+            {version ? <span className="app-topbar__ver">v{version}</span> : null}
+          </span>
+        </div>
 
-        <div className="content-col">
-          <header className="menu-bar" ref={topBarRef} onMouseDown={onHeaderDragStart} onDoubleClick={onHeaderDblClick}>
-            <button
-              className="menu-bar__hamburger"
-              title="打开导航栏"
-              aria-label="打开导航栏"
-              onClick={() => setMobileNavOpen((v) => !v)}
-            >
-              <Menu size={16} />
-            </button>
-            <nav
-              className="menu-nav"
-              ref={menuNavRef}
-              onContextMenu={(e) => {
-                // 仅菜单栏空白区（含中部拖动垫片）响应；菜单按钮有自己的右键菜单
-                const t = e.target as HTMLElement;
-                if (t !== e.currentTarget && !t.classList.contains("menu-nav__pad")) return;
-                e.preventDefault();
-                setBlankCtx({ x: e.clientX, y: e.clientY, target: { kind: "menu", name: "" } });
-              }}
-            >
-          {/* 顺序：首页 → 动态加载的用户菜单（可拖出顶栏脱离为子窗口）。
-              v2.1.3：AI 对话 / 终端管理 / 编解码 / 汉英翻译 / 临时笔记 已移除，固定菜单只剩首页 */}
-          {isFixedVisible(fixedVisible, "首页") ? (
-            <FixedNavButton
-              to="/"
-              label="首页"
-              end
-              barRef={topBarRef}
-              onCtx={(e, name) => setFixedCtx({ x: e.clientX, y: e.clientY, target: { kind: "menu", name } })}
-            />
-          ) : null}
-          {/* 内置浏览器入口（常驻，位于首页与工作流之间）：指向激活标签，否则指向默认首页标签，
-              便于从任意页面一键切回。固定顺序、不可拖拽、不参与脱离子窗口（普通 NavLink，不经过 FixedNavButton）。 */}
-          <NavLink
-            to={browserTo}
-            className={
-              "nav-link" + (location.pathname.startsWith("/browser") ? " active" : "")
-            }
-            draggable={false}
-            onDragStart={(e) => e.preventDefault()}
-            title="内置浏览器（有激活标签指向激活标签，否则打开首页）"
-            onClick={(e) => {
-              e.preventDefault();
-              void (async () => {
-                if (await confirmLeaveWorkflow()) navigate(browserTo);
-              })();
-            }}
+        <div className="app-topbar__center">
+          <button
+            type="button"
+            className="app-topbar__search"
+            title="搜索菜单、导航、工具（Ctrl+K）"
+            onClick={() => setPaletteOpen(true)}
           >
-            浏览器
-          </NavLink>
-          {/* 固定入口「Agent」：全局 Agent 定义库与对话，位于浏览器与工作流之间 */}
-          <NavLink
-            to={agentTo}
-            className={"nav-link" + (location.pathname.startsWith("/agents") ? " active" : "")}
-            draggable={false}
-            onDragStart={(e) => e.preventDefault()}
-            title="全局 Agent（定义库、独立会话与节点调试）"
-            onClick={(e) => {
-              e.preventDefault();
-              if (location.pathname === agentTo) return;
-              void (async () => {
-                if (await confirmLeaveWorkflow()) navigate(agentTo);
-              })();
-            }}
+            <Search size={14} aria-hidden />
+            <span className="app-topbar__search-text">搜索菜单、导航、工具</span>
+            <kbd className="ui-kbd">Ctrl</kbd>
+            <kbd className="ui-kbd">K</kbd>
+          </button>
+        </div>
+
+        <div className="app-topbar__trail">
+          <span
+            className={"app-topbar__conn" + (online ? " is-online" : "")}
+            title={online ? "桥接服务已连接" : lastError || "桥接服务未连接"}
           >
-            Agent
-          </NavLink>
-          {/* 固定入口「工作流」：独立路由 /workflows，不参与拖出脱离、不写 config.json */}
-          <NavLink
-            to={workflowTo}
-            className={"nav-link" + (location.pathname.startsWith("/workflows") ? " active" : "")}
-            draggable={false}
-            onDragStart={(e) => e.preventDefault()}
-            title="工作流画布（节点编排）"
-            onClick={(e) => {
-              e.preventDefault();
-              if (location.pathname === workflowTo) return; // 已在该工作流页：不重复跳转/打扰
-              void (async () => {
-                if (await confirmLeaveWorkflow()) navigate(workflowTo);
-              })();
-            }}
+            <span className="app-topbar__conn-dot" aria-hidden />
+            <span className="app-topbar__conn-text">{connText}</span>
+          </span>
+          <IconButton
+            label="工作台设置"
+            size="sm"
+            onClick={() => useSettingsModal.getState().openModal()}
           >
-            工作流
-          </NavLink>
-          <DynamicMenuNav barRef={topBarRef} />
-          {/* v2.2.1：显式拖动垫片 —— 顶栏中部（菜单按钮右侧 → 右侧窗口控件之间）的空白区
-              可按住拖动窗口。用独立元素而非「放行 .menu-nav 容器」实现，是为了保住 v2.1.2 的修复：
-              菜单按钮之间的 4px gap 命中的是 .menu-nav 容器本身，仍被判为不可拖，
-              不会出现「想点菜单却点进缝里 → 整个窗口被拖走」。 */}
-          <div className="menu-nav__pad" title="按住拖动可移动窗口" />
-          {fixedCtx ? (
-            <CtxMenu
-              state={fixedCtx}
-              items={[
-                {
-                  label: isFixedVisible(fixedVisible, fixedCtx.target.name) ? "隐藏菜单栏" : "显示菜单栏",
-                  icon: "eye",
-                  run: () => toggleFixedMenu(fixedCtx.target.name),
-                },
-              ]}
-              onClose={() => setFixedCtx(null)}
-            />
-          ) : null}
-          {blankCtx ? (
-            <CtxMenu
-              state={blankCtx}
-              items={[{
-                label: "增加菜单栏", icon: "plus",
-                run: () => useSettingsModal.getState().openModal({ tab: "menus" }),
-              }]}
-              onClose={() => setBlankCtx(null)}
-            />
-          ) : null}
-            </nav>
-            <div className="menu-bar-right">
-          {/* v2.2.1：右上角「工作台设置」按钮已移除 —— 左下角侧栏已有「管理菜单」入口，
-              顶栏只保留原生窗口控件（最小化/最大化/关闭）。 */}
-          {/* 自定义窗口控件（仅无边框窗口形态：原生标题栏已移除，窗口操作在此；顺序=原生 最小化/最大化/关闭）
-              主题切换已移除（v2.0.9 起）：主题在「工作台设置 → 通用设置 → 外观」配置，顶栏 logo 自动跟随 */}
+            <Settings size={15} />
+          </IconButton>
+          {/* 自定义窗口控件（仅无边框窗口形态；顺序=原生 最小化/最大化/关闭） */}
           {windowed ? (
             <>
-              <button className="win-ctrl" onClick={() => { void sendCommand("window.minimize", {}).catch(() => {}); }} title="最小化窗口">
-                <Minus size={16} />
+              <button
+                className="win-ctrl"
+                onClick={() => { void sendCommand("window.minimize", {}).catch(() => {}); }}
+                title="最小化窗口"
+                aria-label="最小化窗口"
+              >
+                <Minus size={15} />
               </button>
-              <button className="win-ctrl" onClick={() => void toggleMaximize()} title={maximized ? "还原窗口" : "最大化窗口"}>
-                {maximized ? <Copy size={16} /> : <Maximize size={16} />}
+              <button
+                className="win-ctrl"
+                onClick={() => void toggleMaximize()}
+                title={maximized ? "还原窗口" : "最大化窗口"}
+                aria-label={maximized ? "还原窗口" : "最大化窗口"}
+              >
+                {maximized ? <Copy size={15} /> : <Maximize size={15} />}
               </button>
               <button
                 className="win-ctrl win-ctrl--close"
                 onClick={() => { void sendCommand("app.quit", {}).catch(() => {}); }}
                 title={closeToTray ? "最小化到托盘（托盘菜单可重新打开；托盘「退出」为真正退出）" : "关闭破晓工作台"}
+                aria-label="关闭破晓工作台"
               >
-                <X size={16} />
+                <X size={15} />
               </button>
             </>
-            ) : null}
-            </div>
-          </header>
+          ) : null}
+        </div>
+      </header>
 
-          {/* 导航栏行：顶栏正下方第二行（v2.2.2 起位于内容列顶部，仅覆盖内容区宽度） */}
+      <div className="app-body">
+        <SideNav mobileOpen={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />
+
+        <div className="content-col">
+          {/* 导航页签行：当前菜单的导航栏（可拖拽排序 / 拖出为子窗口），浏览器路由下为标签行 */}
           <NavBarRow />
 
           <main className={"content" + (flushContent ? " content--flush" : "")}>
@@ -732,6 +604,9 @@ export default function AppShell() {
           </ErrorBoundary>
         </Suspense>
       ) : null}
+
+      {/* 全局命令面板（Ctrl+K）：搜索菜单、导航、工具与固定页面 */}
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
 
       {/* 全局消息提醒：右上角提示框（高于模态框） */}
       <ToastHost />

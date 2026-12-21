@@ -20,7 +20,7 @@ interface ErrorBoundaryState {
 
 /**
  * 渲染期错误兜底：接住子树抛出的未捕获错误（含 React.lazy 的 chunk 加载失败），
- * 避免整棵应用因一处异常而白屏。默认只重置 error；chunk 场景配合 retryableLazy 重 import。
+ * 避免整棵应用因一处异常而白屏。默认只重置 error；chunk 场景配合 useRetryableLazy 重 import。
  */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null };
@@ -46,8 +46,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
  * 可重试的 React.lazy：普通 lazy 的 import() 一旦 reject 就被永久缓存，重新挂载救不回来；
  * 这里在 retry 时重建 lazy、重新 import()，用于"重新加载某块"。返回 [懒组件, 重新触发加载]。
  * 用 any 承载 props，避免动态 import 模块类型联合导致泛型推断失败。
+ * 命名以 use 开头：内部调用 useState，必须在组件/Hook 内使用。
  */
-export function retryableLazy(
+export function useRetryableLazy(
   loader: () => Promise<{ default: ComponentType<any> }>,
 ): [LazyExoticComponent<ComponentType<any>>, () => void] {
   const [comp, setComp] = useState<LazyExoticComponent<ComponentType<any>>>(() => lazy(loader));

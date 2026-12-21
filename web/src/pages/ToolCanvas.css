@@ -2,79 +2,81 @@
 .tool-canvas {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-5);
   width: 100%;
   height: 100%;
   min-height: 0;
   position: relative;
 }
 
-.tool-canvas__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+/* PageHeader 图标位里的菜单色点（替代菜单图标） */
+.tool-canvas__menu-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-full);
 }
 
-.tool-canvas__crumb {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 15px;
-  color: var(--text);
+/* 工具条右侧结果计数 */
+.tool-canvas__count {
+  font-size: var(--text-2xs);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
 }
-.tool-canvas__dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex: 0 0 auto;
+
+/* 加载骨架：与真实卡片网格同列宽 */
+.tool-canvas__skeleton {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-4);
+  align-content: start;
 }
-.tool-canvas__sep { color: var(--muted); margin: 0 2px; }
+.tool-canvas__skeleton-card { border-radius: var(--radius-lg); }
 
 .tool-canvas__empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: var(--space-2);
   flex: 1;
-  color: var(--muted);
-  font-size: 13px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
   text-align: center;
 }
-.tool-canvas__empty--err { color: var(--error); }
-.tool-canvas__hint { font-size: 12px; opacity: 0.8; max-width: 520px; }
+.tool-canvas__empty--err { color: var(--color-danger); }
+.tool-canvas__hint { font-size: var(--text-2xs); opacity: 0.85; max-width: 520px; }
 /* 空态中央 虚线 ＋ 按钮：点击直达 工具管理（预选当前 菜单栏/导航栏 添加工具） */
 .tool-canvas__add {
   width: 76px;
   height: 76px;
-  margin: 8px auto;
+  margin: var(--space-2) auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 2px dashed var(--accent);
-  border-radius: 14px;
+  border: 2px dashed var(--color-accent);
+  border-radius: var(--radius-xl);
   background: transparent;
-  color: var(--accent);
+  color: var(--color-accent);
   cursor: pointer;
-  transition: background 0.15s ease, transform 0.15s ease;
+  transition:
+    background var(--duration-normal) var(--ease-standard),
+    transform var(--duration-normal) var(--ease-standard);
 }
 .tool-canvas__add:hover {
-  background: var(--accent-lo);
-  transform: scale(1.05);
+  background: var(--color-accent-subtle);
+  transform: scale(1.04);
 }
 
-/* 工具按钮网格：旧版 canvas 每行 5-6 个。
-   v2.2.5：padding + 负 margin —— 卡片 hover 时 translateY(-1px)，旧版顶行蓝框
-   会被 overflow:auto 的滚动口裁掉（「蓝色边框被吞没」的根因）；留出上移空间即可 */
+/* 工具卡网格：自适应列宽；padding + 负 margin 给 hover 上移留空间，
+   避免卡片阴影/边框被 overflow:auto 的滚动口裁切。 */
 .tool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-4);
   overflow: auto;
   align-content: start;
-  padding: 3px 4px 8px;
-  margin: -3px -4px -8px;
+  padding: 4px 4px 10px;
+  margin: -4px -4px -10px;
 }
 /* 拖拽中：禁文本选中（按住卡片拖动时避免划选页面文字） */
 .tool-grid.is-dragging { cursor: grabbing; }
@@ -84,28 +86,41 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
-  padding: 12px 14px;
-  min-height: 64px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel);
-  color: var(--text);
+  gap: var(--space-2);
+  padding: var(--space-4);
+  min-height: 92px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: var(--text-sm);
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.12s, transform 0.12s;
+  transition:
+    border-color var(--duration-normal) var(--ease-standard),
+    box-shadow var(--duration-normal) var(--ease-standard),
+    transform var(--duration-normal) var(--ease-standard),
+    background var(--duration-normal) var(--ease-standard);
 }
-.tool-btn:hover:not(:disabled) { border-color: var(--accent); transform: translateY(-1px); }
-.tool-btn--link { color: var(--accent); }
+.tool-btn:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+  box-shadow: var(--shadow-4);
+  transform: translateY(-1px);
+}
+.tool-btn:active:not(:disabled) { transform: translateY(0); }
+.tool-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+.tool-btn--link { color: var(--color-text); }
 .tool-btn--disabled {
-  opacity: 0.45;
+  opacity: 0.5;
   cursor: not-allowed;
-  background: var(--panel);
-  color: var(--muted);
+  background: var(--color-surface);
+  color: var(--color-text-tertiary);
 }
-/* v2.2.5：拖拽中的卡片——半透明 + 不拦截命中测试（elementFromPoint 要穿过去找下方卡片） */
+/* 拖拽中的卡片——半透明 + 不拦截命中测试（elementFromPoint 要穿过去找下方卡片） */
 .tool-btn--dragging {
   opacity: 0.4;
   pointer-events: none;
@@ -113,83 +128,106 @@
 }
 /* 首页里从其它导航「加入首页」的引用卡片：可点击运行，但不参与本导航排序 */
 .tool-btn--pin-ref { cursor: default; }
-.tool-btn__name { font-weight: 600; word-break: break-all; }
-.tool-btn__meta { font-size: 11px; color: var(--muted); }
-/* v2.3.13：卡片顶部行（图标 + 右上角启动方式） / 名称下方备注 */
+.tool-btn__name {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  color: inherit;
+  word-break: break-all;
+}
+/* 卡片顶部行：32px 图标容器 + 星标 / 运行方式徽标 */
 .tool-btn__top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  gap: 8px;
+  gap: var(--space-2);
 }
-/* 左上角图标组：工具图标 + 「已加入首页」星标 */
-.tool-btn__lead {
+.tool-btn__icon-box {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-alt);
+  color: var(--color-text-secondary);
   flex: 0 0 auto;
+  transition: background var(--duration-normal) var(--ease-standard),
+    color var(--duration-normal) var(--ease-standard);
 }
-.tool-btn__pin { color: var(--accent); flex: 0 0 auto; }
-/* 工具级自定义图标（14px，与默认 Package 图标同尺寸；未设置时前端渲染箱子图标） */
+.tool-btn:hover:not(:disabled) .tool-btn__icon-box {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+/* 右上角徽标组 */
+.tool-btn__badges {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.tool-btn__pin { color: var(--color-accent); flex: 0 0 auto; }
+/* 工具级自定义图标（尺寸由 ToolIcon 的 size 属性提供；未设置时渲染箱子图标） */
 .tool-btn__icon {
-  width: 14px;
-  height: 14px;
   object-fit: contain;
   flex: 0 0 auto;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
 }
+/* 浮窗工具卡仍用内联运行方式标签（画布内改用 Badge 原语） */
 .tool-btn__run {
   padding: 1px 7px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--muted);
-  font-size: 10.5px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
   line-height: 1.5;
   white-space: nowrap;
 }
 .tool-btn__remark {
   width: 100%;
   overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-/* ===== v2.2.5：修改运行方式单选组 / 工具属性 ===== */
+/* ===== 修改运行方式单选组 / 工具属性 ===== */
 .tool-radios {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin: 4px 0 10px;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 var(--space-3);
 }
 .tool-radio {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--panel);
-  color: var(--muted);
-  font-size: 13px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
   font-family: var(--font-ui);
   cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition:
+    border-color var(--duration-fast) var(--ease-standard),
+    background var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
 }
-.tool-radio:hover { border-color: var(--accent); }
+.tool-radio:hover { border-color: var(--color-border-strong); }
 .tool-radio.is-active {
-  border-color: var(--accent);
-  background: var(--accent-lo);
-  color: var(--accent);
-  font-weight: 600;
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
+  font-weight: var(--weight-semibold);
 }
 .tool-radio input[type="radio"] {
   width: 14px;
   height: 14px;
   margin: 0;
-  accent-color: var(--accent);
+  accent-color: var(--color-accent);
   cursor: pointer;
   flex: 0 0 auto;
 }
@@ -198,76 +236,27 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 4px 0 10px;
+  margin: var(--space-1) 0 var(--space-3);
 }
 .tool-props__row {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
-  padding: 5px 4px;
-  border-bottom: 1px dashed var(--border);
-  font-size: 13px;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-1);
+  border-bottom: 1px dashed var(--color-border-subtle);
+  font-size: var(--text-xs);
 }
 .tool-props__row:last-child { border-bottom: none; }
 .tool-props__k {
   flex: 0 0 72px;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
   line-height: 1.9;
 }
-.tool-props__v { color: var(--text); line-height: 1.7; word-break: break-all; }
+.tool-props__v { color: var(--color-text); line-height: 1.7; word-break: break-all; }
 .tool-props__v--wrap { max-width: 360px; }
-.tool-props__ok { color: var(--success); }
-.tool-props__bad { color: var(--error); }
-
-.tool-notice {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  font-size: 13px;
-  border-radius: 8px;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.2);
-}
-.tool-notice.ok { border-color: var(--success); color: var(--success); }
-.tool-notice.err { border-color: var(--error); color: var(--error); }
-.tool-notice__close {
-  margin-left: auto;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 16px;
-  cursor: pointer;
-}
+.tool-props__ok { color: var(--color-success); }
+.tool-props__bad { color: var(--color-danger); }
 
 .spin { animation: tc-rot 0.8s linear infinite; }
 @keyframes tc-rot { to { transform: rotate(360deg); } }
-
-/* 工具页右上角「添加工具」：直达 工作台设置 → 工具管理（预选当前菜单/导航） */
-.tool-canvas__add-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--accent);
-  border-radius: 7px;
-  background: var(--accent-lo);
-  color: var(--accent);
-  font-size: 12.5px;
-  font-family: var(--font-ui);
-  cursor: pointer;
-  flex: 0 0 auto;
-  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
-}
-.tool-canvas__add-btn:hover {
-  background: var(--accent);
-  color: #fff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-}

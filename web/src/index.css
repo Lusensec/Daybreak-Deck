@@ -3,6 +3,10 @@
   box-sizing: border-box;
 }
 
+html {
+  font-family: var(--font-ui);
+}
+
 body {
   margin: 0;
   font-family: var(--font-ui);
@@ -17,8 +21,38 @@ body {
   min-height: 100vh;
 }
 
+/* 表单控件默认继承界面字体，避免各页面单独声明 */
+button, input, select, textarea {
+  font-family: inherit;
+}
+
 code, pre {
   font-family: var(--font-mono);
+}
+
+/* 全局焦点基线：键盘可见、鼠标点击不出现焦点环 */
+:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* 选中文本 */
+::selection {
+  background: var(--color-accent-subtle-hover);
+  color: var(--color-text);
+}
+
+/* 屏幕阅读器专用文本 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* 全局滚动条主题化（跟随 tokens 的 --scroll，修复深色模式浅色滚动条残留） */
@@ -47,7 +81,19 @@ code, pre {
   background: transparent;
 }
 
-/* 移动端基线（v3.1.28）：
+/* 减少动效：系统开启后关闭非必要过渡与动画 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 移动端基线：
    仅 <768px 生效，桌面零侵入。统一触屏交互与可读性——
    - -webkit-tap-highlight-color: transparent 去除点按黄色高亮（iOS Safari）
    - html/body 锁死 100dvh，避免 iOS Safari 地址栏伸缩引起 100vh 漂移

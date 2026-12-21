@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 import "./theme/tokens.css";
 import "./index.css";
+import "./ui/ui.css";
 import App from "./App.tsx";
 import { ThemeProvider } from "./theme/ThemeProvider";
 import { ErrorBoundary } from "./components/ErrorBoundary";

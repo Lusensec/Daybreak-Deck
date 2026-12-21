@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.118"
+APP_VERSION = "3.2.0"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,16 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.0":
+"""
+UI 大改版（设计系统重建 + 组件库 + 命令面板）：
+1、设计令牌体系重建：tokens.css 改语义令牌（浅色 Fluent 风格中性灰 + 品牌蓝 #0f6cbd，深色同套），tokens.ts 同步镜像；全站配色收敛到单一来源
+2、新增 web/src/ui 组件库（controls/display/navigation/overlay 四组原语：Button/Input/Select/Switch/Card/Badge/EmptyState/…）+ ui.css；各页面弹窗与表单逐步换用统一原语
+3、新增 CommandPalette 全局命令面板（Ctrl+K：搜索并直达 页面/菜单栏/导航栏/工具），挂 AppShell
+4、新增 useFocusTrap（弹窗焦点圈定）；弹窗系（Confirm/Prompt/Settings）与 ErrorBoundary/DynamicMenuNav 同步适配
+5、UiPreviewPage 开发态原语预览页（/__ui 仅 DEV 注册，检查浅/深色、禁用态与焦点态）
+6、首页/工具画布/设置/侧栏/浏览器扩展管理等大幅重排样式；README 三张截图更新
+""",
     "v3.1.118":
 """
 Agent / 工作流分组（方案 B：注册表文件）+ 沙箱预览工具：

@@ -18,6 +18,8 @@ const WorkflowEditorPage = lazy(() => import("./pages/WorkflowPage").then((m) =>
  *  （该 Agent 已拖出为子窗口时，主窗口渲染「已脱离」占位而非完整页，避免双实例双写） */
 const AgentListPage = lazy(() => import("./pages/AgentsPage").then((m) => ({ default: m.AgentListPage })));
 const AgentDetailGate = lazy(() => import("./features/agent/AgentDetailGate").then((m) => ({ default: m.default })));
+/** 仅开发态：UI 原语预览页（生产构建不注册该路由） */
+const UiPreviewPage = lazy(() => import("./pages/UiPreviewPage").then((m) => ({ default: m.UiPreviewPage })));
 
 /** 懒块加载中的占位（本地 127.0.0.1 毫秒级；用已有样式类，不引入额外 CSS） */
 function PageLoader() {
@@ -58,6 +60,8 @@ export default function App() {
           {/* 工作流：列表 + 节点画布编辑（数据在 data/workflows，不进 config.json） */}
           <Route path="workflows" element={<WorkflowListPage />} />
           <Route path="workflows/:id" element={<WorkflowEditorPage />} />
+          {/* 开发态原语预览：/__ui（生产不注册） */}
+          {import.meta.env.DEV ? <Route path="__ui" element={<UiPreviewPage />} /> : null}
           <Route path="*" element={<PlaceholderPage title="404" hint="路由不存在" />} />
         </Route>
       </Routes>

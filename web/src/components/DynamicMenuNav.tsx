@@ -36,11 +36,34 @@ export interface CtxItem {
 
 /** 轻量自绘右键菜单：遮罩点击 / Esc 关闭，视口边缘自动收拢（固定菜单栏也复用） */
 export function CtxMenu({ state, items, onClose }: { state: CtxState; items: CtxItem[]; onClose: () => void }) {
+  const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+  // 打开后焦点进入首个菜单项，↑↓/Home/End 可在项间移动
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, []);
+  function onMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const nodes = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    if (!nodes.length) return;
+    const index = nodes.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      nodes[(index + 1) % nodes.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      nodes[(index - 1 + nodes.length) % nodes.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      nodes[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      nodes[nodes.length - 1]?.focus();
+    }
+  }
   const W = 176;
   // 分隔线行高更矮（13px），普通项 34px——视口收拢计算按内容实际高度
   const H = items.reduce((h, it) => h + (it.sep ? 13 : 34), 0) + 12;
@@ -49,13 +72,22 @@ export function CtxMenu({ state, items, onClose }: { state: CtxState; items: Ctx
   return (
     <>
       <div className="ctx-backdrop" onMouseDown={onClose} />
-      <div className="ctx-menu" style={{ left, top }} onMouseDown={(e) => e.stopPropagation()}>
+      <div
+        ref={menuRef}
+        className="ctx-menu"
+        style={{ left, top }}
+        role="menu"
+        aria-label="操作菜单"
+        onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={onMenuKeyDown}
+      >
         {items.map((it, i) =>
           it.sep ? (
-            <div key={`sep-${i}`} className="ctx-menu__sep" />
+            <div key={`sep-${i}`} className="ctx-menu__sep" role="separator" />
           ) : (
             <button
               key={it.label}
+              role="menuitem"
               className={"ctx-menu__item" + (it.danger ? " danger" : "")}
               onClick={() => {
                 void Promise.resolve(it.run()).finally(onClose);
@@ -424,6 +456,8 @@ export function NavBarRow() {
     <div
       className="nav-bar-row"
       ref={rowRef}
+      role="tablist"
+      aria-label="导航栏"
       onContextMenu={(e) => {
         // 只响应导航行自身的空白区域（导航按钮有自己的右键菜单）
         if (e.target !== e.currentTarget) return;
@@ -519,6 +553,9 @@ function NavButton({ menu, nav, active, barRef, onGo, onReorder, onCtx }: {
         }
         data-detach-btn={key}
         draggable={false}
+        role="tab"
+        aria-selected={active}
+        aria-label={`${menu} / ${nav}`}
         onDragStart={(e) => e.preventDefault()}
         onPointerDown={startDrag}
         onClick={(e) => {

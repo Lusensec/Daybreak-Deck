@@ -1,99 +1,311 @@
-/* 破晓工作台 —— 设计令牌（由 ui_theme.py 的 COLORS / DARK 转译）
+/* 破晓工作台 —— 设计令牌
+ *
+ * 三层结构：
+ *   1. 原始色板（--color-*-<step>）：只描述颜色，不带语义；
+ *   2. 语义令牌（--color-bg / --color-surface / --color-accent ...）：页面与组件只消费这一层；
+ *   3. 兼容别名（--bg / --panel / --accent ...）：保留旧变量名，让未迁移页面自动继承新视觉。
+ *
  * 浅色挂在 :root，深色挂在 [data-theme="dark"]。
- * ThemeToggle 切换 document.documentElement.dataset.theme 即可全量生效。 */
+ * ThemeToggle 切换 document.documentElement.dataset.theme 即可全量生效。
+ */
 
 :root {
-  /* 基础 */
-  --bg: #f4f6f8;
-  --panel: #ffffff;
-  --border: #d9dde3;
-  --text: #202124;
-  --muted: #5f6368;
+  color-scheme: light;
 
-  /* 强调色 */
-  --accent: #1a73e8;
-  --accent-hi: #2b86f5;
-  --accent-lo: #b6c5e0;
+  /* ===== 原始色板：中性 ===== */
+  --color-neutral-0: #ffffff;
+  --color-neutral-50: #fafafa;
+  --color-neutral-100: #f5f5f5;
+  --color-neutral-150: #f0f0f0;
+  --color-neutral-200: #e0e0e0;
+  --color-neutral-300: #d1d1d1;
+  --color-neutral-400: #b3b3b3;
+  --color-neutral-500: #8a8a8a;
+  /* 550 = 白底 4.5:1（WCAG AA 小字号下限），专用于 tertiary 文本 */
+  --color-neutral-550: #767676;
+  --color-neutral-600: #616161;
+  --color-neutral-700: #4a4a4a;
+  --color-neutral-800: #2e2e2e;
+  --color-neutral-900: #1b1b1b;
+  --color-neutral-1000: #000000;
 
-  /* 语义 */
-  --success: #188038;
-  --warn: #f9ab00;
-  --error: #d93025;
+  /* ===== 原始色板：品牌蓝（Fluent 风格） ===== */
+  --color-blue-50: #ebf3fc;
+  --color-blue-100: #d7e8fa;
+  --color-blue-200: #b4d6f7;
+  --color-blue-300: #8ac1f3;
+  --color-blue-400: #5aa7ec;
+  --color-blue-500: #2b88d8;
+  --color-blue-600: #0f6cbd;
+  --color-blue-700: #115ea3;
+  --color-blue-800: #0c3b5e;
+  --color-blue-900: #082338;
 
-  /* 命令行（浅色主题：跟随面板白底，避免局部发黑） */
-  --console-bg: #ffffff;
-  --console-fg: #202124;
-  --cmd-fg: #1a73e8;
-  --out-fg: #202124;
+  /* ===== 原始色板：状态 ===== */
+  --color-green-50: #e6f4ea;
+  --color-green-100: #ccebd5;
+  --color-green-600: #0f7b0f;
+  --color-green-700: #0a5c0a;
 
-  /* 结构 */
-  --top-row-h: 38px;      /* 顶栏首行 / 左侧侧栏头部统一高度：两者上下边界严格对齐，收缩态不跳动 */
-  --scroll: #cfd8dc;
-  --heading-bg: #e8eaed;
-  --heading-active: #dde2e8;
+  --color-amber-50: #fff8e1;
+  --color-amber-100: #ffefc2;
+  --color-amber-600: #9d5d00;
+  --color-amber-700: #7a4800;
+
+  --color-red-50: #fde7e9;
+  --color-red-100: #fbd3d6;
+  --color-red-600: #c42b1c;
+  --color-red-700: #a4261a;
+
+  /* ===== 语义令牌：背景与表面 ===== */
+  --color-bg: var(--color-neutral-100);
+  --color-bg-subtle: var(--color-neutral-50);
+  --color-surface: var(--color-neutral-0);
+  --color-surface-alt: var(--color-neutral-50);
+  --color-surface-hover: var(--color-neutral-150);
+  --color-surface-active: var(--color-neutral-200);
+  --color-surface-inverse: var(--color-neutral-900);
+
+  /* ===== 语义令牌：边框与分割 ===== */
+  --color-border: var(--color-neutral-200);
+  --color-border-strong: var(--color-neutral-300);
+  --color-border-subtle: var(--color-neutral-150);
+
+  /* ===== 语义令牌：文本 ===== */
+  --color-text: var(--color-neutral-900);
+  --color-text-secondary: var(--color-neutral-600);
+  --color-text-tertiary: var(--color-neutral-550);
+  --color-text-disabled: var(--color-neutral-400);
+  --color-text-inverse: var(--color-neutral-0);
+
+  /* ===== 语义令牌：强调色 ===== */
+  --color-accent: var(--color-blue-600);
+  --color-accent-hover: var(--color-blue-700);
+  --color-accent-active: var(--color-blue-800);
+  --color-accent-strong: var(--color-blue-600);
+  --color-accent-subtle: var(--color-blue-50);
+  --color-accent-subtle-hover: var(--color-blue-100);
+  --color-accent-text: var(--color-blue-700);
+  --color-on-accent: var(--color-neutral-0);
+
+  /* ===== 语义令牌：状态 ===== */
+  --color-success: var(--color-green-600);
+  --color-success-subtle: var(--color-green-50);
+  --color-success-strong: var(--color-green-600);
+  --color-warning: var(--color-amber-600);
+  --color-warning-subtle: var(--color-amber-50);
+  --color-warning-strong: var(--color-amber-600);
+  --color-danger: var(--color-red-600);
+  --color-danger-subtle: var(--color-red-50);
+  --color-danger-strong: var(--color-red-600);
+  --color-on-danger: var(--color-neutral-0);
+  --color-info: var(--color-accent);
+  --color-info-subtle: var(--color-accent-subtle);
+
+  /* ===== 字体 ===== */
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Consolas", ui-monospace, monospace;
+
+  /* ===== 字号与行高 ===== */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --leading-2xs: 16px;
+  --leading-xs: 18px;
+  --leading-sm: 20px;
+  --leading-md: 22px;
+  --leading-lg: 24px;
+  --leading-xl: 28px;
+  --leading-2xl: 32px;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* ===== 间距（4px 基数，含 2/6 细调） ===== */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 20px;
+  --space-8: 24px;
+  --space-9: 32px;
+  --space-10: 40px;
+
+  /* ===== 圆角 ===== */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-full: 999px;
+
+  /* ===== 控件高度 ===== */
+  --control-h-xs: 24px;
+  --control-h-sm: 28px;
+  --control-h-md: 32px;
+  --control-h-lg: 36px;
+
+  /* ===== 阴影 / 高度层级 ===== */
+  --shadow-2: 0 1px 2px rgb(0 0 0 / 6%), 0 0 2px rgb(0 0 0 / 4%);
+  --shadow-4: 0 2px 4px rgb(0 0 0 / 8%), 0 0 2px rgb(0 0 0 / 4%);
+  --shadow-8: 0 4px 8px rgb(0 0 0 / 10%), 0 0 2px rgb(0 0 0 / 4%);
+  --shadow-16: 0 8px 16px rgb(0 0 0 / 12%), 0 0 2px rgb(0 0 0 / 6%);
+  --shadow-28: 0 14px 28px rgb(0 0 0 / 16%), 0 0 8px rgb(0 0 0 / 6%);
+  --shadow-overlay: 0 24px 56px rgb(0 0 0 / 28%);
+
+  /* ===== 层级 ===== */
+  --z-base: 0;
+  --z-sticky: 100;
+  --z-dropdown: 1600;
+  --z-modal: 3000;
+  --z-popover: 3200;
+  --z-toast: 5000;
+  --z-tooltip: 5200;
+  --z-max: 6000;
+
+  /* ===== 动效 ===== */
+  --duration-fast: 80ms;
+  --duration-normal: 120ms;
+  --duration-slow: 180ms;
+  --duration-slower: 240ms;
+  --ease-standard: cubic-bezier(0.33, 0, 0.67, 1);
+  --ease-decelerate: cubic-bezier(0.1, 0.9, 0.2, 1);
+  --ease-accelerate: cubic-bezier(0.7, 0, 1, 0.5);
+
+  /* ===== 焦点 ===== */
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --color-focus: var(--color-accent);
+
+  /* ===== 结构尺寸 ===== */
+  --top-row-h: 40px;
+  --sidebar-w: 240px;
+  --sidebar-w-collapsed: 48px;
+  --page-header-h: 56px;
+
+  /* ===== 兼容别名（旧页面继续使用这些变量名） ===== */
+  --bg: var(--color-bg);
+  --panel: var(--color-surface);
+  --border: var(--color-border);
+  --text: var(--color-text);
+  --muted: var(--color-text-secondary);
+  --accent: var(--color-accent);
+  --accent-hi: var(--color-accent-hover);
+  --accent-lo: var(--color-accent-subtle);
+  --accent-strong: var(--color-accent-strong);
+  --success: var(--color-success);
+  --warn: var(--color-warning);
+  --error: var(--color-danger);
+  --error-strong: var(--color-danger-strong);
+  --entry-bg: var(--color-surface);
+  --heading-bg: var(--color-surface-alt);
+  --heading-active: var(--color-surface-hover);
+  --scroll: var(--color-border-strong);
+
+  /* 命令行 */
+  --console-bg: var(--color-surface);
+  --console-fg: var(--color-text);
+  --cmd-fg: var(--color-accent);
+  --out-fg: var(--color-text);
 
   /* 笔记编辑器 */
-  --note-bg: #f4f6f8;
-  --note-fg: #202124;
-  --note-gutter-bg: #e8eaed;
-  --note-gutter-fg: #9aa0a6;
-  --note-line-hl: #d1e7ff;
-  --note-cursor: #1a73e8;
-  --note-sel: #a8d1ff;
-  --note-sel-fg: #000000;
+  --note-bg: var(--color-bg);
+  --note-fg: var(--color-text);
+  --note-gutter-bg: var(--color-surface-alt);
+  --note-gutter-fg: var(--color-text-tertiary);
+  --note-line-hl: var(--color-accent-subtle);
+  --note-cursor: var(--color-accent);
+  --note-sel: var(--color-accent-subtle-hover);
+  --note-sel-fg: var(--color-text);
 
   /* 分屏子框着色 */
-  --tint-blue: #e8f0fe;
-  --tint-green: #e6f4ea;
-
-  /* 输入框 */
-  --entry-bg: #ffffff;
-
-  /* 字体 */
-  --font-ui: "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "Consolas", ui-monospace, monospace;
+  --tint-blue: var(--color-accent-subtle);
+  --tint-green: var(--color-success-subtle);
 }
 
 [data-theme="dark"] {
-  --bg: #1e1f24;
-  --panel: #262830;
-  --border: #3a3d46;
-  --text: #e6e6e6;
-  --muted: #9aa0a6;
+  color-scheme: dark;
 
-  --accent: #4f9cf9;
-  --accent-hi: #6cb0ff;
-  --accent-lo: #33425a;
+  /* ===== 语义令牌：背景与表面 ===== */
+  --color-bg: #1f1f1f;
+  --color-bg-subtle: #181818;
+  --color-surface: #292929;
+  --color-surface-alt: #232323;
+  --color-surface-hover: #333333;
+  --color-surface-active: #3d3d3d;
+  --color-surface-inverse: var(--color-neutral-100);
 
-  --success: #34a853;
-  --warn: #fdd663;
-  --error: #f28b82;
+  /* ===== 语义令牌：边框与分割 ===== */
+  --color-border: #3d3d3d;
+  --color-border-strong: #525252;
+  --color-border-subtle: #333333;
 
-  --console-bg: #14151a;
-  --console-fg: #e6e6e6;
-  --cmd-fg: #82d1ff;
-  --out-fg: #e6e6e6;
+  /* ===== 语义令牌：文本 ===== */
+  --color-text: #f5f5f5;
+  --color-text-secondary: #c7c7c7;
+  --color-text-tertiary: #9a9a9a;
+  --color-text-disabled: #6b6b6b;
+  --color-text-inverse: #1b1b1b;
 
-  --scroll: #44474f;
-  --heading-bg: #31343d;
-  --heading-active: #3a3d46;
+  /* ===== 语义令牌：强调色 ===== */
+  --color-accent: #479ef5;
+  --color-accent-hover: #62abf5;
+  --color-accent-active: #2886de;
+  --color-accent-strong: #115ea3;
+  --color-accent-subtle: #0c3b5e;
+  --color-accent-subtle-hover: #115ea3;
+  --color-accent-text: #479ef5;
+  --color-on-accent: #000000;
 
-  --note-bg: #1e1f24;
-  --note-fg: #e6e6e6;
-  --note-gutter-bg: #262830;
-  --note-gutter-fg: #9aa0a6;
-  --note-line-hl: #2a3a52;
-  --note-cursor: #4f9cf9;
-  --note-sel: #2a4a75;
+  /* ===== 语义令牌：状态 ===== */
+  --color-success: #6ccb5f;
+  --color-success-subtle: #052505;
+  --color-success-strong: #0f7b0f;
+  --color-warning: #fce100;
+  --color-warning-subtle: #433519;
+  --color-warning-strong: #9d5d00;
+  --color-danger: #ff99a4;
+  --color-danger-subtle: #3f1011;
+  --color-danger-strong: #c42b1c;
+  --color-on-danger: #ffffff;
+  --color-info: var(--color-accent);
+  --color-info-subtle: var(--color-accent-subtle);
+
+  /* ===== 阴影（深色下加重） ===== */
+  --shadow-2: 0 1px 2px rgb(0 0 0 / 32%), 0 0 2px rgb(0 0 0 / 24%);
+  --shadow-4: 0 2px 4px rgb(0 0 0 / 36%), 0 0 2px rgb(0 0 0 / 24%);
+  --shadow-8: 0 4px 8px rgb(0 0 0 / 40%), 0 0 2px rgb(0 0 0 / 24%);
+  --shadow-16: 0 8px 16px rgb(0 0 0 / 44%), 0 0 2px rgb(0 0 0 / 28%);
+  --shadow-28: 0 14px 28px rgb(0 0 0 / 48%), 0 0 8px rgb(0 0 0 / 28%);
+  --shadow-overlay: 0 24px 56px rgb(0 0 0 / 56%);
+
+  /* ===== 命令行 ===== */
+  --console-bg: #141414;
+  --console-fg: #f5f5f5;
+  --cmd-fg: #60cdff;
+  --out-fg: #f5f5f5;
+
+  /* ===== 笔记编辑器 ===== */
+  --note-bg: #1f1f1f;
+  --note-fg: #f5f5f5;
+  --note-gutter-bg: #292929;
+  --note-gutter-fg: #9a9a9a;
+  --note-line-hl: #0c3b5e;
+  --note-cursor: #479ef5;
+  --note-sel: #115ea3;
   --note-sel-fg: #ffffff;
-
-  --tint-blue: #263447;
-  --tint-green: #24382e;
-
-  --entry-bg: #1e1f24;
 }
 
-/* C2 控制台 tag → CSS 类（对应 ui_theme.apply_console 的 tag 定义） */
+/* C2 控制台 tag → CSS 类（对应旧 ui_theme.apply_console 的 tag 定义） */
 .log-cmd     { color: var(--cmd-fg); }
 .log-error   { color: var(--error); }
 .log-success { color: var(--success); }

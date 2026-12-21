@@ -151,7 +151,7 @@
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 8px;
-  background: var(--accent);
+  background: var(--accent-strong);
   color: #fff;
   flex: 0 0 auto;
 }
@@ -247,15 +247,15 @@
 
 /* 新建 / 保存（主操作） */
 .profile-mgr__btn--primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
   color: #fff;
 }
 .profile-mgr__btn--primary:hover {
   filter: brightness(1.08);
   color: #fff;
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
 }
 
 /* 底部「＋ 新建 Profile」按钮（占满内容区底部） */

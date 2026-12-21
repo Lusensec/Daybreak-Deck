@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { AlertTriangle, Info, X } from "lucide-react";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import "./ConfirmDialog.css";
 
 export interface ConfirmOptions {
@@ -74,10 +75,13 @@ export function ConfirmDialogHost() {
   const resolve = useDialogStore((s) => s.resolve);
   const close = useDialogStore((s) => s.close);
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // 焦点陷阱：打开时聚焦主按钮，Tab 在弹框内循环，关闭后焦点归还原元素
+  useFocusTrap(dialogRef, !!resolve, confirmRef);
 
   useEffect(() => {
     if (!resolve) return;
-    confirmRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close("cancel");
       else if (e.key === "Enter") close("confirm");
@@ -99,14 +103,16 @@ export function ConfirmDialogHost() {
       onMouseDown={(e) => { if (e.target === e.currentTarget) close("cancel"); }}
     >
       <div
+        ref={dialogRef}
         className={"confirm-dialog" + (danger ? " is-danger" : "")}
         role="alertdialog"
         aria-modal="true"
+        tabIndex={-1}
       >
         <div className="confirm-dialog__head">
           <span className="confirm-dialog__icon"><Icon size={18} /></span>
           <div className="confirm-dialog__title">{options.title}</div>
-          <button className="confirm-dialog__close" title="关闭" onClick={() => close("cancel")}>
+          <button className="confirm-dialog__close" title="关闭" aria-label="关闭" onClick={() => close("cancel")}>
             <X size={15} />
           </button>
         </div>
