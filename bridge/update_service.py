@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.2"
+APP_VERSION = "3.2.3"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.3":
+"""
+构建链路新增 UI 核对页（同源）生成：
+1、npm build 增加 postbuild 步骤 web/scripts/write-ui-shot.mjs（vite build 之后执行）：扫描 dist/assets 下全部 CSS 并以相对路径链接，生成 dist/_ui-shot.html 供 headless Chrome/CDP 截图核对浅/深色与 hover 态
+2、?c=confirm|confirm-danger|prompt|about|toast|float|shell 切换弹层区块、?theme=dark 切主题；每次重新构建自动跟随最新 chunk 名，替代 %TEMP% 里手工维护的 file:// 临时 harness
+3、_ui-shot.html 属纯验证用途，不参与路由，保留在分发中不影响功能（安装前可删除）
+""",
     "v3.2.2":
 """
 工作流 / Agent 列表页与原语组件全面统一：
