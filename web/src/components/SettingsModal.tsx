@@ -1383,7 +1383,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       >
         <header className="settings-modal__head" ref={headRef} {...headProps}
           title={fs ? "双击 退出全屏" : "按住拖拽 / 双击 全屏"}>
-          <h2 className="settings-modal__title" id="settings-modal-title">工作台设置</h2>
+          <h2 className="settings-modal__title" id="settings-modal-title">曦枢 Lumen 设置</h2>
           <span className="settings-modal__head-btns">
             <IconButton
               label={fs ? "退出全屏" : "全屏"}
@@ -1469,7 +1469,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <div className="settings-row__main">
                     <div className="settings-row__label">关闭窗口时</div>
                     <div className="settings-row__desc">
-                      选择「最小化到托盘」后，点顶栏「关闭（×）」或 Alt+F4 时窗口最小化并驻留托盘（托盘菜单「打开…」可重新唤回）；「退出破晓工作台」为真正退出。切换即时生效。
+                      选择「最小化到托盘」后，点顶栏「关闭（×）」或 Alt+F4 时窗口最小化并驻留托盘（托盘菜单「打开…」可重新唤回）；「退出曦枢 Lumen」为真正退出。切换即时生效。
                     </div>
                   </div>
                   <div className="settings-row__ctrl radio-group" role="radiogroup" aria-label="关闭窗口时的行为">
@@ -2567,7 +2567,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               {/* 工作台介绍 + GitHub 点赞推荐 */}
               <section className="update-card update-card--intro">
                 <div className="update-intro">
-                  <div className="update-intro__badge">破晓工作台</div>
+                  <div className="update-intro__badge">曦枢 Lumen</div>
                   <p className="update-intro__text">
                     Daybreak Deck 是一款面向 Windows 的桌面工作台：菜单栏、导航栏与工具全可配置，
                     支持全局快捷键启动本机工具，并用工作流与 Agent 把多个工具串起来；本地运行、数据不出机器。

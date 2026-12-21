@@ -19,7 +19,7 @@ python -m PyInstaller --name DaybreakDeck --clean --noconfirm ^
     --onedir --noconsole ^
     --exclude-module keyring ^
     --collect-all pythonnet --collect-all clr_loader --hidden-import clr ^
-    --icon packaging\daybreak_logo.ico ^
+    --icon packaging\lumen.ico ^
     --manifest packaging\windows\app.manifest.xml ^
     --add-data "web/dist;dist" --add-data "config;config" ^
     --add-data "<site-packages>\webview\lib\Microsoft.Web.WebView2.Core.dll;." ^

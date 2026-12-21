@@ -1,4 +1,4 @@
-; 破晓工作台（Daybreak Deck）—— Windows 安装程序（Inno Setup 6.3+ / 7）
+; 曦枢 Lumen（Lumen）—— Windows 安装程序（Inno Setup 6.3+ / 7）
 ; 由 CI 构建：iscc packaging\windows\setup.iss
 ; 本地构建（可选）：先 pnpm build + PyInstaller --onedir 出 dist\DaybreakDeck\，再 ISCC 本文件。
 ;
@@ -16,17 +16,17 @@
 
 [Setup]
 AppId={{34D47D38-67E6-459B-8907-E1176F896578}}
-AppName=破晓工作台
+AppName=曦枢 Lumen
 AppVersion={#AppVerNum}
-AppVerName=破晓工作台 {#AppVersion}
+AppVerName=曦枢 Lumen {#AppVersion}
 AppPublisher=Lusensec
-DefaultDirName={localappdata}\DaybreakDeck
-DefaultGroupName=破晓工作台
+DefaultDirName={localappdata}\Lumen
+DefaultGroupName=曦枢 Lumen
 OutputDir=out
-OutputBaseFilename=Daybreak-Deck-{#AppVersion}-win-setup
-SetupIconFile=..\daybreak_logo.ico
-UninstallDisplayIcon={app}\DaybreakDeck.exe
-UninstallDisplayName=破晓工作台
+OutputBaseFilename=Lumen-{#AppVersion}-win-setup
+SetupIconFile=..\lumen.ico
+UninstallDisplayIcon={app}\Lumen.exe
+UninstallDisplayName=曦枢 Lumen
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -34,7 +34,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 VersionInfoVersion={#AppVerNum}
-VersionInfoProductName=Daybreak Deck
+VersionInfoProductName=Lumen
 
 [Languages]
 ; v2.0.17：简体中文界面（安装向导 + 卸载对话框；官方翻译文件，Inno 6.5+，已入库 languages/）
@@ -55,19 +55,19 @@ Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs cr
 ; 新产品使用全新 AppId 与安装目录，无需清理旧品牌文件。
 
 [Icons]
-Name: "{group}\破晓工作台"; Filename: "{app}\DaybreakDeck.exe"
+Name: "{group}\曦枢 Lumen"; Filename: "{app}\Lumen.exe"
 ; 开始菜单卸载项由 Inno 自动生成（[Setup] UninstallDisplayName/UninstallDisplayIcon）
-Name: "{autodesktop}\破晓工作台"; Filename: "{app}\DaybreakDeck.exe"; Tasks: desktopicon
+Name: "{autodesktop}\曦枢 Lumen"; Filename: "{app}\Lumen.exe"; Tasks: desktopicon
 
 [Run]
 ; v2.3.14：去掉 skipifsilent —— 应用内更新走 /VERYSILENT 静默安装，装完必须自动拉起新版本；
 ; 交互安装时该行仍作为「现在运行」复选框（postinstall）。
-Filename: "{app}\DaybreakDeck.exe"; Description: "现在运行 破晓工作台"; Flags: nowait postinstall
+Filename: "{app}\Lumen.exe"; Description: "现在运行 曦枢 Lumen"; Flags: nowait postinstall
 
 [UninstallDelete]
 ; 有意不自动清理 config/ 与 daybreak.log（用户数据：菜单/工具配置）——卸载后保留在安装目录，可手动删除
 
 [Messages]
 ; 中文化覆盖（官方 .isl 已翻译全部标准串；此处仅覆盖应用名相关标题——键必须为 Inno 标准消息 ID）
-SetupAppTitle=破晓工作台 {#AppVersion} 安装向导
-UninstallAppTitle=破晓工作台 卸载向导
+SetupAppTitle=曦枢 Lumen {#AppVersion} 安装向导
+UninstallAppTitle=曦枢 Lumen 卸载向导

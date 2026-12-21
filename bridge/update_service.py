@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.6"
+APP_VERSION = "3.2.7"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.7":
+"""
+品牌重命名为「曦枢 Lumen」：
+1、应用名称 / 窗口标题 / 托盘文案 / 安装程序 / 页面 title / 关于弹窗 统一更名为「曦枢 Lumen」
+2、Inno 安装程序：安装目录改为 %LOCALAPPDATA%\\Lumen，产物更名 Lumen-<版本>-win-setup.exe，图标换 lumen.ico
+3、前端品牌图换新（favicon / logo 明暗两套 + 新增 SVG 矢量版 logo.svg / logo-dark.svg）
+4、发行附件随之更名为 Lumen-v3.2.7-win-setup.exe / Lumen-v3.2.7-win-x64.zip；程序内检查更新对新旧包名均兼容
+""",
     "v3.2.6":
 """
 新增 browser_set_clipboard 剪贴板注入工具 + 调试会话归一：

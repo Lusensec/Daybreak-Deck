@@ -61,7 +61,7 @@ export function AboutDialog() {
 
   return (
     <div className="about-dialog">
-      <h2 className="about-title">📝 版本更新记录</h2>
+      <h2 className="about-title">曦枢 Lumen · 版本更新记录</h2>
       {loading && <div className="about-msg">加载中…</div>}
       {err && <div className="about-msg err">获取更新记录失败：{err}</div>}
       {!loading && !err && versions.length === 0 && (

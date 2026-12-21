@@ -421,9 +421,9 @@ export default function AppShell() {
           >
             <Menu size={16} />
           </button>
-          <span className="app-topbar__brand" title="破晓工作台">
-            <span className="app-topbar__logo" aria-hidden>晓</span>
-            <span className="app-topbar__name">破晓工作台</span>
+          <span className="app-topbar__brand" title="曦枢 Lumen">
+            <img className="app-topbar__logo-img" src="/logo.png" alt="" aria-hidden />
+            <span className="app-topbar__name">曦枢 Lumen</span>
             {version ? <span className="app-topbar__ver">v{version}</span> : null}
           </span>
         </div>
@@ -479,8 +479,8 @@ export default function AppShell() {
               <button
                 className="win-ctrl win-ctrl--close"
                 onClick={() => { void sendCommand("app.quit", {}).catch(() => {}); }}
-                title={closeToTray ? "最小化到托盘（托盘菜单可重新打开；托盘「退出」为真正退出）" : "关闭破晓工作台"}
-                aria-label="关闭破晓工作台"
+                title={closeToTray ? "最小化到托盘（托盘菜单可重新打开；托盘「退出」为真正退出）" : "关闭曦枢 Lumen"}
+                aria-label="关闭曦枢 Lumen"
               >
                 <X size={15} />
               </button>

@@ -1,4 +1,4 @@
-"""破晓工作台 —— 桥接服务（内置 HTTP 服务，仅 127.0.0.1；v2.1.4 起零第三方框架）。
+"""曦枢 Lumen —— 桥接服务（内置 HTTP 服务，仅 127.0.0.1；v2.1.4 起零第三方框架）。
 
 目标态：
   Python 单进程内
@@ -3357,7 +3357,7 @@ def resolve_close_action(close_to_tray: bool, has_window: bool) -> str:
 def quit_app() -> dict:
     """关闭应用程序（web 顶栏 X；Alt+F4 经 Closing 钩子走同一判定）。
     v2.0.15：「关闭后进入最小化」开启且窗口存在 → 最小化驻留托盘（可经托盘菜单唤回）；
-    否则终止全进程（与托盘「退出破晓工作台」同语义；daemon 线程随进程消失）。"""
+    否则终止全进程（与托盘「退出曦枢 Lumen」同语义；daemon 线程随进程消失）。"""
     from . import settings_service
     w = _active_window()
     try:
@@ -3388,7 +3388,7 @@ _SINGLE_INSTANCE_NAME = "Local\\DaybreakDeck.SingleInstance"  # Local\ = 每登�
 
 def _wake_existing_window() -> bool:
     """唤回已运行实例的窗口（还原最小化 + 置前）；找不到窗口返回 False。
-    窗口标题与 create_window 同源（「破晓工作台」）。"""
+    窗口标题与 create_window 同源（「曦枢 Lumen」）。"""
     if sys.platform != "win32":
         return False
     try:
@@ -3397,7 +3397,7 @@ def _wake_existing_window() -> bool:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
         user32.FindWindowW.restype = wintypes.HWND
-        hwnd = user32.FindWindowW(None, "破晓工作台")
+        hwnd = user32.FindWindowW(None, "曦枢 Lumen")
         if not hwnd:
             return False
         was_hidden = bool(user32.IsIconic(hwnd)) or not bool(user32.IsWindowVisible(hwnd))
@@ -3482,7 +3482,7 @@ def run_windowed(port: Optional[int] = None) -> None:
     Linux=WebKitGTK），加载同源桥接 UI；uvicorn / 托盘均为 daemon 后台线程。
     v2.0.8 起无边框（frameless）：原生标题栏移除，窗口操作（移动/最大化/拉伸/关闭）由 web 顶栏驱动。
 
-    - 关闭窗口 → 退出全进程（与托盘「退出破晓工作台」同语义；想服务常驻请用 --service）
+    - 关闭窗口 → 退出全进程（与托盘「退出曦枢 Lumen」同语义；想服务常驻请用 --service）
     - 窗口引擎不可用（无 WebView2 / 无显示环境等）→ 降级「服务 + 默认浏览器」并保持进程存活
     """
     global _current_port, _WINDOWED_UI, _FIXED_WINDOW_SIZE
@@ -3530,7 +3530,7 @@ def run_windowed(port: Optional[int] = None) -> None:
         #   → easy_drag=False：只保留 AppShell 顶栏自研拖拽（v2.1.2 已加固幂等拆除）。
         # text_select：pywebview 默认 False 会注入全局 `user-select:none`，输入框外一律无法选中
         #   → 改为 True，改由 CSS 对按钮/顶栏等 UI 局部禁用（AppShell.css 已有）。
-        webview.create_window("破晓工作台", url, x=fx, y=fy, width=fw, height=fh,
+        webview.create_window("曦枢 Lumen", url, x=fx, y=fy, width=fw, height=fh,
                               resizable=True, min_size=(_WINDOW_MIN_W, _WINDOW_MIN_H), frameless=True,
                               easy_drag=False, text_select=True)
         _perf("windowed.window_created")

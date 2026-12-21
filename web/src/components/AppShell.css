@@ -34,18 +34,13 @@
   gap: var(--space-3);
   min-width: 0;
 }
-.app-topbar__logo {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
+/* 顶栏品牌 logo：深空蓝渐变底 + 琥珀晨光（public/logo.png，1024 母版等比缩到 24px） */
+.app-topbar__logo-img {
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-md);
-  background: var(--color-accent-strong);
-  color: #fff;
-  font-size: var(--text-xs);
-  font-weight: var(--weight-bold);
   flex: 0 0 auto;
+  display: block;
 }
 .app-topbar__name {
   font-size: var(--text-sm);
