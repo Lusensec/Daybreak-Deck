@@ -56,7 +56,18 @@ interface AgentSummary {
   skill_count: number;
   knowledge_count: number;
   usage_count: number;
+  /** 分组归属："" = 未分组，否则为分组 id */
+  folder_id: string;
   updated_at: string;
+}
+
+/** 分组（方案 B）：彩色方块 + 名称 + 数量角标 */
+interface AgentGroup {
+  id: string;
+  name: string;
+  color: string;
+  order: number;
+  count: number;
 }
 
 interface AgentDoc {
@@ -83,6 +94,8 @@ interface AgentDoc {
   workspace: string;
   /** 浏览器 Profile 隔离：空 = shared（共享 profile），非空为私有 profile id */
   browser_profile_id: string;
+  /** 分组归属："" = 未分组，否则为分组 id */
+  folder_id: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -702,6 +715,8 @@ function normalizeDoc(raw: unknown): AgentDoc {
     workspace: String(data.workspace ?? ""),
     // 浏览器 profile 隔离：空 = shared（共享 profile）
     browser_profile_id: String(data.browser_profile_id ?? ""),
+    // 分组归属："" = 未分组
+    folder_id: String(data.folder_id ?? ""),
     created_at: String(data.created_at ?? ""),
     updated_at: String(data.updated_at ?? ""),
   };
@@ -746,6 +761,7 @@ export function AgentListPage() {
           skill_count: Number(item.skill_count) || 0,
           knowledge_count: Number(item.knowledge_count) || 0,
           usage_count: Number(item.usage_count) || 0,
+          folder_id: String(item.folder_id ?? ""),
           updated_at: String(item.updated_at ?? ""),
         };
       }).filter((item) => item.id));
@@ -757,6 +773,94 @@ export function AgentListPage() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  // ---------- 分组（方案 B） ----------
+  const [groups, setGroups] = useState<AgentGroup[]>([]);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [groupEditor, setGroupEditor] = useState<{ open: boolean; id: string; name: string; color: string }>(
+    { open: false, id: "", name: "", color: "" });
+
+  const loadGroups = useCallback(async () => {
+    try {
+      const r = await sendCommand("agent.group.list", {});
+      const list = Array.isArray(r.groups) ? r.groups : [];
+      setGroups(list.map((raw) => {
+        const g = (raw && typeof raw === "object" ? raw : {}) as Partial<AgentGroup>;
+        return {
+          id: String(g.id ?? ""),
+          name: String(g.name ?? ""),
+          color: String(g.color ?? ""),
+          order: Number(g.order) || 0,
+          count: Number(g.count) || 0,
+        };
+      }).filter((g) => g.id));
+    } catch {
+      setGroups([]);
+    }
+  }, []);
+
+  useEffect(() => { void loadGroups(); }, [loadGroups]);
+
+  /** 组色：空则按组名 hash 出一个稳定颜色（零存储也能有彩色方块） */
+  function groupColor(g: AgentGroup): string {
+    if (g.color) return g.color;
+    let h = 0;
+    for (let i = 0; i < g.name.length; i++) h = (h * 31 + g.name.charCodeAt(i)) >>> 0;
+    return `hsl(${h % 360} 55% 48%)`;
+  }
+
+  async function submitGroupEditor() {
+    const name = groupEditor.name.trim() || "未命名分组";
+    setGroupEditor((s) => ({ ...s, open: false }));
+    try {
+      if (groupEditor.id) {
+        await sendCommand("agent.group.rename", { id: groupEditor.id, name });
+        if (groupEditor.color) await sendCommand("agent.group.color", { id: groupEditor.id, color: groupEditor.color });
+      } else {
+        await sendCommand("agent.group.create", { name, color: groupEditor.color });
+      }
+      await loadGroups();
+    } catch (e) {
+      toast.err(`分组操作失败：${errText(e)}`);
+    }
+  }
+
+  async function deleteGroup(g: AgentGroup) {
+    const ok = await confirmOpen({
+      title: "删除分组",
+      message: `删除分组「${g.name}」不会删除其中的 Agent，成员会移回「未分组」。确定？`,
+      danger: true, confirmText: "删除",
+    });
+    if (!ok) return;
+    try {
+      await sendCommand("agent.group.delete", { id: g.id });
+      setAgents((cur) => cur.map((a) => (a.folder_id === g.id ? { ...a, folder_id: "" } : a)));
+      await loadGroups();
+    } catch (e) {
+      toast.err(`删除分组失败：${errText(e)}`);
+    }
+  }
+
+  async function moveToGroup(item: AgentSummary, gid: string) {
+    try {
+      const r = await sendCommand("agent.get", { id: item.id });
+      const doc = normalizeDoc(r.agent);
+      await sendCommand("agent.save", { agent: { ...doc, folder_id: gid }, expected_revision: doc.revision });
+      setAgents((cur) => cur.map((a) => (a.id === item.id ? { ...a, folder_id: gid } : a)));
+      toast.ok(gid ? `已移入「${groups.find((x) => x.id === gid)?.name || gid}」` : "已移回未分组");
+      void loadGroups();
+    } catch (e) {
+      toast.err(`移动失败：${errText(e)}`);
+    }
+  }
+
+  function toggleGroup(id: string) {
+    setCollapsed((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
 
   // 列表页挂载时重置激活标签，让顶部菜单「Agent」按钮指回列表页
   useEffect(() => {
@@ -841,6 +945,70 @@ export function AgentListPage() {
     navigate(`/agents/${encodeURIComponent(item.id)}`);
   }
 
+  // 分组区块：注册表里的每个组 + 「未分组」兜底
+  const sections = [
+    ...groups.map((g) => ({
+      id: g.id,
+      name: g.name,
+      color: groupColor(g),
+      isUngrouped: false,
+      agents: agents.filter((a) => a.folder_id === g.id),
+    })),
+    {
+      id: "__none__",
+      name: "未分组",
+      color: "",
+      isUngrouped: true,
+      agents: agents.filter((a) => !a.folder_id),
+    },
+  ].filter((s) => !s.isUngrouped || s.agents.length > 0 || groups.length === 0);
+
+  function renderAgentCard(item: AgentSummary) {
+    return (
+      <div className="wf-card" key={item.id}>
+        <button
+          className="wf-card__main"
+          title="打开 Agent 详情"
+          onClick={() => openAgent(item)}
+        >
+          <span className="wf-card__name">{item.name || "未命名 Agent"}</span>
+          <span className="wf-card__meta">
+            {item.description || "暂无描述"}
+          </span>
+          <span className="wf-card__meta">
+            {item.tool_count} 个工具 · {item.skill_count} 个技能 · {item.knowledge_count} 个知识库
+            {" · "}被 {item.usage_count} 个节点引用 · 更新于 {formatTime(item.updated_at)}
+          </span>
+        </button>
+        <div className="wf-card__actions">
+          <button className="wf-btn" onClick={() => openAgent(item)}>
+            <Bot size={13} /> 打开
+          </button>
+          <button className="wf-btn" onClick={() => void renameAgent(item)}>
+            <Pencil size={13} /> 重命名
+          </button>
+          <button className="wf-btn" onClick={() => void duplicateAgent(item)}>
+            <Copy size={13} /> 复制
+          </button>
+          <select
+            className="wf-card__move"
+            title="移动到分组"
+            value={item.folder_id || ""}
+            onChange={(e) => void moveToGroup(item, e.target.value)}
+          >
+            <option value="">未分组</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>{g.name}</option>
+            ))}
+          </select>
+          <button className="wf-btn danger" onClick={() => void deleteAgent(item)}>
+            <Trash2 size={13} /> 删除
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="wf-page">
       {/* 子窗口（?float=1）为 Agent 专属窗口：标签栏切走 = 再开一个窗口，纯干扰，不渲染 */}
@@ -850,6 +1018,9 @@ export function AgentListPage() {
         <div className="wf-topbar__spacer" />
         <button className="wf-btn" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={14} className={loading ? "spin" : ""} /> 刷新
+        </button>
+        <button className="wf-btn" onClick={() => setGroupEditor({ open: true, id: "", name: "", color: "" })}>
+          <Folder size={14} /> 新建分组
         </button>
         <button className="wf-btn primary" onClick={() => { setNewName(""); setCreating(true); }}>
           <Plus size={14} /> 新建 Agent
@@ -871,38 +1042,46 @@ export function AgentListPage() {
               点击右上角「新建 Agent」，定义系统提示词、工具、技能与知识库；工作流 Agent 节点可直接绑定复用
             </div>
           </div>
-        ) : agents.map((item) => (
-          <div className="wf-card" key={item.id}>
-            <button
-              className="wf-card__main"
-              title="打开 Agent 详情"
-              onClick={() => openAgent(item)}
-            >
-              <span className="wf-card__name">{item.name || "未命名 Agent"}</span>
-              <span className="wf-card__meta">
-                {item.description || "暂无描述"}
-              </span>
-              <span className="wf-card__meta">
-                {item.tool_count} 个工具 · {item.skill_count} 个技能 · {item.knowledge_count} 个知识库
-                {" · "}被 {item.usage_count} 个节点引用 · 更新于 {formatTime(item.updated_at)}
-              </span>
-            </button>
-            <div className="wf-card__actions">
-              <button className="wf-btn" onClick={() => openAgent(item)}>
-                <Bot size={13} /> 打开
-              </button>
-              <button className="wf-btn" onClick={() => void renameAgent(item)}>
-                <Pencil size={13} /> 重命名
-              </button>
-              <button className="wf-btn" onClick={() => void duplicateAgent(item)}>
-                <Copy size={13} /> 复制
-              </button>
-              <button className="wf-btn danger" onClick={() => void deleteAgent(item)}>
-                <Trash2 size={13} /> 删除
-              </button>
-            </div>
-          </div>
-        ))}
+        ) : (
+          sections.map((s) => {
+            const isCollapsed = collapsed.has(s.id);
+            const grp = groups.find((g) => g.id === s.id);
+            return (
+              <section className="agent-group" key={s.id}>
+                <div
+                  className="agent-group__head"
+                  onClick={() => toggleGroup(s.id)}
+                >
+                  <span className="agent-group__caret">
+                    {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                  </span>
+                  <span
+                    className="agent-group__cube"
+                    style={{ background: s.color || "var(--accent, #4f46e5)" }}
+                  />
+                  <span className="agent-group__name">{s.name}</span>
+                  <span className="agent-group__badge">{s.agents.length}</span>
+                  {!s.isUngrouped && grp ? (
+                    <button
+                      className="agent-group__del"
+                      title="删除分组（成员移回未分组）"
+                      onClick={(e) => { e.stopPropagation(); void deleteGroup(grp); }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  ) : null}
+                </div>
+                {!isCollapsed ? (
+                  <div className="agent-group__body">
+                    {s.agents.length
+                      ? s.agents.map(renderAgentCard)
+                      : <div className="agent-group__empty">该分组下暂无 Agent</div>}
+                  </div>
+                ) : null}
+              </section>
+            );
+          })
+        )}
       </div>
 
       {creating ? (
@@ -926,6 +1105,42 @@ export function AgentListPage() {
               <div className="prompt-dialog__btns">
                 <button className="prompt-dialog__btn" onClick={() => setCreating(false)}>取消</button>
                 <button className="prompt-dialog__btn primary" disabled={busy} onClick={() => void submitCreate()}>创建</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {groupEditor.open ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setGroupEditor((s) => ({ ...s, open: false })); }}>
+          <div className="prompt-dialog" role="dialog" aria-modal="true">
+            <div className="prompt-dialog__title">
+              {groupEditor.id ? "重命名分组" : "新建分组"}
+              <button className="prompt-dialog__close" title="取消" onClick={() => setGroupEditor((s) => ({ ...s, open: false }))}><X size={14} /></button>
+            </div>
+            <input
+              className="prompt-dialog__input"
+              autoFocus
+              value={groupEditor.name}
+              spellCheck={false}
+              placeholder="分组名称"
+              onChange={(e) => setGroupEditor((s) => ({ ...s, name: e.target.value }))}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitGroupEditor(); }}
+            />
+            <div className="prompt-dialog__row">
+              <label className="agent-group__color">
+                <input
+                  type="color"
+                  value={groupEditor.color || "#4f46e5"}
+                  onChange={(e) => setGroupEditor((s) => ({ ...s, color: e.target.value }))}
+                />
+                <span>分组颜色</span>
+              </label>
+              <div className="prompt-dialog__btns">
+                <button className="prompt-dialog__btn" onClick={() => setGroupEditor((s) => ({ ...s, open: false }))}>取消</button>
+                <button className="prompt-dialog__btn primary" onClick={() => void submitGroupEditor()}>
+                  {groupEditor.id ? "保存" : "创建"}
+                </button>
               </div>
             </div>
           </div>
@@ -1986,7 +2201,7 @@ export function AgentDetailPage() {
           const hr = await sendCommand("float.handoff", { key: agentFloatKey }, 3000);
           const h = (hr as { handoff?: unknown } | null)?.handoff;
           if (h && typeof h === "object" && Array.isArray((h as { messages?: unknown }).messages)) {
-            handoff = h as typeof handoff;
+            handoff = h as { session_id?: string; messages?: ChatMessage[]; total?: number; fetched?: number; title?: string; };
           }
         } catch { handoff = null; }
         if (handoff && (handoff.session_id ?? "main") === sessionId) {

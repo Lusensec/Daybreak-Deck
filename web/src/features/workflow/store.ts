@@ -54,6 +54,8 @@ export interface Workflow {
   viewport: WorkflowViewport;
   /** 画布局部变量（旧工作流缺省时按空数组处理） */
   variables?: WorkflowVariable[];
+  /** 分组归属："" = 未分组 */
+  folder_id?: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -80,7 +82,18 @@ export interface WorkflowSummary {
   id: string;
   name: string;
   node_count: number;
+  /** 分组归属："" = 未分组，否则为分组 id */
+  folder_id: string;
   updated_at: string;
+}
+
+/** 工作流分组（方案 B）：彩色方块 + 名称 + 数量角标 */
+export interface WorkflowGroup {
+  id: string;
+  name: string;
+  color: string;
+  order: number;
+  count: number;
 }
 
 /** 运行/节点状态（与后端 workflow_service.py 一致） */
@@ -356,6 +369,8 @@ function handleRunFinished(payload: Record<string, unknown>): void {
 
 interface WorkflowStore {
   list: WorkflowSummary[];
+  /** 分组注册表（方案 B）；未分组 = folder_id 为空 */
+  groups: WorkflowGroup[];
   current: Workflow | null;
   loading: boolean;
   saving: boolean;
@@ -382,6 +397,16 @@ interface WorkflowStore {
   running: boolean;
 
   loadList: () => Promise<void>;
+  /** 加载分组注册表（workflow.group.list） */
+  loadGroups: () => Promise<void>;
+  /** 新建分组（含颜色） */
+  createGroup: (name: string, color?: string) => Promise<boolean>;
+  /** 重命名 / 改色 / 删除分组（删除仅把成员移回未分组，不删工作流） */
+  renameGroup: (id: string, name: string) => Promise<boolean>;
+  setGroupColor: (id: string, color: string) => Promise<boolean>;
+  deleteGroup: (id: string) => Promise<boolean>;
+  /** 把工作流移入某分组（"" = 未分组），走 workflow.get → workflow.save */
+  moveWorkflowToGroup: (id: string, gid: string) => Promise<boolean>;
   open: (id: string) => Promise<Workflow | null>;
   create: (name: string) => Promise<Workflow | null>;
   rename: (id: string, name: string) => Promise<boolean>;
@@ -478,6 +503,7 @@ export function normalizeWorkflow(raw: Workflow): Workflow {
 
 export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   list: [],
+  groups: [],
   current: null,
   loading: false,
   saving: false,
@@ -504,6 +530,83 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       set({ list, loading: false });
     } catch (e) {
       set({ loading: false, errors: [`加载工作流列表失败：${errorText(e)}`] });
+    }
+  },
+
+  loadGroups: async () => {
+    try {
+      const r = await sendCommand("workflow.group.list", {});
+      const raw = (Array.isArray(r.groups) ? r.groups : []) as Partial<WorkflowGroup>[];
+      const groups = raw.map((g) => ({
+        id: String(g.id ?? ""),
+        name: String(g.name ?? ""),
+        color: String(g.color ?? ""),
+        order: Number(g.order) || 0,
+        count: Number(g.count) || 0,
+      })).filter((g) => g.id);
+      set({ groups });
+    } catch {
+      set({ groups: [] });
+    }
+  },
+
+  createGroup: async (name, color = "") => {
+    try {
+      await sendCommand("workflow.group.create", { name, color });
+      await get().loadGroups();
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  renameGroup: async (id, name) => {
+    try {
+      await sendCommand("workflow.group.rename", { id, name });
+      await get().loadGroups();
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  setGroupColor: async (id, color) => {
+    try {
+      await sendCommand("workflow.group.color", { id, color });
+      await get().loadGroups();
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  deleteGroup: async (id) => {
+    try {
+      await sendCommand("workflow.group.delete", { id });
+      // 成员已移回未分组：本地同步 folder_id 并重载列表 + 分组
+      const list = get().list.map((w) => (w.folder_id === id ? { ...w, folder_id: "" } : w));
+      set({ list });
+      await Promise.all([get().loadGroups(), get().loadList()]);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
+  moveWorkflowToGroup: async (id, gid) => {
+    try {
+      const r = await sendCommand("workflow.get", { id });
+      const wf = normalizeWorkflow(r.workflow as Workflow);
+      await sendCommand("workflow.save", {
+        workflow: { ...wf, folder_id: gid },
+        expected_revision: wf.revision,
+      });
+      const list = get().list.map((w) => (w.id === id ? { ...w, folder_id: gid } : w));
+      set({ list });
+      await get().loadGroups();
+      return true;
+    } catch {
+      return false;
     }
   },
 

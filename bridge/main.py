@@ -58,6 +58,8 @@ from . import prompt_service as _prompt_service
 from . import mcp_service as _mcp_service
 from .workflow_service import (list_workflows, get_workflow, create_workflow,
                                save_workflow, rename_workflow, delete_workflow,
+                               list_groups, create_group, rename_group,
+                               set_group_color, reorder_groups, delete_group,
                                validate_workflow, run_workflow, cancel_run,
                                get_run_status, list_runs, debug_node, WorkflowError)
 from . import node_schema
@@ -371,6 +373,42 @@ def _register_builtin_commands() -> None:
         errors = await asyncio.to_thread(validate_workflow, p.get("workflow"))
         return {"ok": not errors, "errors": errors}
 
+    async def _workflow_group_list(p, _ws) -> dict:
+        return {"groups": await asyncio.to_thread(
+            _workflow_call, list_groups)}
+
+    async def _workflow_group_create(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _workflow_call, create_group, str(p.get("name", "")), str(p.get("color", "")))
+        await _bus.broadcast("workflow.group.changed", {"source": "user"})
+        return {"group": group}
+
+    async def _workflow_group_rename(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _workflow_call, rename_group, str(p.get("id", "")), str(p.get("name", "")))
+        await _bus.broadcast("workflow.group.changed", {"id": group["id"], "source": "user"})
+        return {"group": group}
+
+    async def _workflow_group_color(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _workflow_call, set_group_color, str(p.get("id", "")), str(p.get("color", "")))
+        await _bus.broadcast("workflow.group.changed", {"id": group["id"], "source": "user"})
+        return {"group": group}
+
+    async def _workflow_group_reorder(p, _ws) -> dict:
+        groups = await asyncio.to_thread(
+            _workflow_call, reorder_groups, p.get("order") or [])
+        await _bus.broadcast("workflow.group.changed", {"source": "user"})
+        return {"groups": groups}
+
+    async def _workflow_group_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _workflow_call, delete_group, str(p.get("id", "")))
+        await _bus.broadcast("workflow.group.changed", {"id": str(p.get("id", "")),
+                                                        "source": "user"})
+        await _bus.broadcast("workflow.changed", {"source": "user"})
+        return result
+
     async def _workflow_node_schema(_p, _ws) -> dict:
         # 节点定义单一来源：前端节点面板与画布 Agent 都从这里读取。
         return await asyncio.to_thread(node_schema.as_api)
@@ -491,6 +529,12 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.rename", _workflow_rename)
     _bus.register("workflow.delete", _workflow_delete)
     _bus.register("workflow.validate", _workflow_validate)
+    _bus.register("workflow.group.list", _workflow_group_list)
+    _bus.register("workflow.group.create", _workflow_group_create)
+    _bus.register("workflow.group.rename", _workflow_group_rename)
+    _bus.register("workflow.group.color", _workflow_group_color)
+    _bus.register("workflow.group.reorder", _workflow_group_reorder)
+    _bus.register("workflow.group.delete", _workflow_group_delete)
     _bus.register("workflow.node_schema", _workflow_node_schema)
     async def _workflow_agent_cancel(p, _ws) -> dict:
         # 停止进行中的画布 Agent 对话：置位取消事件（轮间 / 模型流式读取中退出）
@@ -587,6 +631,45 @@ def _register_builtin_commands() -> None:
     async def _agent_usage_stats(p, _ws) -> dict:
         return await asyncio.to_thread(
             _agent_call, agent_chat_service.usage_stats, str(p.get("id", "")))
+
+    async def _agent_group_list(p, _ws) -> dict:
+        return {"groups": await asyncio.to_thread(
+            _agent_call, agent_profile_service.list_groups)}
+
+    async def _agent_group_create(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _agent_call, agent_profile_service.create_group,
+            str(p.get("name", "")), str(p.get("color", "")))
+        await _bus.broadcast("agent.group.changed", {"source": "user"})
+        return {"group": group}
+
+    async def _agent_group_rename(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _agent_call, agent_profile_service.rename_group,
+            str(p.get("id", "")), str(p.get("name", "")))
+        await _bus.broadcast("agent.group.changed", {"id": group["id"], "source": "user"})
+        return {"group": group}
+
+    async def _agent_group_color(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _agent_call, agent_profile_service.set_group_color,
+            str(p.get("id", "")), str(p.get("color", "")))
+        await _bus.broadcast("agent.group.changed", {"id": group["id"], "source": "user"})
+        return {"group": group}
+
+    async def _agent_group_reorder(p, _ws) -> dict:
+        groups = await asyncio.to_thread(
+            _agent_call, agent_profile_service.reorder_groups, p.get("order") or [])
+        await _bus.broadcast("agent.group.changed", {"source": "user"})
+        return {"groups": groups}
+
+    async def _agent_group_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _agent_call, agent_profile_service.delete_group, str(p.get("id", "")))
+        await _bus.broadcast("agent.group.changed", {"id": str(p.get("id", "")),
+                                                     "source": "user"})
+        await _bus.broadcast("agent.changed", {"source": "user"})
+        return result
 
     async def _agent_chat(p, _ws) -> dict:
         # 模型调用可能持续数十秒：不占全局写锁（见 server.UNTETHERED_COMMANDS）
@@ -687,6 +770,12 @@ def _register_builtin_commands() -> None:
     _bus.register("agent.duplicate", _agent_duplicate)
     _bus.register("agent.usage", _agent_usage)
     _bus.register("agent.usage.stats", _agent_usage_stats)
+    _bus.register("agent.group.list", _agent_group_list)
+    _bus.register("agent.group.create", _agent_group_create)
+    _bus.register("agent.group.rename", _agent_group_rename)
+    _bus.register("agent.group.color", _agent_group_color)
+    _bus.register("agent.group.reorder", _agent_group_reorder)
+    _bus.register("agent.group.delete", _agent_group_delete)
     _bus.register("agent.chat", _agent_chat)
     _bus.register("agent.chat.enqueue", _agent_chat_enqueue)
     _bus.register("agent.chat.queue.list", _agent_chat_queue_list)

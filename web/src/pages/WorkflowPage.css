@@ -404,6 +404,84 @@
 .wf-card__schedule.is-on { color: var(--success); }
 .wf-card__actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
+/* 卡片内「移动到分组」下拉 */
+.wf-card__move {
+  flex: 0 0 auto;
+  max-width: 132px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--panel-2, var(--panel));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* Agent 分组（方案 B）：彩色方块 + 名称 + 数量角标的可折叠区块 */
+.agent-group { display: flex; flex-direction: column; gap: 8px; }
+.agent-group__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+  cursor: pointer;
+  user-select: none;
+}
+.agent-group__caret { display: inline-flex; color: var(--muted); }
+.agent-group__cube {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  flex: 0 0 auto;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+.agent-group__name { font-size: 13.5px; font-weight: 650; }
+.agent-group__badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 22%, var(--panel));
+}
+.agent-group__del {
+  margin-left: auto;
+  padding: 4px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.agent-group__del:hover { background: color-mix(in srgb, var(--danger, #e5484d) 15%, transparent); color: var(--danger, #e5484d); }
+.agent-group__body { display: flex; flex-direction: column; gap: 8px; padding: 4px 4px 0; }
+.agent-group__empty { padding: 10px 12px; font-size: 12px; color: var(--muted); }
+.agent-group__color {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.agent-group__color input[type="color"] {
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
 .wf-empty {
   display: flex;
   flex-direction: column;

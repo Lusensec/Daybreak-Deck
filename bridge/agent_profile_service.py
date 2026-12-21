@@ -55,6 +55,8 @@ from pathlib import Path
 from . import llm_service, node_schema, workflow_service
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# 分组注册表（方案 B）：data/agents/_groups.json，与 <id>.json 同目录；文件名需显式跳过
+_GROUPS_FILENAME = "_groups.json"
 _DEFAULT_NAME = "未命名 Agent"
 _DEFAULT_TEMPERATURE = 0.7
 _DEFAULT_MAX_TOKENS = 65536
@@ -224,6 +226,8 @@ def _normalize(patch) -> dict:
         "workspace": _str(patch.get("workspace")),
         # 浏览器 profile 隔离：缺省 "" 表示 shared（共享 profile）
         "browser_profile_id": _str(patch.get("browser_profile_id")),
+        # 分组归属："" = 未分组；否则为分组注册表里某组的 id
+        "folder_id": _str(patch.get("folder_id")),
     }
 
 
@@ -295,6 +299,8 @@ def list_agents() -> list:
     refs = _reference_map()
     out: list = []
     for path in folder.glob("*.json"):
+        if path.name == _GROUPS_FILENAME:
+            continue
         if not _ID_RE.match(path.stem):
             continue
         try:
@@ -311,6 +317,7 @@ def list_agents() -> list:
             "knowledge_count": len(_str_list(doc.get("knowledge_bases"))) + len(
                 _str_list(doc.get("knowledge"))),
             "usage_count": len(refs.get(path.stem, [])),
+            "folder_id": _str(doc.get("folder_id")),
             "updated_at": _str(doc.get("updated_at")),
         })
     out.sort(key=lambda item: item["updated_at"], reverse=True)
@@ -404,6 +411,137 @@ def duplicate_agent(agent_id: str, name: str = "") -> dict:
     })
     _atomic_write_json(_path_for(aid), doc)
     return doc
+
+
+# ---------------------------------------------------------------- 分组（方案 B）
+def _groups_path() -> Path:
+    return agents_dir() / _GROUPS_FILENAME
+
+
+def _load_groups() -> list:
+    path = _groups_path()
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for g in data:
+        if not isinstance(g, dict):
+            continue
+        gid = _str(g.get("id"))
+        if not gid:
+            continue
+        out.append({
+            "id": gid,
+            "name": _str(g.get("name")) or "未命名分组",
+            "color": _str(g.get("color")),
+            "order": _optional_int(g.get("order")) or 0,
+        })
+    out.sort(key=lambda item: (item["order"], item["id"]))
+    return out
+
+
+def _save_groups(groups: list) -> None:
+    _atomic_write_json(_groups_path(), groups)
+
+
+def _find_group(gid: str) -> dict:
+    target = _check_id(gid)
+    for g in _load_groups():
+        if g["id"] == target:
+            return g
+    raise AgentProfileError("AGENT_GROUP_NOT_FOUND", f"分组不存在：{gid}")
+
+
+def list_groups() -> list:
+    """返回分组列表（按 order 升序），并带出每组当前 Agent 数量。"""
+    counts: dict = {}
+    for item in list_agents():
+        fid = _str(item.get("folder_id"))
+        if fid:
+            counts[fid] = counts.get(fid, 0) + 1
+    groups = _load_groups()
+    for g in groups:
+        g["count"] = counts.get(g["id"], 0)
+    return groups
+
+
+def create_group(name: str, color: str = "") -> dict:
+    gid = uuid.uuid4().hex
+    order = max((g["order"] for g in _load_groups()), default=0) + 1
+    group = {"id": gid, "name": _str(name) or "未命名分组",
+             "color": _str(color), "order": order}
+    groups = _load_groups()
+    groups.append(group)
+    _save_groups(groups)
+    group["count"] = 0
+    return group
+
+
+def _mutate_group(gid: str, **fields) -> dict:
+    groups = _load_groups()
+    target = _check_id(gid)
+    found = False
+    for g in groups:
+        if g["id"] == target:
+            for k, v in fields.items():
+                g[k] = v
+            found = True
+            break
+    if not found:
+        raise AgentProfileError("AGENT_GROUP_NOT_FOUND", f"分组不存在：{gid}")
+    _save_groups(groups)
+    return next(g for g in groups if g["id"] == target)
+
+
+def rename_group(gid: str, name: str) -> dict:
+    return _mutate_group(gid, name=_str(name) or "未命名分组")
+
+
+def set_group_color(gid: str, color: str = "") -> dict:
+    return _mutate_group(gid, color=_str(color))
+
+
+def reorder_groups(ordered_ids: list) -> list:
+    """按给定 id 顺序重排；未列出的分组按原 order 追加在后。"""
+    groups = _load_groups()
+    id_order = [str(x) for x in (ordered_ids or [])]
+    pos = {gid: i for i, gid in enumerate(id_order)}
+    for i, g in enumerate(groups):
+        p = pos.get(g["id"])
+        g["order"] = p if p is not None else (len(id_order) + i)
+    groups.sort(key=lambda item: item["order"])
+    _save_groups(groups)
+    return groups
+
+
+def delete_group(gid: str) -> dict:
+    """删除分组：从注册表移除，并把该组下所有 Agent 的 folder_id 置空（不删 Agent）。"""
+    _find_group(gid)  # 校验存在
+    target = _check_id(gid)
+    groups = [g for g in _load_groups() if g["id"] != target]
+    _save_groups(groups)
+    cleared = 0
+    folder = agents_dir()
+    if folder.is_dir():
+        for path in folder.glob("*.json"):
+            if path.name == _GROUPS_FILENAME or not _ID_RE.match(path.stem):
+                continue
+            try:
+                doc = _load(path)
+            except AgentProfileError:
+                continue
+            if _str(doc.get("folder_id")) == target:
+                doc["folder_id"] = ""
+                doc["revision"] = _revision_of(doc) + 1
+                doc["updated_at"] = _now()
+                _atomic_write_json(path, doc)
+                cleared += 1
+    return {"ok": True, "id": target, "cleared": cleared}
 
 
 # ---------------------------------------------------------------- 运行时解析

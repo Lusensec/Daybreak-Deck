@@ -8,7 +8,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -18,7 +18,7 @@ import { PromptOptimizeDialog, type PromptOptimizeKind } from "../components/Pro
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
 import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
-import type { Workflow, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport, RunStatus } from "../features/workflow/store";
+import type { Workflow, WorkflowGroup, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport, RunStatus } from "../features/workflow/store";
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
 import { AgentChatPanel } from "../features/workflow/agent/AgentChatPanel";
@@ -753,8 +753,15 @@ export function WorkflowListPage() {
   const toast = useToast();
   useWorkflowErrorToast();
   const list = useWorkflowStore((s) => s.list);
+  const groups = useWorkflowStore((s) => s.groups);
   const loading = useWorkflowStore((s) => s.loading);
   const loadList = useWorkflowStore((s) => s.loadList);
+  const loadGroups = useWorkflowStore((s) => s.loadGroups);
+  const createGroup = useWorkflowStore((s) => s.createGroup);
+  const renameGroup = useWorkflowStore((s) => s.renameGroup);
+  const setGroupColor = useWorkflowStore((s) => s.setGroupColor);
+  const deleteGroup = useWorkflowStore((s) => s.deleteGroup);
+  const moveWorkflowToGroup = useWorkflowStore((s) => s.moveWorkflowToGroup);
   const create = useWorkflowStore((s) => s.create);
   const rename = useWorkflowStore((s) => s.rename);
   const remove = useWorkflowStore((s) => s.remove);
@@ -769,6 +776,10 @@ export function WorkflowListPage() {
     item: WorkflowSummary;
     startVars: StartVarDef[];
   } | null>(null);
+  // 分组（方案 B）：折叠状态 + 新建/重命名分组编辑器
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [groupEditor, setGroupEditor] = useState<{ open: boolean; id: string; name: string; color: string }>(
+    { open: false, id: "", name: "", color: "" });
 
   const loadSchedules = useCallback(async () => {
     try {
@@ -787,11 +798,12 @@ export function WorkflowListPage() {
 
   useEffect(() => {
     void loadList();
+    void loadGroups();
     void loadSchedules();
     // 停在「全部工作流」页 = 没有激活标签，顶栏/侧栏「工作流」入口据此回到列表页
     useWorkflowTabs.getState().setActive("");
     return bindWorkflowEvents();
-  }, [loadList, loadSchedules]);
+  }, [loadList, loadGroups, loadSchedules]);
 
   async function openWorkflow(id: string, name?: string) {
     const state = useWorkflowStore.getState();
@@ -853,6 +865,104 @@ export function WorkflowListPage() {
     }
   }
 
+  // ---- 分组（方案 B）----
+  function groupColor(g: WorkflowGroup): string {
+    if (g.color) return g.color;
+    let h = 0;
+    for (let i = 0; i < g.name.length; i++) h = (h * 31 + g.name.charCodeAt(i)) >>> 0;
+    return `hsl(${h % 360} 55% 48%)`;
+  }
+
+  async function submitGroupEditor() {
+    const name = groupEditor.name.trim() || "未命名分组";
+    let ok = true;
+    if (groupEditor.id) {
+      ok = await renameGroup(groupEditor.id, name);
+      if (groupEditor.color) ok = ok && await setGroupColor(groupEditor.id, groupEditor.color);
+    } else {
+      ok = await createGroup(name, groupEditor.color);
+    }
+    setGroupEditor((s) => ({ ...s, open: false }));
+    if (ok) toast.ok(groupEditor.id ? "已更新分组" : "已新建分组");
+  }
+
+  async function removeGroup(g: WorkflowGroup) {
+    const ok = await confirmOpen({
+      title: "删除分组",
+      message: `删除分组「${g.name}」不会删除其中的工作流，成员会移回「未分组」。确定？`,
+      danger: true, confirmText: "删除",
+    });
+    if (!ok) return;
+    await deleteGroup(g.id);
+  }
+
+  function toggleGroup(id: string) {
+    setCollapsed((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
+
+  /** 分组区块：注册表里每个组 + 「未分组」兜底 */
+  const sections = [
+    ...groups.map((g) => ({
+      id: g.id, name: g.name, color: groupColor(g), isUngrouped: false,
+      workflows: list.filter((w) => w.folder_id === g.id),
+    })),
+    {
+      id: "__none__", name: "未分组", color: "", isUngrouped: true,
+      workflows: list.filter((w) => !w.folder_id),
+    },
+  ].filter((s) => !s.isUngrouped || s.workflows.length > 0 || groups.length === 0);
+
+  function renderWorkflowCard(item: WorkflowSummary) {
+    const sched = schedules[item.id];
+    return (
+      <div className="wf-card" key={item.id}>
+        <button className="wf-card__main" onClick={() => void openWorkflow(item.id, item.name)} title="打开画布">
+          <span className="wf-card__name">{item.name || "未命名工作流"}</span>
+          <span className="wf-card__meta">
+            {item.node_count} 个节点 · 更新于 {formatTime(item.updated_at)}
+          </span>
+          {sched ? (
+            <span className={`wf-card__schedule${sched.enabled ? " is-on" : ""}`}>
+              <Clock size={11} />
+              定时：{sched.cron ? cronLabel(sched.cron) : "未设置"}
+              {sched.enabled ? " · 已启用" : " · 已关闭"}
+              {sched.last_fired_at ? ` · 上次 ${formatTime(sched.last_fired_at)}` : ""}
+            </span>
+          ) : null}
+        </button>
+        <div className="wf-card__actions">
+          <button className="wf-btn" onClick={() => void openWorkflow(item.id, item.name)}>
+            <GitBranch size={13} /> 打开
+          </button>
+          <button className="wf-btn" onClick={() => void handleRename(item)}>
+            <Pencil size={13} /> 重命名
+          </button>
+          <select
+            className="wf-card__move"
+            title="移动到分组"
+            value={item.folder_id || ""}
+            onChange={(e) => void moveWorkflowToGroup(item.id, e.target.value)}
+          >
+            <option value="">未分组</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>{g.name}</option>
+            ))}
+          </select>
+          <button className="wf-btn" onClick={() => void openSchedule(item)}>
+            <Clock size={13} /> 定时设置
+          </button>
+          <button className="wf-btn danger" onClick={() => setDelTarget(item)}>
+            <Trash2 size={13} /> 删除
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="wf-page">
       <WorkflowTabBar />
@@ -861,6 +971,9 @@ export function WorkflowListPage() {
         <div className="wf-topbar__spacer" />
         <button className="wf-btn" onClick={() => setDocsOpen(true)}>
           <FileText size={14} /> 工作流文档
+        </button>
+        <button className="wf-btn" onClick={() => setGroupEditor({ open: true, id: "", name: "", color: "" })}>
+          <Folder size={14} /> 新建分组
         </button>
         <button className="wf-btn primary" onClick={() => { setNewName("未命名工作流"); setCreating(true); }}>
           <Plus size={14} /> 新建工作流
@@ -876,39 +989,42 @@ export function WorkflowListPage() {
             <div className="wf-empty__hint">点击右上角「新建工作流」，用节点画布编排跨步骤流程</div>
           </div>
         ) : (
-          list.map((item) => {
-            const sched = schedules[item.id];
+          sections.map((s) => {
+            const isCollapsed = collapsed.has(s.id);
+            const grp = groups.find((g) => g.id === s.id);
             return (
-              <div className="wf-card" key={item.id}>
-                <button className="wf-card__main" onClick={() => void openWorkflow(item.id, item.name)} title="打开画布">
-                  <span className="wf-card__name">{item.name || "未命名工作流"}</span>
-                  <span className="wf-card__meta">
-                    {item.node_count} 个节点 · 更新于 {formatTime(item.updated_at)}
+              <section className="agent-group" key={s.id}>
+                <div
+                  className="agent-group__head"
+                  onClick={() => toggleGroup(s.id)}
+                >
+                  <span className="agent-group__caret">
+                    {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                   </span>
-                  {sched ? (
-                    <span className={`wf-card__schedule${sched.enabled ? " is-on" : ""}`}>
-                      <Clock size={11} />
-                      定时：{sched.cron ? cronLabel(sched.cron) : "未设置"}
-                      {sched.enabled ? " · 已启用" : " · 已关闭"}
-                      {sched.last_fired_at ? ` · 上次 ${formatTime(sched.last_fired_at)}` : ""}
-                    </span>
+                  <span
+                    className="agent-group__cube"
+                    style={{ background: s.color || "var(--accent, #4f46e5)" }}
+                  />
+                  <span className="agent-group__name">{s.name}</span>
+                  <span className="agent-group__badge">{s.workflows.length}</span>
+                  {!s.isUngrouped && grp ? (
+                    <button
+                      className="agent-group__del"
+                      title="删除分组（成员移回未分组）"
+                      onClick={(e) => { e.stopPropagation(); void removeGroup(grp); }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
                   ) : null}
-                </button>
-                <div className="wf-card__actions">
-                  <button className="wf-btn" onClick={() => void openWorkflow(item.id, item.name)}>
-                    <GitBranch size={13} /> 打开
-                  </button>
-                  <button className="wf-btn" onClick={() => void handleRename(item)}>
-                    <Pencil size={13} /> 重命名
-                  </button>
-                  <button className="wf-btn" onClick={() => void openSchedule(item)}>
-                    <Clock size={13} /> 定时设置
-                  </button>
-                  <button className="wf-btn danger" onClick={() => setDelTarget(item)}>
-                    <Trash2 size={13} /> 删除
-                  </button>
                 </div>
-              </div>
+                {!isCollapsed ? (
+                  <div className="agent-group__body">
+                    {s.workflows.length
+                      ? s.workflows.map(renderWorkflowCard)
+                      : <div className="agent-group__empty">该分组下暂无工作流</div>}
+                  </div>
+                ) : null}
+              </section>
             );
           })
         )}
@@ -1034,6 +1150,42 @@ export function WorkflowListPage() {
               <div className="prompt-dialog__btns">
                 <button className="prompt-dialog__btn" onClick={() => setDelTarget(null)}>取消</button>
                 <button className="prompt-dialog__btn danger" onClick={() => void submitDelete()}>确认删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {groupEditor.open ? (
+        <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setGroupEditor((s) => ({ ...s, open: false })); }}>
+          <div className="prompt-dialog" role="dialog" aria-modal="true">
+            <div className="prompt-dialog__title">
+              {groupEditor.id ? "重命名分组" : "新建分组"}
+              <button className="prompt-dialog__close" title="取消" onClick={() => setGroupEditor((s) => ({ ...s, open: false }))}><X size={14} /></button>
+            </div>
+            <input
+              className="prompt-dialog__input"
+              autoFocus
+              value={groupEditor.name}
+              spellCheck={false}
+              placeholder="分组名称"
+              onChange={(e) => setGroupEditor((s) => ({ ...s, name: e.target.value }))}
+              onKeyDown={(e) => { if (e.key === "Enter") void submitGroupEditor(); }}
+            />
+            <div className="prompt-dialog__row">
+              <label className="agent-group__color">
+                <input
+                  type="color"
+                  value={groupEditor.color || "#4f46e5"}
+                  onChange={(e) => setGroupEditor((s) => ({ ...s, color: e.target.value }))}
+                />
+                <span>分组颜色</span>
+              </label>
+              <div className="prompt-dialog__btns">
+                <button className="prompt-dialog__btn" onClick={() => setGroupEditor((s) => ({ ...s, open: false }))}>取消</button>
+                <button className="prompt-dialog__btn primary" onClick={() => void submitGroupEditor()}>
+                  {groupEditor.id ? "保存" : "创建"}
+                </button>
               </div>
             </div>
           </div>

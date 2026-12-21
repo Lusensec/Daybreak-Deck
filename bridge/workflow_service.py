@@ -64,6 +64,8 @@ else:
     _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# 工作流分组注册表（方案 B）：data/workflows/_groups.json，与 <id>.json 同目录
+_WORKFLOW_GROUPS_FILENAME = "_groups.json"
 _FILE_STEM_RE = re.compile(r"[^A-Za-z0-9_-]")
 # 局部变量名称规则：首字符为中英文/下划线，其后允许数字与短横线
 _VAR_NAME_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fa5][A-Za-z0-9_\u4e00-\u9fa5-]{0,63}$")
@@ -143,12 +145,14 @@ def _atomic_write_json(path: Path, obj) -> None:
 
 # ---- CRUD ----
 def list_workflows() -> list:
-    """返回 [{id, name, node_count, updated_at}]，损坏文件跳过。"""
+    """返回 [{id, name, node_count, folder_id, updated_at}]，损坏文件跳过。"""
     d = workflows_dir()
     if not d.is_dir():
         return []
     out = []
     for p in d.glob("*.json"):
+        if p.name == _WORKFLOW_GROUPS_FILENAME:
+            continue
         if not _ID_RE.match(p.stem):
             continue
         try:
@@ -162,6 +166,7 @@ def list_workflows() -> list:
             "id": p.stem,
             "name": str(data.get("name") or ""),
             "node_count": len(nodes) if isinstance(nodes, list) else 0,
+            "folder_id": str(data.get("folder_id") or ""),
             "updated_at": str(data.get("updated_at") or ""),
         })
     out.sort(key=lambda x: x["updated_at"], reverse=True)
@@ -309,6 +314,7 @@ def create_workflow(name: str) -> dict:
         "edges": [],
         "variables": [],
         "viewport": dict(_DEFAULT_VIEWPORT),
+        "folder_id": "",
         "created_at": now,
         "updated_at": now,
     }
@@ -362,11 +368,145 @@ def save_workflow(workflow: dict, *, strict: bool = True,
         "edges": edges if isinstance(edges, list) else [],
         "variables": _normalize_variables(workflow.get("variables"), strict=strict),
         "viewport": viewport if isinstance(viewport, dict) else dict(_DEFAULT_VIEWPORT),
+        "folder_id": str(workflow.get("folder_id") or existing.get("folder_id") or ""),
         "created_at": str(existing.get("created_at") or now),
         "updated_at": now,
     }
     _atomic_write_json(_path_for(wid), out)
     return out
+
+
+# ---------------------------------------------------------------- 分组（方案 B）
+def _groups_path() -> Path:
+    return workflows_dir() / _WORKFLOW_GROUPS_FILENAME
+
+
+def _load_groups() -> list:
+    path = _groups_path()
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for g in data:
+        if not isinstance(g, dict):
+            continue
+        gid = str(g.get("id") or "").strip()
+        if not gid:
+            continue
+        order = g.get("order")
+        out.append({
+            "id": gid,
+            "name": str(g.get("name") or "") or "未命名分组",
+            "color": str(g.get("color") or ""),
+            "order": int(order) if isinstance(order, int) else 0,
+        })
+    out.sort(key=lambda item: (item["order"], item["id"]))
+    return out
+
+
+def _save_groups(groups: list) -> None:
+    _atomic_write_json(_groups_path(), groups)
+
+
+def _find_group(gid) -> dict:
+    target = _check_id(gid)
+    for g in _load_groups():
+        if g["id"] == target:
+            return g
+    raise WorkflowError("WORKFLOW_GROUP_NOT_FOUND", f"分组不存在：{gid}")
+
+
+def list_groups() -> list:
+    """返回工作流分组（按 order 升序），带出每组当前工作流数量。"""
+    counts: dict = {}
+    for item in list_workflows():
+        fid = str(item.get("folder_id") or "")
+        if fid:
+            counts[fid] = counts.get(fid, 0) + 1
+    groups = _load_groups()
+    for g in groups:
+        g["count"] = counts.get(g["id"], 0)
+    return groups
+
+
+def create_group(name: str, color: str = "") -> dict:
+    gid = uuid.uuid4().hex
+    order = max((g["order"] for g in _load_groups()), default=0) + 1
+    group = {"id": gid, "name": (name or "").strip() or "未命名分组",
+             "color": str(color or ""), "order": order}
+    groups = _load_groups()
+    groups.append(group)
+    _save_groups(groups)
+    group["count"] = 0
+    return group
+
+
+def _mutate_group(gid, **fields) -> dict:
+    groups = _load_groups()
+    target = _check_id(gid)
+    found = False
+    for g in groups:
+        if g["id"] == target:
+            for k, v in fields.items():
+                g[k] = v
+            found = True
+            break
+    if not found:
+        raise WorkflowError("WORKFLOW_GROUP_NOT_FOUND", f"分组不存在：{gid}")
+    _save_groups(groups)
+    return next(g for g in groups if g["id"] == target)
+
+
+def rename_group(gid, name: str) -> dict:
+    return _mutate_group(gid, name=(name or "").strip() or "未命名分组")
+
+
+def set_group_color(gid, color: str = "") -> dict:
+    return _mutate_group(gid, color=str(color or ""))
+
+
+def reorder_groups(ordered_ids: list) -> list:
+    """按给定 id 顺序重排；未列出的分组按原 order 追加在后。"""
+    groups = _load_groups()
+    id_order = [str(x) for x in (ordered_ids or [])]
+    pos = {gid: i for i, gid in enumerate(id_order)}
+    for i, g in enumerate(groups):
+        p = pos.get(g["id"])
+        g["order"] = p if p is not None else (len(id_order) + i)
+    groups.sort(key=lambda item: item["order"])
+    _save_groups(groups)
+    return groups
+
+
+def delete_group(gid) -> dict:
+    """删除分组：从注册表移除，并把该组下所有工作流的 folder_id 置空（不删工作流）。"""
+    _find_group(gid)  # 校验存在
+    target = _check_id(gid)
+    _save_groups([g for g in _load_groups() if g["id"] != target])
+    cleared = 0
+    d = workflows_dir()
+    if d.is_dir():
+        for path in d.glob("*.json"):
+            if path.name == _WORKFLOW_GROUPS_FILENAME or not _ID_RE.match(path.stem):
+                continue
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            if str(doc.get("folder_id") or "") == target:
+                doc["folder_id"] = ""
+                doc["revision"] = _revision_of(doc) + 1
+                doc["updated_at"] = _now()
+                _atomic_write_json(path, doc)
+                cleared += 1
+    return {"ok": True, "id": target, "cleared": cleared}
 
 
 def rename_workflow(wid, name: str) -> dict:

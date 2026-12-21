@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.1.117"
+APP_VERSION = "3.1.118"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.1.118":
+"""
+Agent / 工作流分组（方案 B：注册表文件）+ 沙箱预览工具：
+1、agent_profile_service 分组（_groups.json 注册表 + Agent doc.folder_id）：分组 CRUD（create/rename/color/reorder/delete）+ 全部 Agent 列表带 folder_id；workflow_service 同构分组 API；main 新增 agent.group.* / workflow.group.* 路由 + SSE 变更广播
+2、前端 AgentsPage 分组管理（新建/改名/换色/拖拽排序/删除）+ 按分栏渲染；WorkflowPage 分组栏
+3、bridge/sandbox.py 沙箱预览启动器：把全部服务数据根切到独立 .sandbox/（生产 config/ 只读拷贝、演示 Agent/分组只写沙箱），复用完整 bootstrap 快速验证 UI 效果
+""",
     "v3.1.117":
 """
 浏览器自动化点击与元素枚举精度增强（browser_click / browser_pick）：
