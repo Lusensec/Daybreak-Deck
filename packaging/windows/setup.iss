@@ -12,7 +12,7 @@
 #include "_defines.inc"
 ; v2.1.1：产物改为 onedir（dist\DaybreakDeck\ 目录 + _internal\）——去掉每次启动的运行时
 ; 自解压（onefile 每次双击都要解 394 文件/63MB 到 %TEMP%，实测占启动耗时 3s）
-#define DistDir    "..\..\dist\DaybreakDeck"
+#define DistDir    "..\..\dist\Lumen"
 
 [Setup]
 AppId={{34D47D38-67E6-459B-8907-E1176F896578}}
