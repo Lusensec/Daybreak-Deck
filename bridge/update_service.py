@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.3"
+APP_VERSION = "3.2.4"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.4":
+"""
+修复打包版首屏「页面出错了」渲染崩溃（React 多实例）：
+1、根因：构建环境 node_modules 虚拟库布局残留多份物理 React 副本，rolldown 生产构建未去重 → bundle 内多份 React 运行时，hooks 与渲染器 dispatcher 不共享 → 首帧 useState 即崩（Cannot read properties of null reading 'useState'）
+2、重建 web/node_modules（符号链接布局）后重新构建，产物 React 单实例；无头 Chrome CDP 冒烟：0 JS 异常、壳层正常渲染、不再出现「页面出错了」兜底页
+3、本版重新发布 Windows 安装包与便携 zip，替换 v3.2.2 / v3.2.3 的发行附件
+""",
     "v3.2.3":
 """
 构建链路新增 UI 核对页（同源）生成：
