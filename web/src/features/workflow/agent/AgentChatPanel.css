@@ -10,10 +10,10 @@
   min-width: 0;
   min-height: 0;
   max-width: calc(100% - 24px);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--panel);
-  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.26);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-overlay);
   animation: wf-slide-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 
@@ -34,14 +34,14 @@
 .wf-agent__grip {
   width: 3px;
   height: 38px;
-  border-radius: 999px;
-  background: var(--border);
+  border-radius: var(--radius-full);
+  background: var(--color-border);
   transition: background 0.12s ease;
 }
 
 .wf-agent__resizer:hover .wf-agent__grip,
 body.wf-resizing .wf-agent__grip {
-  background: var(--accent);
+  background: var(--color-accent);
 }
 
 .wf-agent__head {
@@ -52,7 +52,7 @@ body.wf-resizing .wf-agent__grip {
   flex: 0 0 auto;
   height: 46px;
   padding: 0 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--color-border);
   cursor: grab;
 }
 
@@ -65,7 +65,7 @@ body.wf-moving .wf-agent__head {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 
 .wf-agent__logo {
@@ -74,31 +74,31 @@ body.wf-moving .wf-agent__head {
   justify-content: center;
   width: 24px;
   height: 24px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  color: var(--color-accent);
 }
 
 .wf-agent__badge {
   padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--muted);
-  font-size: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
   line-height: 16px;
 }
 
 /* 只读模式：中性色，不抢注意力 */
 .wf-agent__badge--read {
-  border-color: var(--border);
-  color: var(--muted);
+  border-color: var(--color-border);
+  color: var(--color-text-secondary);
 }
 
 /* 自动执行：警示色，提示会直接写入画布 */
 .wf-agent__badge--auto {
-  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
-  background: color-mix(in srgb, var(--warn) 10%, transparent);
-  color: color-mix(in srgb, var(--warn) 70%, var(--text));
+  border-color: color-mix(in srgb, var(--color-warning) 55%, var(--color-border));
+  background: color-mix(in srgb, var(--color-warning) 10%, transparent);
+  color: color-mix(in srgb, var(--color-warning) 70%, var(--color-text));
 }
 
 /* 短暂提示条：模式切换 / 会话草稿重置 */
@@ -106,19 +106,19 @@ body.wf-moving .wf-agent__head {
   flex: 0 0 auto;
   margin: 8px 12px 0;
   padding: 6px 9px;
-  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-  color: var(--text);
-  font-size: 10.5px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 32%, var(--color-border));
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-accent) 7%, transparent);
+  color: var(--color-text);
+  font-size: var(--text-2xs);
   line-height: 1.55;
   word-break: break-word;
 }
 
 .wf-agent__notice.is-warn {
-  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
-  background: color-mix(in srgb, var(--warn) 9%, transparent);
-  color: var(--warn);
+  border-color: color-mix(in srgb, var(--color-warning) 45%, var(--color-border));
+  background: color-mix(in srgb, var(--color-warning) 9%, transparent);
+  color: var(--color-warning);
 }
 
 .wf-agent__actions {
@@ -135,15 +135,15 @@ body.wf-moving .wf-agent__head {
   width: 26px;
   height: 26px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   cursor: pointer;
 }
 
 .wf-agent__icon:hover:not(:disabled) {
-  background: var(--heading-active);
-  color: var(--text);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
 }
 
 .wf-agent__icon:disabled {
@@ -167,8 +167,8 @@ body.wf-moving .wf-agent__head {
   display: flex;
   align-items: center;
   gap: 8px;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
 }
 
 .wf-agent__hello-icon {
@@ -177,23 +177,23 @@ body.wf-moving .wf-agent__head {
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
 }
 
 .wf-agent__hero {
   margin: 10px 0 0;
-  font-size: 20px;
+  font-size: var(--text-xl);
   line-height: 1.35;
   font-weight: 650;
-  color: var(--text);
+  color: var(--color-text);
 }
 
 .wf-agent__desc {
   margin: 8px 0 0;
-  color: var(--muted);
-  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
   line-height: 1.7;
 }
 
@@ -210,18 +210,18 @@ body.wf-moving .wf-agent__head {
   gap: 10px;
   width: 100%;
   padding: 10px 11px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg);
-  color: var(--text);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg);
+  color: var(--color-text);
   text-align: left;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 
 .wf-agent__suggestion:hover {
-  border-color: var(--accent);
-  background: var(--panel);
+  border-color: var(--color-accent);
+  background: var(--color-surface);
 }
 
 .wf-agent__suggestion-icon {
@@ -231,9 +231,9 @@ body.wf-moving .wf-agent__head {
   flex: 0 0 auto;
   width: 28px;
   height: 28px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--color-accent);
 }
 
 .wf-agent__suggestion-text {
@@ -245,26 +245,26 @@ body.wf-moving .wf-agent__head {
 }
 
 .wf-agent__suggestion-text strong {
-  font-size: 12.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
 .wf-agent__suggestion-text span {
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
   line-height: 1.5;
 }
 
 .wf-agent__suggestion-arrow {
   flex: 0 0 auto;
-  color: var(--muted);
-  font-size: 14px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
 }
 
 .wf-agent__hint {
   margin: 14px 0 0;
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
   line-height: 1.6;
 }
 
@@ -311,19 +311,19 @@ body.wf-moving .wf-agent__head {
   width: 22px;
   height: 22px;
   margin-top: 2px;
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
 }
 
 .wf-agent__bubble {
   max-width: calc(100% - 30px);
   padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 12.5px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--text-xs);
   line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
@@ -331,7 +331,7 @@ body.wf-moving .wf-agent__head {
 
 .wf-agent__msg--user .wf-agent__bubble {
   border-color: transparent;
-  background: var(--accent-strong);
+  background: var(--color-accent-strong);
   color: #fff;
 }
 
@@ -339,7 +339,7 @@ body.wf-moving .wf-agent__head {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--muted);
+  color: var(--color-text-secondary);
 }
 
 /* 流式输出：正文交给 Markdown 渲染，重置 pre-wrap 避免块级元素间多余空行 */
@@ -356,7 +356,7 @@ body.wf-moving .wf-agent__head {
   margin-left: 2px;
   vertical-align: -2px;
   border-radius: 1px;
-  background: var(--accent);
+  background: var(--color-accent);
   animation: wf-agent-blink 1s steps(1) infinite;
 }
 @keyframes wf-agent-blink {
@@ -373,9 +373,9 @@ body.wf-moving .wf-agent__head {
 
 .wf-agent__think,
 .wf-agent__tool {
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg);
   overflow: hidden;
 }
 
@@ -388,26 +388,26 @@ body.wf-moving .wf-agent__head {
   padding: 5px 8px;
   border: none;
   background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
   font-family: var(--font-ui);
   text-align: left;
   cursor: pointer;
 }
 .wf-agent__think-head:hover,
 .wf-agent__tool-head:hover {
-  background: var(--heading-active);
-  color: var(--text);
+  background: var(--color-surface-hover);
+  color: var(--color-text);
 }
 
-.wf-agent__think-title { color: var(--muted); }
-.wf-agent__think.is-open .wf-agent__think-title { color: var(--text); }
+.wf-agent__think-title { color: var(--color-text-secondary); }
+.wf-agent__think.is-open .wf-agent__think-title { color: var(--color-text); }
 
-.wf-agent__tool-name { color: var(--text); }
+.wf-agent__tool-name { color: var(--color-text); }
 .wf-agent__tool-sub {
   margin-left: auto;
-  color: var(--muted);
-  font-size: 10.5px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
   white-space: nowrap;
 }
 .wf-agent__think-head .wf-agent__chev { margin-left: auto; }
@@ -421,23 +421,23 @@ body.wf-moving .wf-agent__head {
   max-height: 220px;
   overflow: auto;
   padding: 6px 9px 8px;
-  border-top: 1px solid var(--border);
-  color: var(--text-2, var(--muted));
-  font-size: 11.5px;
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
   line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.wf-agent__tool.is-error { border-color: color-mix(in srgb, var(--error) 45%, var(--border)); }
-.wf-agent__tool.is-error .wf-agent__tool-sub { color: var(--error); }
+.wf-agent__tool.is-error { border-color: color-mix(in srgb, var(--color-danger) 45%, var(--color-border)); }
+.wf-agent__tool.is-error .wf-agent__tool-sub { color: var(--color-danger); }
 
 .wf-agent__tool-body {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 6px 9px 8px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--color-border);
 }
 .wf-agent__tool-field {
   display: flex;
@@ -445,16 +445,16 @@ body.wf-moving .wf-agent__head {
   gap: 3px;
   min-width: 0;
 }
-.wf-agent__tool-label { color: var(--muted); font-size: 10.5px; }
+.wf-agent__tool-label { color: var(--color-text-secondary); font-size: var(--text-2xs); }
 .wf-agent__tool-pre {
   margin: 0;
   max-height: 160px;
   overflow: auto;
   padding: 6px 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--text, #222) 6%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 10.5px;
+  font-size: var(--text-2xs);
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
@@ -462,11 +462,11 @@ body.wf-moving .wf-agent__head {
 
 .wf-agent__error {
   padding: 8px 10px;
-  border: 1px solid var(--error);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--error) 8%, transparent);
-  color: var(--error);
-  font-size: 11.5px;
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-danger) 8%, transparent);
+  color: var(--color-danger);
+  font-size: var(--text-2xs);
   line-height: 1.6;
   word-break: break-word;
 }
@@ -475,9 +475,9 @@ body.wf-moving .wf-agent__head {
 .wf-agent__composer {
   flex: 0 0 auto;
   padding: 10px 12px 12px;
-  border-top: 1px solid var(--border);
-  border-radius: 0 0 13px 13px;
-  background: var(--bg);
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  background: var(--color-bg);
 }
 
 .wf-agent__composer-card {
@@ -485,18 +485,18 @@ body.wf-moving .wf-agent__head {
   flex-direction: column;
   min-width: 0;
   padding: 10px 12px 8px;
-  border: 1px solid var(--border);
-  border-radius: 18px;
-  background: var(--panel);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-4);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .wf-agent__composer-card:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-border));
   box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent) 10%, transparent),
-    0 2px 12px rgba(0, 0, 0, 0.06);
+    0 0 0 3px color-mix(in srgb, var(--color-accent) 10%, transparent),
+    var(--shadow-8);
 }
 
 .wf-agent__input {
@@ -508,16 +508,16 @@ body.wf-moving .wf-agent__head {
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--text);
+  color: var(--color-text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.65;
   resize: none;
   outline: none;
 }
 
 .wf-agent__input::placeholder {
-  color: color-mix(in srgb, var(--muted) 58%, transparent);
+  color: color-mix(in srgb, var(--color-text-secondary) 58%, transparent);
 }
 
 .wf-agent__input:focus {
@@ -539,11 +539,11 @@ body.wf-moving .wf-agent__head {
   max-width: 100%;
   min-width: 0;
   padding: 3px 8px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg);
-  color: var(--text);
-  font-size: 10.5px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--text-2xs);
 }
 
 .wf-agent__attachment-name {
@@ -556,7 +556,7 @@ body.wf-moving .wf-agent__head {
 
 .wf-agent__attachment-size {
   flex: 0 0 auto;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   font-size: 9.5px;
 }
 
@@ -569,15 +569,15 @@ body.wf-moving .wf-agent__head {
   height: 15px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   cursor: pointer;
 }
 
 .wf-agent__attachment-del:hover:not(:disabled) {
-  color: var(--error);
-  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--color-danger);
+  background: color-mix(in srgb, var(--color-danger) 12%, transparent);
 }
 
 .wf-agent__attachment-del:disabled {
@@ -587,8 +587,8 @@ body.wf-moving .wf-agent__head {
 
 .wf-agent__attach-error {
   margin-bottom: 6px;
-  color: var(--error);
-  font-size: 10.5px;
+  color: var(--color-danger);
+  font-size: var(--text-2xs);
   line-height: 1.5;
   word-break: break-word;
 }
@@ -608,11 +608,11 @@ body.wf-moving .wf-agent__head {
   max-width: 100%;
   min-width: 0;
   padding: 2px 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--muted);
-  font-size: 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-bg);
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
 }
 
 .wf-agent__msg-attachment-name {
@@ -626,8 +626,8 @@ body.wf-moving .wf-agent__head {
 .wf-agent__composer-hint {
   margin-top: 3px;
   padding: 0 4px;
-  color: var(--muted);
-  font-size: 10px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
   line-height: 1.5;
   opacity: 0.78;
 }
@@ -664,20 +664,20 @@ body.wf-moving .wf-agent__head {
   gap: 5px;
   min-width: 0;
   max-width: 170px;
-  height: 28px;
+  height: var(--control-h-sm);
   padding: 0 2px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text);
-  font-size: 11.5px;
+  color: var(--color-text);
+  font-size: var(--text-2xs);
   font-weight: 500;
   white-space: nowrap;
 }
 
 .wf-agent__model svg {
   flex: 0 0 auto;
-  color: var(--accent);
+  color: var(--color-accent);
 }
 
 .wf-agent__model-name {
@@ -690,9 +690,9 @@ body.wf-moving .wf-agent__head {
 .wf-agent__model-badge {
   flex: 0 0 auto;
   padding: 0 5px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  color: var(--color-accent);
   font-size: 9px;
   font-weight: 600;
   line-height: 16px;
@@ -700,8 +700,8 @@ body.wf-moving .wf-agent__head {
 
 .wf-agent__model-sep {
   flex: 0 0 auto;
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
   opacity: 0.7;
 }
 
@@ -715,16 +715,16 @@ body.wf-moving .wf-agent__head {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 28px;
+  height: var(--control-h-sm);
   max-width: 118px;
   min-width: 0;
   padding: 0 4px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -732,7 +732,7 @@ body.wf-moving .wf-agent__head {
 
 .wf-agent__mode:hover:not(:disabled),
 .wf-agent__mode[aria-expanded="true"] {
-  color: var(--text);
+  color: var(--color-text);
 }
 
 .wf-agent__mode > svg {
@@ -756,11 +756,11 @@ body.wf-moving .wf-agent__head {
 }
 
 .wf-agent__mode.is-warn {
-  color: color-mix(in srgb, var(--warn) 70%, var(--text));
+  color: color-mix(in srgb, var(--color-warning) 70%, var(--color-text));
 }
 
 .wf-agent__mode.is-warn > svg {
-  color: var(--warn);
+  color: var(--color-warning);
 }
 
 .wf-agent__mode:disabled {
@@ -774,10 +774,10 @@ body.wf-moving .wf-agent__head {
   z-index: 4500;
   width: 240px;
   padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--panel);
-  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-16);
   animation: wf-agent-menu-in 0.12s ease-out;
 }
 
@@ -799,18 +799,18 @@ body.wf-moving .wf-agent__head {
   width: 100%;
   padding: 7px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   background: transparent;
   text-align: left;
   cursor: pointer;
 }
 
 .wf-agent-mode-menu__item:hover {
-  background: var(--entry-bg);
+  background: var(--color-surface);
 }
 
 .wf-agent-mode-menu__item.is-active {
-  background: var(--accent-lo);
+  background: var(--color-accent-subtle);
 }
 
 .wf-agent-mode-menu__icon {
@@ -821,9 +821,9 @@ body.wf-moving .wf-agent__head {
   width: 22px;
   height: 22px;
   margin-top: 1px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--color-accent);
 }
 
 .wf-agent-mode-menu__text {
@@ -835,14 +835,14 @@ body.wf-moving .wf-agent__head {
 }
 
 .wf-agent-mode-menu__text strong {
-  color: var(--text);
-  font-size: 11.5px;
+  color: var(--color-text);
+  font-size: var(--text-2xs);
   font-weight: 600;
 }
 
 .wf-agent-mode-menu__text span {
-  color: var(--muted);
-  font-size: 10.5px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
   line-height: 1.5;
 }
 
@@ -851,18 +851,18 @@ body.wf-moving .wf-agent__head {
   align-items: center;
   flex: 0 0 auto;
   margin-top: 3px;
-  color: var(--accent);
+  color: var(--color-accent);
 }
 
 /* 自动执行：图标与文案使用警示色 */
 .wf-agent-mode-menu__item.is-warn .wf-agent-mode-menu__icon {
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  color: var(--color-warning);
 }
 
 .wf-agent-mode-menu__item.is-warn .wf-agent-mode-menu__text strong,
 .wf-agent-mode-menu__item.is-warn .wf-agent-mode-menu__check {
-  color: color-mix(in srgb, var(--warn) 70%, var(--text));
+  color: color-mix(in srgb, var(--color-warning) 70%, var(--color-text));
 }
 
 /* 思考等级菜单：两列紧凑网格，与模式菜单共用外观 */
@@ -882,14 +882,14 @@ body.wf-moving .wf-agent__head {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  height: 30px;
+  height: var(--control-h-sm);
   padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text);
+  color: var(--color-text);
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--text-2xs);
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
@@ -897,44 +897,45 @@ body.wf-moving .wf-agent__head {
 }
 
 .wf-agent-thinking-menu__item:hover {
-  background: var(--entry-bg);
+  background: var(--color-surface);
 }
 
 .wf-agent-thinking-menu__item.is-active {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  color: var(--color-accent);
   font-weight: 600;
 }
 
 .wf-agent-thinking-menu__item > svg {
   flex: 0 0 auto;
-  color: var(--accent);
+  color: var(--color-accent);
 }
 
 .wf-agent__file {
   display: none;
 }
 
-.wf-agent__tool {
+/* 输入条内图标按钮（附件/选择器）：与时间线工具卡 .wf-agent__tool 解耦，用 --icon 修饰类限定 */
+.wf-agent__tool.wf-agent__tool--icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--control-h-md);
+  height: var(--control-h-md);
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--radius-lg);
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.wf-agent__tool:hover:not(:disabled) {
-  background: var(--bg);
-  color: var(--text);
+.wf-agent__tool.wf-agent__tool--icon:hover:not(:disabled) {
+  background: var(--color-bg);
+  color: var(--color-text);
 }
 
-.wf-agent__tool:disabled {
+.wf-agent__tool.wf-agent__tool--icon:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -944,19 +945,19 @@ body.wf-moving .wf-agent__head {
 .wf-agent-tools__add.wf-agent-tools__add--compact {
   position: relative;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--control-h-md);
+  height: var(--control-h-md);
   padding: 0;
   border: 0;
-  border-radius: 9px;
+  border-radius: var(--radius-lg);
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   transition: background 0.12s ease, color 0.12s ease;
 }
 
 .wf-agent-tools__add.wf-agent-tools__add--compact:hover {
-  background: var(--bg);
-  color: var(--text);
+  background: var(--color-bg);
+  color: var(--color-text);
 }
 
 .wf-agent-tools__count {
@@ -966,8 +967,8 @@ body.wf-moving .wf-agent__head {
   min-width: 14px;
   height: 14px;
   padding: 0 3px;
-  border-radius: 999px;
-  background: var(--accent-strong);
+  border-radius: var(--radius-full);
+  background: var(--color-accent-strong);
   color: #fff;
   font-size: 9px;
   line-height: 14px;
@@ -978,14 +979,14 @@ body.wf-moving .wf-agent__head {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: var(--control-h-lg);
+  height: var(--control-h-lg);
   border: 0;
-  border-radius: 999px;
-  background: var(--accent-strong);
+  border-radius: var(--radius-full);
+  background: var(--color-accent-strong);
   color: #fff;
   cursor: pointer;
-  box-shadow: 0 4px 10px color-mix(in srgb, var(--accent) 30%, transparent);
+  box-shadow: 0 4px 10px color-mix(in srgb, var(--color-accent) 30%, transparent);
   transition: filter 0.12s ease, transform 0.12s ease;
 }
 

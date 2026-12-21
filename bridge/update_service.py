@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.1"
+APP_VERSION = "3.2.2"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.2":
+"""
+工作流 / Agent 列表页与原语组件全面统一：
+1、列表页换用 web/ui 原语：PageHeader（面包屑 + 标题 + 统计副文案）+ Toolbar 搜索框——纯前端过滤，命中名称或所属分组名（分组名命中整组保留），显示匹配数量
+2、加载态改 Skeleton 骨架屏；空态 / 错误态改 EmptyState（带「新建」/「重试」行动按钮）；分组折叠保留
+3、画布连线箭头修复：重新打开画布后连线仍带箭头（markerEnd 渲染层补齐、保存时剔除）
+4、弹层体系统一：新增 --color-scrim 遮罩令牌（浅色 55% / 深色 60%）；Confirm / Prompt / PromptOptimize / 设置弹窗、toast、浮动子窗口样式对齐设计令牌；设置弹窗头部按钮改 IconButton
+5、Agent 聊天面板附件按钮加图标变体样式
+""",
     "v3.2.1":
 """
 工作流页样式对齐 v3.2.0 设计系统：

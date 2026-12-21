@@ -835,14 +835,16 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
       >
         {type !== "start" ? <Handle type="target" position={Position.Left} /> : null}
         <div className="wf-node__head">
-          {iconPath && !iconFailed ? (
-            <img
-              className="wf-node__pluginicon"
-              src={localMediaUrl(iconPath)}
-              alt=""
-              onError={() => setIconFailed(true)}
-            />
-          ) : <Icon size={13} />}
+          <span className="wf-node__icon">
+            {iconPath && !iconFailed ? (
+              <img
+                className="wf-node__pluginicon"
+                src={localMediaUrl(iconPath)}
+                alt=""
+                onError={() => setIconFailed(true)}
+              />
+            ) : <Icon size={13} />}
+          </span>
           <span className="wf-node__label">{cardLabel}</span>
           {refMissing ? (
             <span className="wf-node__badge">{type === "plugin" ? "插件失效" : "引用失效"}</span>

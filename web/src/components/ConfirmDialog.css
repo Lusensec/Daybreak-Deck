@@ -2,26 +2,26 @@
 .confirm-mask {
   position: fixed;
   inset: 0;
-  z-index: 3200; /* 高于 PromptDialog(3000) 与设置模态(1000) */
+  z-index: var(--z-popover); /* 高于 PromptDialog(z-modal) 与设置模态(1000) */
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(12, 18, 28, 0.5);
-  backdrop-filter: blur(2px);
+  background: var(--color-scrim);
+  backdrop-filter: blur(4px);
   animation: confirm-fade 0.14s ease-out;
 }
 .confirm-dialog {
   width: min(440px, calc(100vw - 40px));
   padding: 18px 18px 14px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--panel);
-  color: var(--text);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.38);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-overlay);
   animation: confirm-pop 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.2);
 }
-.confirm-dialog.is-danger { border-color: color-mix(in srgb, var(--error) 55%, var(--border)); }
+.confirm-dialog.is-danger { border-color: color-mix(in srgb, var(--color-danger) 55%, var(--color-border)); }
 .confirm-dialog__head {
   display: flex;
   align-items: flex-start;
@@ -31,89 +31,94 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--control-h-md);
+  height: var(--control-h-md);
   flex: 0 0 auto;
-  border-radius: 10px;
-  background: var(--accent-lo);
-  color: var(--accent);
+  border-radius: var(--radius-lg);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent-text);
 }
 .confirm-dialog.is-danger .confirm-dialog__icon {
-  background: color-mix(in srgb, var(--error) 18%, transparent);
-  color: var(--error);
+  background: color-mix(in srgb, var(--color-danger) 18%, transparent);
+  color: var(--color-danger);
 }
 .confirm-dialog__title {
   flex: 1 1 auto;
   min-width: 0;
   padding-top: 5px;
-  font-size: 14.5px;
-  font-weight: 650;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
   line-height: 1.45;
 }
 .confirm-dialog__close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
   flex: 0 0 auto;
   border: none;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   cursor: pointer;
 }
-.confirm-dialog__close:hover { background: var(--heading-active); color: var(--text); }
+.confirm-dialog__close:hover { background: var(--color-surface-hover); color: var(--color-text); }
 .confirm-dialog__body {
   margin: 12px 0 0 42px;
-  font-size: 13px;
+  font-size: var(--text-sm);
   line-height: 1.7;
-  color: var(--muted);
+  color: var(--color-text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
 }
 .confirm-dialog__actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--space-4);
   margin-top: 18px;
 }
 .confirm-dialog__btn {
   min-width: 78px;
-  height: 32px;
+  height: var(--control-h-md);
   padding: 0 16px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--panel);
-  color: var(--text);
-  font-size: 13px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-sm);
   font-family: var(--font-ui);
   cursor: pointer;
-  transition: border-color 0.12s, background 0.12s, color 0.12s, filter 0.12s;
+  transition:
+    background var(--duration-normal) var(--ease-standard),
+    border-color var(--duration-normal) var(--ease-standard),
+    color var(--duration-normal) var(--ease-standard),
+    filter var(--duration-normal) var(--ease-standard);
 }
-.confirm-dialog__btn:hover { border-color: var(--accent); color: var(--accent); }
+.confirm-dialog__btn:hover { background: var(--color-surface-hover); }
+.confirm-dialog__btn:active:not(:disabled) { background: var(--color-surface-active); }
 .confirm-dialog__btn.primary {
-  border-color: var(--accent-strong);
-  background: var(--accent-strong);
-  color: #fff;
+  border-color: var(--color-accent-strong);
+  background: var(--color-accent-strong);
+  color: var(--color-on-accent);
 }
-.confirm-dialog__btn.primary:hover { filter: brightness(1.08); color: #fff; }
+.confirm-dialog__btn.primary:hover { filter: brightness(1.08); color: var(--color-on-accent); }
 .confirm-dialog__btn.danger {
-  border-color: var(--error-strong);
-  background: var(--error-strong);
-  color: #fff;
+  border-color: var(--color-danger-strong);
+  background: var(--color-danger-strong);
+  color: var(--color-on-danger);
 }
 .confirm-dialog__btn.danger:hover { filter: brightness(1.08); }
 /* 绿色附加动作（如「保存跳转」）：位于「放弃修改」右侧 */
 .confirm-dialog__btn.save {
-  border-color: var(--success);
-  background: var(--success);
-  color: #fff;
+  border-color: var(--color-success-strong);
+  background: var(--color-success-strong);
+  color: var(--color-on-accent);
 }
-.confirm-dialog__btn.save:hover { filter: brightness(1.12); color: #fff; }
+.confirm-dialog__btn.save:hover { filter: brightness(1.12); color: var(--color-on-accent); }
 .confirm-dialog__btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 @keyframes confirm-fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes confirm-pop {

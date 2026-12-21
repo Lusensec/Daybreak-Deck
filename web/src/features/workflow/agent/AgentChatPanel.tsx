@@ -1319,7 +1319,7 @@ const stopRidRef = useRef("");
               />
               <button
                 type="button"
-                className="wf-agent__tool"
+                className="wf-agent__tool wf-agent__tool--icon"
                 title="添加附件"
                 disabled={sending || uploading}
                 onClick={() => fileRef.current?.click()}

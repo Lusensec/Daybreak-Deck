@@ -8,7 +8,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -17,7 +17,7 @@ import { confirmOpen } from "../components/ConfirmDialog";
 import { PromptOptimizeDialog, type PromptOptimizeKind } from "../components/PromptOptimizeDialog";
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
-import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
+import { RUN_STATUS_LABEL, bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
 import type { Workflow, WorkflowGroup, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport, RunStatus } from "../features/workflow/store";
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
@@ -40,6 +40,7 @@ import {
 import { useSubagentStore } from "../features/workflow/subagents";
 import { useSettingsModal } from "../store/settingsModal";
 import { clampPanelOffset, clampPropsWidth, readWorkflowLayout, readWorkflowUiPrefs, updateWorkflowLayout, updateWorkflowUiPrefs } from "../features/workflow/uiPrefs";
+import { Button, EmptyState, PageHeader, SearchInput, Skeleton, Toolbar } from "../ui";
 import "./WorkflowPage.css";
 
 type FlowEdge = Edge;
@@ -77,6 +78,8 @@ function toFlowEdges(edges: Workflow["edges"]): FlowEdge[] {
     target: e.target,
     sourceHandle: e.sourceHandle ?? undefined,
     targetHandle: e.targetHandle ?? undefined,
+    // 箭头在渲染层补齐（保存时剔除）：重新打开画布后连线仍与新建时同样带箭头
+    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
   }));
 }
 
@@ -778,6 +781,8 @@ export function WorkflowListPage() {
   } | null>(null);
   // 分组（方案 B）：折叠状态 + 新建/重命名分组编辑器
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  /** 列表页搜索词（纯前端过滤：工作流名称 / 所属分组名） */
+  const [listQuery, setListQuery] = useState("");
   const [groupEditor, setGroupEditor] = useState<{ open: boolean; id: string; name: string; color: string }>(
     { open: false, id: "", name: "", color: "" });
 
@@ -916,6 +921,21 @@ export function WorkflowListPage() {
     },
   ].filter((s) => !s.isUngrouped || s.workflows.length > 0 || groups.length === 0);
 
+  /** 搜索过滤：命中工作流名称或分组名（分组名命中时整组保留），空分组不显示 */
+  const filteredSections = (() => {
+    const q = listQuery.trim().toLowerCase();
+    if (!q) return sections;
+    return sections
+      .map((s) => ({
+        ...s,
+        workflows: s.name.toLowerCase().includes(q)
+          ? s.workflows
+          : s.workflows.filter((w) => (w.name || "").toLowerCase().includes(q)),
+      }))
+      .filter((s) => s.workflows.length > 0);
+  })();
+  const startCreate = () => { setNewName("未命名工作流"); setCreating(true); };
+
   function renderWorkflowCard(item: WorkflowSummary) {
     const sched = schedules[item.id];
     return (
@@ -964,32 +984,84 @@ export function WorkflowListPage() {
   }
 
   return (
-    <div className="wf-page">
+    <div className="wf-page wf-page--list">
       <WorkflowTabBar />
-      <div className="wf-topbar">
-        <span className="wf-topbar__title"><GitBranch size={15} /> 工作流</span>
-        <div className="wf-topbar__spacer" />
-        <button className="wf-btn" onClick={() => setDocsOpen(true)}>
-          <FileText size={14} /> 工作流文档
-        </button>
-        <button className="wf-btn" onClick={() => setGroupEditor({ open: true, id: "", name: "", color: "" })}>
-          <Folder size={14} /> 新建分组
-        </button>
-        <button className="wf-btn primary" onClick={() => { setNewName("未命名工作流"); setCreating(true); }}>
-          <Plus size={14} /> 新建工作流
-        </button>
+      <div className="wf-list__head">
+        <PageHeader
+          breadcrumb={[
+            { label: "工作台", onClick: () => navigate("/") },
+            { label: "工作流" },
+          ]}
+          icon={<GitBranch size={18} />}
+          title="工作流"
+          description={`共 ${list.length} 个工作流${groups.length ? ` · ${groups.length} 个分组` : ""}`}
+          actions={
+            <>
+              <Button size="sm" variant="secondary" icon={<FileText size={14} />} onClick={() => setDocsOpen(true)}>
+                工作流文档
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Folder size={14} />}
+                onClick={() => setGroupEditor({ open: true, id: "", name: "", color: "" })}
+              >
+                新建分组
+              </Button>
+              <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={startCreate}>
+                新建工作流
+              </Button>
+            </>
+          }
+        />
+        <Toolbar
+          left={
+            <>
+              <SearchInput
+                value={listQuery}
+                onValueChange={setListQuery}
+                placeholder="搜索工作流名称或分组"
+                aria-label="搜索工作流"
+              />
+              {listQuery.trim() ? (
+                <span className="wf-list__count">
+                  匹配 {filteredSections.reduce((n, s) => n + s.workflows.length, 0)} 个
+                </span>
+              ) : null}
+            </>
+          }
+        />
       </div>
 
       <div className="wf-list">
         {loading && list.length === 0 ? (
-          <div className="wf-empty"><Loader2 size={16} className="spin" /> 加载工作流列表中…</div>
-        ) : list.length === 0 ? (
-          <div className="wf-empty">
-            <div>还没有工作流</div>
-            <div className="wf-empty__hint">点击右上角「新建工作流」，用节点画布编排跨步骤流程</div>
+          <div className="wf-list__skeleton">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} height={64} className="wf-list__skeleton-row" />
+            ))}
           </div>
+        ) : list.length === 0 ? (
+          <EmptyState
+            className="wf-list__empty"
+            icon={<GitBranch size={20} />}
+            title="还没有工作流"
+            description="用节点画布编排跨步骤流程，支持定时执行与运行记录。"
+            action={
+              <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={startCreate}>
+                新建工作流
+              </Button>
+            }
+          />
+        ) : filteredSections.length === 0 ? (
+          <EmptyState
+            className="wf-list__empty"
+            icon={<Search size={20} />}
+            title="没有匹配的工作流"
+            description={`未找到包含「${listQuery.trim()}」的工作流名称或分组。`}
+            action={<Button size="sm" variant="secondary" onClick={() => setListQuery("")}>清空搜索</Button>}
+          />
         ) : (
-          sections.map((s) => {
+          filteredSections.map((s) => {
             const isCollapsed = collapsed.has(s.id);
             const grp = groups.find((g) => g.id === s.id);
             return (
@@ -1389,6 +1461,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const stopRun = useWorkflowStore((s) => s.stopRun);
   const running = useWorkflowStore((s) => s.running);
   const runId = useWorkflowStore((s) => s.runId);
+  const runStatus = useWorkflowStore((s) => s.runStatus);
   const nodeStates = useWorkflowStore((s) => s.nodeStates);
   /** 工作流列表：工作流节点选择目标与目标失效提示共用 */
   const workflowList = useWorkflowStore((s) => s.list);
@@ -2256,10 +2329,46 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     ? str((menuNode.data as Record<string, unknown> | undefined)?.agent_id)
     : "";
 
+  /** 上下文头右侧的保存状态：只读展示，保存动作仍由底部工具栏触发 */
+  const saveStateTag = saving || saveState === "saving"
+    ? { tone: "busy", text: "保存中…" }
+    : saveState === "error"
+      ? { tone: "error", text: "保存失败" }
+      : dirty
+        ? { tone: "dirty", text: "未保存" }
+        : { tone: "saved", text: "已保存" };
+
   return (
     <ScopeVarsContext.Provider value={scopeVars}>
     <div className="wf-page">
       <WorkflowTabBar />
+
+      {/* 轻量上下文头：面包屑 + 名称 + 只读元信息（操作按钮统一留在底部工具栏） */}
+      <div className="wf-ctxbar">
+        <button
+          className="wf-ctxbar__back"
+          onClick={() => navigate("/workflows")}
+          title="返回工作流列表"
+        >
+          <ChevronLeft size={14} />
+          工作流
+        </button>
+        <span className="wf-ctxbar__divider" />
+        <GitBranch size={14} className="wf-ctxbar__kind" />
+        <span className="wf-ctxbar__name" title={workflow.name}>{workflow.name}</span>
+        <span className="wf-ctxbar__meta">{nodes.length} 个节点 · {edges.length} 条连线</span>
+        <span className="wf-ctxbar__spacer" />
+        <span className={`wf-save-state wf-save-state--${saveStateTag.tone}`}>{saveStateTag.text}</span>
+        {running ? (
+          <span className="wf-run-badge wf-run-badge--running">
+            <Loader2 size={10} className="spin" /> 运行中
+          </span>
+        ) : runStatus ? (
+          <span className={`wf-run-badge wf-run-badge--${runStatus}`}>
+            上次运行 · {RUN_STATUS_LABEL[runStatus] ?? runStatus}
+          </span>
+        ) : null}
+      </div>
 
       <div className="wf-editor">
         <div className="wf-canvas" ref={canvasRef}>
@@ -3207,6 +3316,7 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
       target: e.target,
       sourceHandle: e.sourceHandle ?? undefined,
       targetHandle: e.targetHandle ?? undefined,
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
     })),
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);

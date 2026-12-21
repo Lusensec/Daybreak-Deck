@@ -7,7 +7,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   Activity, ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown,
   ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, FileText, Folder, FolderOpen,
-  Globe, History, Layers, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Settings,
+  Globe, History, Layers, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Search, Settings,
   ShieldCheck, Sparkles, Square, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
 import { BridgeCommandError, sendCommand, subscribeEvent, uploadAgentFile, genId, apiUrl, bridgeToken, type AgentUploadFile } from "../services/ws";
@@ -43,6 +43,7 @@ import { useDetachStore } from "../features/floating/detachStore";
 import {
   useLiveRun, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
 } from "../features/agent/liveRun";
+import { Button, EmptyState, PageHeader, SearchInput, Skeleton, Toolbar } from "../ui";
 import "./WorkflowPage.css";
 import "./AgentsPage.css";
 
@@ -744,6 +745,8 @@ export function AgentListPage() {
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
+  /** 列表页搜索词（纯前端过滤：Agent 名称 / 所属分组名） */
+  const [listQuery, setListQuery] = useState("");
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -963,6 +966,21 @@ export function AgentListPage() {
     },
   ].filter((s) => !s.isUngrouped || s.agents.length > 0 || groups.length === 0);
 
+  /** 搜索过滤：命中 Agent 名称或分组名（分组名命中时整组保留），空分组不显示 */
+  const filteredSections = (() => {
+    const q = listQuery.trim().toLowerCase();
+    if (!q) return sections;
+    return sections
+      .map((s) => ({
+        ...s,
+        agents: s.name.toLowerCase().includes(q)
+          ? s.agents
+          : s.agents.filter((a) => (a.name || "").toLowerCase().includes(q)),
+      }))
+      .filter((s) => s.agents.length > 0);
+  })();
+  const startCreate = () => { setNewName(""); setCreating(true); };
+
   function renderAgentCard(item: AgentSummary) {
     return (
       <div className="wf-card" key={item.id}>
@@ -1010,40 +1028,103 @@ export function AgentListPage() {
   }
 
   return (
-    <div className="wf-page">
+    <div className="wf-page wf-page--list">
       {/* 子窗口（?float=1）为 Agent 专属窗口：标签栏切走 = 再开一个窗口，纯干扰，不渲染 */}
       {new URLSearchParams(window.location.search).has("float") ? null : <AgentTabBar />}
-      <div className="wf-topbar">
-        <span className="wf-topbar__title"><Bot size={15} /> Agent</span>
-        <div className="wf-topbar__spacer" />
-        <button className="wf-btn" onClick={() => void load()} disabled={loading}>
-          <RefreshCw size={14} className={loading ? "spin" : ""} /> 刷新
-        </button>
-        <button className="wf-btn" onClick={() => setGroupEditor({ open: true, id: "", name: "", color: "" })}>
-          <Folder size={14} /> 新建分组
-        </button>
-        <button className="wf-btn primary" onClick={() => { setNewName(""); setCreating(true); }}>
-          <Plus size={14} /> 新建 Agent
-        </button>
+      <div className="wf-list__head">
+        <PageHeader
+          breadcrumb={[
+            { label: "工作台", onClick: () => navigate("/") },
+            { label: "Agent" },
+          ]}
+          icon={<Bot size={18} />}
+          title="Agent"
+          description={`共 ${agents.length} 个 Agent${groups.length ? ` · ${groups.length} 个分组` : ""}`}
+          actions={
+            <>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<RefreshCw size={14} />}
+                loading={loading}
+                onClick={() => void load()}
+              >
+                刷新
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<Folder size={14} />}
+                onClick={() => setGroupEditor({ open: true, id: "", name: "", color: "" })}
+              >
+                新建分组
+              </Button>
+              <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={startCreate}>
+                新建 Agent
+              </Button>
+            </>
+          }
+        />
+        <Toolbar
+          left={
+            <>
+              <SearchInput
+                value={listQuery}
+                onValueChange={setListQuery}
+                placeholder="搜索 Agent 名称或分组"
+                aria-label="搜索 Agent"
+              />
+              {listQuery.trim() ? (
+                <span className="wf-list__count">
+                  匹配 {filteredSections.reduce((n, s) => n + s.agents.length, 0)} 个
+                </span>
+              ) : null}
+            </>
+          }
+        />
       </div>
 
       <div className="wf-list">
         {loading && agents.length === 0 ? (
-          <div className="wf-empty"><Loader2 size={16} className="spin" /> 加载 Agent 列表中…</div>
+          <div className="wf-list__skeleton">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <Skeleton key={i} height={64} className="wf-list__skeleton-row" />
+            ))}
+          </div>
         ) : error ? (
-          <div className="wf-empty">
-            <div>{error}</div>
-            <div className="wf-empty__hint">请确认桥接服务已启动</div>
-          </div>
+          <EmptyState
+            className="wf-list__empty"
+            icon={<XCircle size={20} />}
+            title="加载 Agent 列表失败"
+            description={error}
+            action={
+              <Button size="sm" variant="secondary" icon={<RefreshCw size={14} />} onClick={() => void load()}>
+                重试
+              </Button>
+            }
+          />
         ) : agents.length === 0 ? (
-          <div className="wf-empty">
-            <div>还没有 Agent</div>
-            <div className="wf-empty__hint">
-              点击右上角「新建 Agent」，定义系统提示词、工具、技能与知识库；工作流 Agent 节点可直接绑定复用
-            </div>
-          </div>
+          <EmptyState
+            className="wf-list__empty"
+            icon={<Bot size={20} />}
+            title="还没有 Agent"
+            description="定义系统提示词、工具、技能与知识库；工作流 Agent 节点可直接绑定复用。"
+            action={
+              <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={startCreate}>
+                新建 Agent
+              </Button>
+            }
+          />
+        ) : filteredSections.length === 0 ? (
+          <EmptyState
+            className="wf-list__empty"
+            icon={<Search size={20} />}
+            title="没有匹配的 Agent"
+            description={`未找到包含「${listQuery.trim()}」的 Agent 名称或分组。`}
+            action={<Button size="sm" variant="secondary" onClick={() => setListQuery("")}>清空搜索</Button>}
+          />
         ) : (
-          sections.map((s) => {
+          filteredSections.map((s) => {
             const isCollapsed = collapsed.has(s.id);
             const grp = groups.find((g) => g.id === s.id);
             return (

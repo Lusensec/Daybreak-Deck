@@ -20,7 +20,7 @@ import { confirmOpen } from "./ConfirmDialog";
 import { useDraggable } from "../hooks/useDraggable";
 import { useResize } from "../hooks/useResize";
 import { useFocusTrap } from "../hooks/useFocusTrap";
-import { SearchInput } from "../ui";
+import { SearchInput, IconButton } from "../ui";
 import "./SettingsModal.css";
 
 export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "memory" | "browser" | "update";
@@ -1385,17 +1385,15 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           title={fs ? "双击 退出全屏" : "按住拖拽 / 双击 全屏"}>
           <h2 className="settings-modal__title" id="settings-modal-title">工作台设置</h2>
           <span className="settings-modal__head-btns">
-            <button
-              className="settings-modal__full"
-              title={fs ? "退出全屏" : "全屏"}
-              aria-label={fs ? "退出全屏" : "全屏"}
+            <IconButton
+              label={fs ? "退出全屏" : "全屏"}
               onClick={() => setFs((v) => !v)}
             >
               {fs ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            </button>
-            <button className="settings-modal__close" onClick={onClose} title="关闭 (Esc)" aria-label="关闭">
+            </IconButton>
+            <IconButton label="关闭 (Esc)" onClick={onClose}>
               <X size={16} />
-            </button>
+            </IconButton>
           </span>
         </header>
 

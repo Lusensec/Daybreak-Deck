@@ -9,12 +9,12 @@
   gap: 7px;
   padding: 7px 12px;
   pointer-events: none;
-  background: var(--panel, #171a20);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-  font-size: 13px;
-  color: var(--text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-16);
+  font-size: var(--text-sm);
+  color: var(--color-text);
   white-space: nowrap;
 }
 .float-ghost__dot {
@@ -25,12 +25,12 @@
 }
 .float-ghost--detach {
   border-style: dashed;
-  border-color: var(--accent);
+  border-color: var(--color-accent);
 }
 .float-ghost--detach em {
   font-style: normal;
-  font-size: 11px;
-  color: var(--accent);
+  font-size: var(--text-2xs);
+  color: var(--color-accent);
 }
 
 /* 子窗口容器 */
@@ -38,10 +38,10 @@
   position: fixed;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 22px 56px rgba(0, 0, 0, 0.5);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-overlay);
   overflow: hidden;
 }
 
@@ -51,8 +51,8 @@
   gap: 9px;
   padding: 0 14px;
   height: var(--top-row-h);  /* 与主窗口菜单栏同行高（--top-row-h，38px），垂直居中 */
-  border-bottom: 1px solid var(--border);
-  background: var(--panel, rgba(255, 255, 255, 0.02));
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
   cursor: move;
   user-select: none;
   touch-action: none;
@@ -65,9 +65,9 @@
   flex: 0 0 auto;
 }
 .float-window__title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  color: var(--color-text);
   flex: 1 1 auto;
   white-space: nowrap;
   overflow: hidden;
@@ -77,19 +77,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-dim, #8a919e);
+  color: var(--color-text-tertiary);
   cursor: pointer;
   flex: 0 0 auto;
 }
 .float-window__close:hover {
-  color: var(--text);
-  border-color: var(--border);
-  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-text);
+  border-color: var(--color-border);
+  background: var(--color-surface-hover);
 }
 
 /* 最小化按钮（–）：规格同关闭按钮，排在其左侧；仅原生 FloatShell 使用 */
@@ -97,19 +97,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-dim, #8a919e);
+  color: var(--color-text-tertiary);
   cursor: pointer;
   flex: 0 0 auto;
 }
 .float-window__min:hover {
-  color: var(--text);
-  border-color: var(--border);
-  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-text);
+  border-color: var(--color-border);
+  background: var(--color-surface-hover);
 }
 
 /* 全屏按钮（⛶）：样式同关闭按钮，排在它左侧 */
@@ -117,19 +117,19 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
+  width: var(--control-h-sm);
+  height: var(--control-h-sm);
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
   background: transparent;
-  color: var(--text-dim, #8a919e);
+  color: var(--color-text-tertiary);
   cursor: pointer;
   flex: 0 0 auto;
 }
 .float-window__full:hover {
-  color: var(--accent, #f5a623);
-  border-color: var(--border);
-  background: rgba(255, 255, 255, 0.05);
+  color: var(--color-accent);
+  border-color: var(--color-border);
+  background: var(--color-surface-hover);
 }
 
 /* 全屏态：铺满视口，直角更贴近「窗口最大化」观感 */
@@ -155,7 +155,7 @@
 .nav-link--detached,
 .dynamic-menu__btn--detached {
   opacity: 0.55;
-  outline: 1px dashed var(--accent);
+  outline: 1px dashed var(--color-accent);
   outline-offset: 1px;
 }
 /* 「已脱离」角标（顶栏菜单按钮内联小字） */
@@ -165,14 +165,14 @@
   font-size: 10px;
   font-style: normal;
   border-radius: 4px;
-  border: 1px solid var(--accent);
-  color: var(--accent);
+  border: 1px solid var(--color-accent);
+  color: var(--color-accent);
   vertical-align: 1px;
 }
 /* 拖拽时的「插入位」高亮（沿用旧 HTML5 drop-target 语义） */
 .nav-link--drop-target,
 .dynamic-menu__btn--drop-target {
-  outline: 2px dashed var(--accent);
+  outline: 2px dashed var(--color-accent);
   outline-offset: 2px;
 }
 
@@ -182,7 +182,7 @@
   inset: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--color-bg);
   overflow: hidden;
 }
 .float-shell__head {
@@ -191,8 +191,8 @@
   gap: 9px;
   padding: 0 14px;
   height: var(--top-row-h);  /* 与主窗口菜单栏同行高（--top-row-h，38px），垂直居中 */
-  border-bottom: 1px solid var(--border);
-  background: var(--panel, rgba(255, 255, 255, 0.02));
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
   cursor: move;
   user-select: none;
   touch-action: none;
@@ -229,12 +229,12 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #fff;
-  color: #666;
+  background: var(--color-surface);
+  color: var(--color-text-tertiary);
 }
 .float-shell__browser-hint {
-  font-size: 13px;
-  color: #8a8f98;
+  font-size: var(--text-sm);
+  color: var(--color-text-tertiary);
 }
 .float-shell__frame {
   flex: 1 1 auto;
@@ -242,7 +242,7 @@
   height: 100%;
   min-height: 0;
   border: 0;
-  background: #fff;
+  background: var(--color-surface);
   display: block;
 }
 /* 边缘/角落拉伸手柄：透明热区，几何与主窗口 .win-edge--* 一致（光标由内联 style 提供） */
@@ -263,6 +263,6 @@
 .nav-bar-row__btn--detached,
 .browser-tab--detached .nav-bar-row__btn {
   opacity: 0.55;
-  outline: 1px dashed var(--accent);
+  outline: 1px dashed var(--color-accent);
   outline-offset: 1px;
 }

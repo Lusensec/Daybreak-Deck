@@ -186,6 +186,9 @@
   --focus-ring-offset: 2px;
   --color-focus: var(--color-accent);
 
+  /* ===== 遮罩（模态/确认/提示弹层的 scrim） ===== */
+  --color-scrim: rgb(8 10 14 / 55%);
+
   /* ===== 结构尺寸 ===== */
   --top-row-h: 40px;
   --sidebar-w: 240px;
@@ -287,6 +290,7 @@
   --shadow-16: 0 8px 16px rgb(0 0 0 / 44%), 0 0 2px rgb(0 0 0 / 28%);
   --shadow-28: 0 14px 28px rgb(0 0 0 / 48%), 0 0 8px rgb(0 0 0 / 28%);
   --shadow-overlay: 0 24px 56px rgb(0 0 0 / 56%);
+  --color-scrim: rgb(0 0 0 / 60%);
 
   /* ===== 命令行 ===== */
   --console-bg: #141414;
