@@ -1065,6 +1065,25 @@ def test_agent_browser_upload_file_branch(iso_root, monkeypatch):
     assert "file input" in out["note"]
 
 
+def test_agent_browser_set_clipboard_branch(iso_root, monkeypatch):
+    """browser_set_clipboard：透传 text/html/focus/paste 到 browser_automation.set_clipboard。"""
+    captured: dict = {}
+
+    def _fake_sc(tab_id, text="", html="", focus_selector="", paste=True,
+                 timeout=30, cancel_event=None):
+        captured.update(text=text, html=html, focus=focus_selector, paste=paste)
+        return {"ok": True, "pasted": paste}
+
+    monkeypatch.setattr(agent_service.browser_automation, "set_clipboard", _fake_sc)
+    ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
+    out = agent_service._run_browser_tool(
+        "browser_set_clipboard",
+        {"text": "hi", "html": "<b>hi</b>", "focus_selector": "#box", "paste": True},
+        30000, None, "tab-1", ctx)
+    assert captured == {"text": "hi", "html": "<b>hi</b>", "focus": "#box", "paste": True}
+    assert out["ok"] is True and out["pasted"] is True
+
+
 def test_screenshot_image_part_compresses_or_none(iso_root, monkeypatch):
     """_screenshot_image_part：真实 PNG → 压缩 JPEG data-url；文件缺失 → None。"""
     from PIL import Image

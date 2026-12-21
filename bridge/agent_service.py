@@ -244,6 +244,24 @@ _BROWSER_TOOLS = {
         },
         "required": ["selector", "path"],
     },
+    "browser_set_clipboard": {
+        "description": "把内容写入系统剪贴板（纯文本 + 富文本 HTML）并模拟 Ctrl+V 粘贴到目标元素，"
+                       "通用覆盖富文本编辑器 / contenteditable 等「无法直接赋值」的输入场景，"
+                       "不依赖特定编辑器（只需目标支持粘贴）",
+        "properties": {
+            "text": {"type": "string",
+                     "description": "要粘贴的纯文本（作为 CF_UNICODETEXT 回退）"},
+            "html": {"type": "string",
+                     "description": "要粘贴的富文本 HTML 片段（写入 CF_HTML；不传则只纯文本）"},
+            "focus_selector": {"type": "string",
+                               "description": "粘贴前聚焦/点击的元素选择器（contenteditable 需先聚焦）"},
+            "paste": {"type": "boolean", "default": True,
+                      "description": "是否在写入剪贴板后模拟 Ctrl+V 粘贴"},
+            "timeout": {"type": "number", "default": 30,
+                        "description": "最长等待秒数，默认 30，上限 120"},
+        },
+        "required": [],
+    },
 }
 
 
@@ -1689,6 +1707,19 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         out["note"] = ("文件已注入该 file input 并触发 change；"
                        "若页面未反应，可能选择器未指向真正的 <input type=file>，"
                        "或用 browser_screenshot 观察后调整 selector 重试")
+        return out
+    if browser_name == "browser_set_clipboard":
+        timeout = _light_browser_timeout(args, remaining)
+        text = str(args.get("text") or "")
+        html = str(args.get("html") or "")
+        focus_selector = str(args.get("focus_selector") or "")
+        paste = bool(args.get("paste", True))
+        out = browser_automation.set_clipboard(
+            tab_id, text=text, html=html, focus_selector=focus_selector,
+            paste=paste, timeout=timeout, cancel_event=cancel_event)
+        out["note"] = ("内容已写入系统剪贴板"
+                       + ("并模拟 Ctrl+V 粘贴" if paste else "（未粘贴，仅写入剪贴板）")
+                       + "；若富文本未生效，用 browser_screenshot 观察或改用 browser_input")
         return out
     raise RuntimeError(f"未知浏览器工具：{browser_name}")
 

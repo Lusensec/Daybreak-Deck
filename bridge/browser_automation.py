@@ -942,6 +942,126 @@ def upload_file(
                      f"（CDP 失败原因：{cdp_error}）")}
 
 
+# ---------------------------------------------------------------- 剪贴板注入
+def _build_cf_html_block(html: str, plain: str) -> bytes:
+    """构造 Windows 富文本剪贴板 CF_HTML 数据块（HTML Format）。
+
+    布局（小端）：[4B 头长][HTML 头][HTML 内容][NUL][纯文本回退][NUL NUL]。
+    """
+    import struct
+    header = b"HTML\0\0\0"
+    header += b"Context: 000000e7\0"
+    header += b"Start HTML Tag: HTML\0"
+    header += b"\0"
+    body = html.encode("utf-8") + b"\0" + (plain or "").encode("utf-8") + b"\0\0"
+    return struct.pack("<I", len(header)) + header + body
+
+
+def _win_write_clipboard(text: str, html: str) -> None:
+    """把 text（纯文本）+ html（富文本）写进 Windows 系统剪贴板（Win32 API）。
+
+    不走 navigator.clipboard（自动化无用户手势会被拒），直接系统级写入，
+    使后续 Ctrl+V 粘贴能取到纯文本与富文本两种格式。
+    """
+    import ctypes
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalAlloc.restype = ctypes.c_void_p
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    user32.SetClipboardData.restype = ctypes.c_void_p
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    user32.RegisterClipboardFormatW.restype = ctypes.c_int
+
+    GMEM_MOVEABLE = 0x0002
+    CF_UNICODETEXT = 13
+
+    if not user32.OpenClipboard(0):
+        raise BrowserAutomationError(
+            "CLIPBOARD_OPEN_FAILED", "无法打开系统剪贴板（可能被其他程序占用）")
+    try:
+        user32.EmptyClipboard()
+        if html:
+            block = _build_cf_html_block(html, text)
+            h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(block))
+            if not h:
+                raise BrowserAutomationError("CLIPBOARD_ALLOC_FAILED", "剪贴板内存分配失败")
+            ctypes.memmove(h, block, len(block))
+            fmt = user32.RegisterClipboardFormatW("HTML Format")
+            if fmt and user32.SetClipboardData(fmt, h) is None:
+                kernel32.GlobalFree(h)
+                raise BrowserAutomationError("CLIPBOARD_SET_FAILED", "写入 HTML 剪贴板失败")
+        if text:
+            wbytes = text.encode("utf-16-le") + b"\x00\x00"
+            h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(wbytes))
+            if not h:
+                raise BrowserAutomationError("CLIPBOARD_ALLOC_FAILED", "剪贴板内存分配失败")
+            ctypes.memmove(h, wbytes, len(wbytes))
+            if user32.SetClipboardData(CF_UNICODETEXT, h) is None:
+                kernel32.GlobalFree(h)
+                raise BrowserAutomationError("CLIPBOARD_SET_FAILED", "写入文本剪贴板失败")
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard(
+    tab_id: str,
+    text: str = "",
+    html: str = "",
+    focus_selector: str = "",
+    paste: bool = True,
+    timeout: float = 30,
+    cancel_event=None,
+) -> dict:
+    """把内容写入系统剪贴板（纯文本 + 富文本 HTML）并模拟 Ctrl+V 粘贴。
+
+    通用富文本注入：不依赖特定编辑器，只要目标支持粘贴即可。
+      - text：写入 CF_UNICODETEXT（纯文本回退）
+      - html：写入 CF_HTML（富文本；不传则只写纯文本）
+      - focus_selector：粘贴前聚焦/点击该元素（CSS 选择器）
+      - paste：True 时用 CDP Input.dispatchKeyEvent 模拟 Ctrl+V
+    """
+    _require_supported()
+    _ms(timeout)
+    _cancelled(cancel_event, tab_id)
+    text = str(text or "")
+    html = str(html or "")
+    if not text and not html:
+        raise BrowserAutomationError("CLIPBOARD_EMPTY", "text 与 html 均为空")
+
+    # 1) Win32 写系统剪贴板
+    _win_write_clipboard(text, html)
+
+    deadline = time.monotonic() + float(timeout)
+    def _left() -> float:
+        return max(1.0, deadline - time.monotonic())
+
+    # 2) 可选：聚焦目标元素（contenteditable 需先 focus 才能收到粘贴）
+    if focus_selector:
+        focus_script = (
+            "(() => { const el = document.querySelector("
+            + _js_literal(focus_selector) + "); "
+            "if (el) { el.focus(); if (el.click) try { el.click(); } catch (e) {} } "
+            "return !!el; })()"
+        )
+        eval_js(tab_id, focus_script, timeout=_left())
+
+    # 3) 模拟 Ctrl+V（CDP 真实按键，页面执行真实粘贴，从剪贴板取富文本/文本）
+    did_paste = False
+    if paste:
+        call_cdp(tab_id, "Input.dispatchKeyEvent", {
+            "type": "keyDown", "modifiers": 2, "key": "v", "code": "KeyV",
+            "windowsVirtualKeyCode": 86, "nativeVirtualKeyCode": 86,
+        }, timeout=_left(), cancel_event=cancel_event)
+        call_cdp(tab_id, "Input.dispatchKeyEvent", {
+            "type": "keyUp", "modifiers": 2, "key": "v", "code": "KeyV",
+            "windowsVirtualKeyCode": 86, "nativeVirtualKeyCode": 86,
+        }, timeout=_left(), cancel_event=cancel_event)
+        did_paste = True
+
+    return {"ok": True, "pasted": did_paste,
+            "text_bytes": len(text.encode("utf-8")), "html_bytes": len(html.encode("utf-8"))}
+
+
 def screenshot(
     tab_id: str, path: str, timeout: float = 30, full_page: bool = True,
     cancel_event=None,

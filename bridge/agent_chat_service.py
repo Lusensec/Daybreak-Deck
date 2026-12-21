@@ -525,12 +525,13 @@ def _filter_tools(tools: list, readonly: bool) -> list:
 
 # ---------------------------------------------------------------- 调试上下文
 def _debug_session_id(context: dict) -> str:
-    wid = str(context.get("workflow_id") or "").strip()
-    nid = str(context.get("node_id") or "").strip()
-    if not wid or not nid:
-        return _MAIN_SESSION
-    sid = f"debug-{wid}-{nid}"
-    return sid[:_MAX_SESSION_ID]
+    """调试上下文不再单开 `debug-` 会话：统一落到主会话 main。
+
+    节点调试、直接聊天、工作流节点运行共用同一份上下文（同一 Agent 一条 main）；
+    context 仅用于给 LLM 注入"当前在调试某工作流/节点"的系统提示词（_context_text），
+    不影响会话归属。历史 debug-*.json 不再产生（存量文件按约定丢弃不管）。
+    """
+    return _MAIN_SESSION
 
 
 def _context_text(context) -> str:

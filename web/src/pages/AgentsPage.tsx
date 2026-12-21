@@ -606,6 +606,7 @@ const BROWSER_TOOLS = [
   { name: "browser_screenshot", label: "页面截图", desc: "browser_screenshot" },
   { name: "browser_pick", label: "选取元素", desc: "browser_pick 枚举视口内可点击元素（编号+坐标），选择器写不出时用它定位" },
   { name: "browser_upload_file", label: "上传文件", desc: "browser_upload_file 向 <input type=file>（可隐藏，不依赖上传按钮）注入本地文件" },
+  { name: "browser_set_clipboard", label: "剪贴板注入", desc: "browser_set_clipboard 写入剪贴板（纯文本/富文本 HTML）并模拟 Ctrl+V 粘贴，通用注入富文本编辑器" },
 ];
 
 function errText(e: unknown): string {
@@ -1246,10 +1247,8 @@ export function AgentDetailPage() {
   // 已脱离占位（AgentDetailGate），档案编辑与对话在本窗正常生效，无双写冲突
   const isFloatWindow = query.get("float") === "1";
 
-  // 会话 ID 由 URL 调试参数决定默认值，切换历史会话时直接覆盖
-  const [sessionId, setSessionId] = useState(
-    () => (debugWorkflow && debugNode ? `debug-${debugWorkflow}-${debugNode}` : "main"),
-  );
+  // 会话默认 main：节点调试也进主会话（与直接聊天、节点运行共用同一上下文）
+  const [sessionId, setSessionId] = useState("main");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   // 对话区左上角标题跟随当前会话名（历史列表同源）；空则回落「对话 / 节点调试对话」
@@ -1344,7 +1343,8 @@ export function AgentDetailPage() {
   const closeUsage = useCallback(() => setUsageOpen(false), []);
 
   useEffect(() => {
-    setSessionId(debugWorkflow && debugNode ? `debug-${debugWorkflow}-${debugNode}` : "main");
+    // 调试模式也统一到主会话（main）：切换调试目标时回到 main，让上下文连续
+    setSessionId("main");
   }, [debugWorkflow, debugNode]);
 
   // 切换会话时清除旧会话残留的错误条，避免跨会话误显
@@ -3528,7 +3528,7 @@ export function AgentDetailPage() {
         <div className="agents-detail__config" style={{ width: configWidth }}>
           {debugMode ? (
             <div className="agents-debug-banner">
-              正在调试工作流「{debugWorkflowName || "未命名工作流"}」的 Agent 节点，使用独立调试会话；消息不会写入主会话。
+              正在调试工作流「{debugWorkflowName || "未命名工作流"}」的 Agent 节点，消息进入该 Agent 主会话；节点运行时复用同一上下文。
               <Link className="agents-debug-banner__link" to={`/workflows/${encodeURIComponent(debugWorkflow)}`}>
                 <WorkflowIcon size={12} /> 返回工作流
               </Link>
@@ -4400,7 +4400,7 @@ export function AgentDetailPage() {
                 </div>
                 <p>
                   {debugMode
-                    ? "当前对话使用独立调试会话，消息会带上工作流与节点上下文，不会污染主会话。"
+                    ? "调试消息进入该 Agent 的主会话，会带上工作流与节点上下文；节点运行时复用同一上下文（同一 Agent 一条主会话）。"
                     : "配置会保存到 Agent 定义库，主会话跨页面保留；工作流 Agent 节点绑定后运行时复用同一套配置。"}
                 </p>
               </div>

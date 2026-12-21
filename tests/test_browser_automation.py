@@ -449,6 +449,55 @@ def test_upload_file_both_paths_fail_reports_both(monkeypatch, tmp_path):
     assert "CDP" in e.value.message and "JS" in e.value.message
 
 
+def test_set_clipboard_cdp_paste_sequence(monkeypatch):
+    """set_clipboard：写剪贴板（Win32）→ 可选聚焦 → CDP Ctrl+V（keyDown+keyUp）。"""
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    written = {}
+    monkeypatch.setattr(ba, "_win_write_clipboard",
+                        lambda text, html: written.update(text=text, html=html))
+    monkeypatch.setattr(ba, "eval_js", lambda *_a, **_kw: True)
+    calls = []
+
+    def _cdp(tab_id, method, params=None, timeout=30, cancel_event=None):
+        calls.append(method)
+        return {}
+
+    monkeypatch.setattr(ba, "call_cdp", _cdp)
+    out = ba.set_clipboard("t1", text="hi", html="<b>hi</b>",
+                           focus_selector="#box", paste=True, timeout=5)
+    assert written["text"] == "hi" and written["html"] == "<b>hi</b>"
+    assert out["ok"] is True and out["pasted"] is True
+    assert calls == ["Input.dispatchKeyEvent", "Input.dispatchKeyEvent"]
+
+
+def test_set_clipboard_no_paste_skips_cdp(monkeypatch):
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    monkeypatch.setattr(ba, "_win_write_clipboard", lambda *_a, **_kw: None)
+    calls = []
+    monkeypatch.setattr(ba, "call_cdp", lambda *a, **k: calls.append(a[1]))
+    out = ba.set_clipboard("t1", text="x", paste=False, timeout=5)
+    assert out["pasted"] is False and calls == []
+
+
+def test_set_clipboard_empty_raises(monkeypatch):
+    monkeypatch.setattr(ba, "_require_supported", lambda: None)
+    with pytest.raises(ba.BrowserAutomationError) as e:
+        ba.set_clipboard("t1", text="", html="", timeout=5)
+    assert e.value.code == "CLIPBOARD_EMPTY"
+
+
+def test_build_cf_html_block_layout():
+    """CF_HTML 块：首 4B 小端 = 头长，头含 HTML/Context/StartHTMLTag。"""
+    block = ba._build_cf_html_block("<p>hi</p>", "hi")
+    import struct
+    header_len = struct.unpack_from("<I", block, 0)[0]
+    header = block[4:4 + header_len]
+    assert header.startswith(b"HTML\0\0\0")
+    assert b"Context: 000000e7" in header
+    assert b"Start HTML Tag: HTML" in header
+    assert b"<p>hi</p>" in block
+
+
 def test_wait_element_cancel_event_raises_immediately(monkeypatch):
     monkeypatch.setattr(ba, "_require_supported", lambda: None)
     monkeypatch.setattr(ba, "eval_js", lambda *_a, **_kw: None)

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.5"
+APP_VERSION = "3.2.6"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.6":
+"""
+新增 browser_set_clipboard 剪贴板注入工具 + 调试会话归一：
+1、Agent 浏览器工具新增 browser_set_clipboard：经 Win32 剪贴板 API（CF_UNICODETEXT 纯文本 + CF_HTML 富文本格式块）写入系统剪贴板，再模拟 Ctrl+V 粘贴到目标元素——通用覆盖富文本编辑器 / contenteditable 等「无法直接赋值」的输入场景，不依赖特定编辑器
+2、参数：text（纯文本）/ html（富文本片段，可缺省）/ focus_selector（粘贴前聚焦，contenteditable 需先聚焦）/ paste（默认 true；false 则仅写剪贴板不粘贴）/ timeout（默认 30s，上限 120s）
+3、Agent 调试上下文归一：节点调试 / 直接聊天 / 工作流节点运行共用同一 main 会话（不再单开 debug-* 会话）；context 仅用于注入「当前在调试某工作流/节点」的系统提示词
+4、前端节点 schema（nodeSchema.generated.ts）与 Agent 页工具展示同步更新
+""",
     "v3.2.5":
 """
 PageHeader 新增 center 中间插槽，列表页搜索并入标题行：

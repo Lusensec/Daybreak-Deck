@@ -51,6 +51,7 @@ NODE_SCHEMA: list[dict] = [
                 "browser:browser_open", "browser:browser_wait", "browser:browser_click",
                 "browser:browser_input", "browser:browser_extract", "browser:browser_js",
                 "browser:browser_screenshot", "browser:browser_upload_file",
+                "browser:browser_set_clipboard",
             ],
             "knowledge": [], "knowledge_bases": [], "skills": [], "workspace": "",
         },

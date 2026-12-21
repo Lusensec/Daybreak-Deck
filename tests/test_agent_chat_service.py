@@ -283,7 +283,7 @@ def test_chat_rejects_too_many_attachments(profile, monkeypatch):
     assert ei.value.code == "AGENT_CHAT_ATTACHMENT_INVALID"
 
 
-def test_debug_context_uses_separate_session(profile, monkeypatch, iso_root):
+def test_debug_context_shares_main_session(profile, monkeypatch, iso_root):
     calls: list = []
     _fake_run(monkeypatch, calls, "调试回复")
 
@@ -296,18 +296,20 @@ def test_debug_context_uses_separate_session(profile, monkeypatch, iso_root):
         "edges": [],
     }, ensure_ascii=False), encoding="utf-8")
 
+    # 调试上下文不再单开会话：统一落 main（同一 Agent 一条上下文）
     result = agent_chat_service.chat(
         profile["id"], "帮我调试", context={"workflow_id": "wf1", "node_id": "n1"})
 
-    assert result["session_id"] == "debug-wf1-n1"
+    assert result["session_id"] == "main"
+    # 系统提示词仍注入调试上下文（工作流名 + 节点任务提示词）
     system_prompt = calls[-1]["data"]["system_prompt"]
     assert "客服流程" in system_prompt
     assert "回答用户问题" in system_prompt
 
+    # 调试消息进主会话，不产生独立 debug- 文件
     main_session = agent_chat_service.get_session(profile["id"])
-    assert main_session["messages"] == []
-    debug_session = agent_chat_service.get_session(profile["id"], "debug-wf1-n1")
-    assert len(debug_session["messages"]) == 2
+    assert len(main_session["messages"]) == 2
+    assert not (agent_profile_service.sessions_dir(profile["id"]) / "debug-wf1-n1.json").exists()
 
 
 def test_reset_session(profile, monkeypatch):
