@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.2.1"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.1":
+"""
+工作流页样式对齐 v3.2.0 设计系统：
+1、WorkflowPage.css 整体迁移到语义令牌（--color-accent / --color-muted / --shadow-2/8 / --focus-ring-* 等），弃用旧硬编码色值——顶栏/按钮/卡片/选择器/分组栏视觉与新版全站一致
+2、补 focus-visible 焦点环（搜索框/新建输入框）、统一字号与圆角阶梯（12/8/6px）
+""",
     "v3.2.0":
 """
 UI 大改版（设计系统重建 + 组件库 + 命令面板）：
