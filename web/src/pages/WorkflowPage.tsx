@@ -40,7 +40,7 @@ import {
 import { useSubagentStore } from "../features/workflow/subagents";
 import { useSettingsModal } from "../store/settingsModal";
 import { clampPanelOffset, clampPropsWidth, readWorkflowLayout, readWorkflowUiPrefs, updateWorkflowLayout, updateWorkflowUiPrefs } from "../features/workflow/uiPrefs";
-import { Button, EmptyState, PageHeader, SearchInput, Skeleton, Toolbar } from "../ui";
+import { Button, EmptyState, PageHeader, SearchInput, Skeleton } from "../ui";
 import "./WorkflowPage.css";
 
 type FlowEdge = Edge;
@@ -995,6 +995,21 @@ export function WorkflowListPage() {
           icon={<GitBranch size={18} />}
           title="工作流"
           description={`共 ${list.length} 个工作流${groups.length ? ` · ${groups.length} 个分组` : ""}`}
+          center={
+            <>
+              <SearchInput
+                value={listQuery}
+                onValueChange={setListQuery}
+                placeholder="搜索工作流名称或分组"
+                aria-label="搜索工作流"
+              />
+              {listQuery.trim() ? (
+                <span className="wf-list__count">
+                  匹配 {filteredSections.reduce((n, s) => n + s.workflows.length, 0)} 个
+                </span>
+              ) : null}
+            </>
+          }
           actions={
             <>
               <Button size="sm" variant="secondary" icon={<FileText size={14} />} onClick={() => setDocsOpen(true)}>
@@ -1011,23 +1026,6 @@ export function WorkflowListPage() {
               <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={startCreate}>
                 新建工作流
               </Button>
-            </>
-          }
-        />
-        <Toolbar
-          left={
-            <>
-              <SearchInput
-                value={listQuery}
-                onValueChange={setListQuery}
-                placeholder="搜索工作流名称或分组"
-                aria-label="搜索工作流"
-              />
-              {listQuery.trim() ? (
-                <span className="wf-list__count">
-                  匹配 {filteredSections.reduce((n, s) => n + s.workflows.length, 0)} 个
-                </span>
-              ) : null}
             </>
           }
         />

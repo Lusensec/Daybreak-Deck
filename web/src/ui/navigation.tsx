@@ -131,12 +131,14 @@ export interface PageHeaderProps {
   description?: ReactNode;
   breadcrumb?: BreadcrumbItem[];
   actions?: ReactNode;
+  /** 标题行中间插槽（主块与动作组之间的空隙，水平居中；如列表页搜索框） */
+  center?: ReactNode;
   icon?: ReactNode;
   tabs?: ReactNode;
   className?: string;
 }
 
-export function PageHeader({ title, description, breadcrumb, actions, icon, tabs, className }: PageHeaderProps) {
+export function PageHeader({ title, description, breadcrumb, actions, center, icon, tabs, className }: PageHeaderProps) {
   return (
     <header className={cx("ui-page-header", className)}>
       {breadcrumb?.length ? <Breadcrumb items={breadcrumb} /> : null}
@@ -148,6 +150,7 @@ export function PageHeader({ title, description, breadcrumb, actions, icon, tabs
             {description ? <p className="ui-page-header__desc">{description}</p> : null}
           </div>
         </div>
+        {center ? <div className="ui-page-header__center">{center}</div> : null}
         {actions ? <div className="ui-page-header__actions">{actions}</div> : null}
       </div>
       {tabs ? <div className="ui-page-header__tabs">{tabs}</div> : null}

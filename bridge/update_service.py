@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.4"
+APP_VERSION = "3.2.5"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.5":
+"""
+PageHeader 新增 center 中间插槽，列表页搜索并入标题行：
+1、web/ui PageHeader 新增 center 属性（标题块与动作组之间的空隙，flex 居中、内容靠右与操作按钮组成工具条组）；ui.css 同步 .ui-page-header__center 样式
+2、工作流 / Agent 列表页：搜索框与「匹配 N 个」计数从独立 Toolbar 行移入 PageHeader 标题行中间槽，移除独立 Toolbar 行，顶栏更紧凑
+3、本版在修复 React 多实例的环境上重建并通过无头冒烟（0 JS 异常、React 单实例）
+""",
     "v3.2.4":
 """
 修复打包版首屏「页面出错了」渲染崩溃（React 多实例）：

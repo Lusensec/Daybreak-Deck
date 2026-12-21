@@ -769,6 +769,15 @@
   gap: var(--space-4);
   flex: 0 0 auto;
 }
+/* 中间插槽：吃掉主块与动作组之间的空隙；内容靠右与动作按钮组成「搜索 + 操作」工具条组 */
+.ui-page-header__center {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  min-width: 0;
+}
 .ui-page-header__tabs {
   margin-top: var(--space-2);
   min-width: 0;

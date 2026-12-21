@@ -43,7 +43,7 @@ import { useDetachStore } from "../features/floating/detachStore";
 import {
   useLiveRun, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
 } from "../features/agent/liveRun";
-import { Button, EmptyState, PageHeader, SearchInput, Skeleton, Toolbar } from "../ui";
+import { Button, EmptyState, PageHeader, SearchInput, Skeleton } from "../ui";
 import "./WorkflowPage.css";
 import "./AgentsPage.css";
 
@@ -1040,6 +1040,21 @@ export function AgentListPage() {
           icon={<Bot size={18} />}
           title="Agent"
           description={`共 ${agents.length} 个 Agent${groups.length ? ` · ${groups.length} 个分组` : ""}`}
+          center={
+            <>
+              <SearchInput
+                value={listQuery}
+                onValueChange={setListQuery}
+                placeholder="搜索 Agent 名称或分组"
+                aria-label="搜索 Agent"
+              />
+              {listQuery.trim() ? (
+                <span className="wf-list__count">
+                  匹配 {filteredSections.reduce((n, s) => n + s.agents.length, 0)} 个
+                </span>
+              ) : null}
+            </>
+          }
           actions={
             <>
               <Button
@@ -1062,23 +1077,6 @@ export function AgentListPage() {
               <Button size="sm" variant="primary" icon={<Plus size={14} />} onClick={startCreate}>
                 新建 Agent
               </Button>
-            </>
-          }
-        />
-        <Toolbar
-          left={
-            <>
-              <SearchInput
-                value={listQuery}
-                onValueChange={setListQuery}
-                placeholder="搜索 Agent 名称或分组"
-                aria-label="搜索 Agent"
-              />
-              {listQuery.trim() ? (
-                <span className="wf-list__count">
-                  匹配 {filteredSections.reduce((n, s) => n + s.agents.length, 0)} 个
-                </span>
-              ) : null}
             </>
           }
         />
