@@ -67,14 +67,15 @@ export default function AppShell() {
   /** 顶栏非交互目标判定：按钮/链接/输入控件/图片不参与拖移。
    *  v2.0.20：显式排除 img —— <img> 默认可原生拖拽（draggable IDL=true 但无属性，
    *  `[draggable='true']` 选择器匹配不到），原生图片拖拽会吞掉 mouseup，窗口卡在拖拽态。
-   *  v3.2 企业级壳层：顶栏改为「品牌 | 全局搜索 | 状态与窗口控件」三段，
-   *  搜索入口与右侧控件组整块排除（flex 容器 gap 空白命中的是容器本身，
-   *  放行会导致「想点搜索却点进缝里 → 整个窗口被拖走」）。 */
+   *  v3.2 企业级壳层：顶栏改为「品牌 | 全局搜索 | 状态与窗口控件」三段。
+   *  v3.2.15：收窄排除范围 —— 只排除搜索按钮本身（.app-topbar__search，它是 button，
+   *  首条已覆盖，此处显式声明意图），不再整块排除 .app-topbar__center / .app-topbar__trail：
+   *  搜索按钮两侧空白缝隙与右侧状态/控件间空隙恢复为 拖移/双击最大化 热区。 */
 
   function isHeaderDragTarget(t: EventTarget | null): boolean {
     if (!(t instanceof HTMLElement)) return false;
     if (t.closest("button, a, input, select, textarea, img, [draggable='true']")) return false;
-    if (t.closest(".app-topbar__center, .app-topbar__trail")) return false;
+    if (t.closest(".app-topbar__search")) return false;
     return true;
   }
 

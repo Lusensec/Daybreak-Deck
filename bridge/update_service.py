@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.14"
+APP_VERSION = "3.2.15"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.15":
+"""
+崩溃诊断 + 顶栏拖移修复：
+1、[debug] CDP 心跳日志（browser_automation.call_cdp）：每 tab 每 5s 最多打一行，崩溃后据此比对"最后一笔 CDP 调用"与崩溃时间的距离
+2、[debug] 托管异常钩子（bridge/main.py）：注册 Application.ThreadException + AppDomain.UnhandledException，崩溃前留完整 .NET 堆栈到控制台/日志
+3、[debug] DAYBREAK_NO_WNDHOOK=1 诊断开关：跳过 WNDPROC/Closing 钩子做对照实验（验证 H1）
+4、修复顶栏拖移热区：排除范围从 .app-topbar__center/.app-topbar__trail 整块收窄为仅 .app-topbar__search（搜索按钮本身），恢复按钮两侧空白及右侧控件间隙的拖移/双击最大化热区
+""",
     "v3.2.14":
 """
 修复 PAC 脚本语法错误导致代理不生效：

@@ -3350,7 +3350,10 @@ def _install_window_hooks_once() -> None:
         for _ in range(60):
             w = _active_window()
             if w is not None and getattr(w, "native", None) is not None:
-                _install_closing_hook()
+                if _wndhook_disabled():
+                    print("[debug] DAYBREAK_NO_WNDHOOK=1 → 跳过 WNDPROC/Closing 钩子（H1 对照实验）")
+                else:
+                    _install_closing_hook()
                 _post_winforms_normalize(w)  # 钩子成功才投递；失败则保持现状（不劣于无归一化）
                 return
             time.sleep(0.5)
@@ -3546,6 +3549,7 @@ def run_windowed(port: Optional[int] = None) -> None:
                               easy_drag=False, text_select=True)
         _perf("windowed.window_created")
         _install_window_hooks_once()  # v2.0.17：后台等窗体就绪 → Alt+F4 钩子 + WinForms 属性归一化
+        _install_managed_exception_hooks()  # [debug-lumen-heap-crash] 取证钩子（崩溃前留堆栈）
         # v2.1.1：持久化 WebView2 profile（复用 JS/GPU 缓存）；目录不可用时退回私有模式
         _storage = _webview_storage_path()
         if _storage:
@@ -3562,6 +3566,54 @@ def run_windowed(port: Optional[int] = None) -> None:
     print("[bridge] 窗口已关闭，退出进程（想服务常驻请用 --service 参数启动；或开启 通用设置→关闭后进入最小化）")
     os._exit(0)
 
+
+# ---- [debug-lumen-heap-crash] 取证用：托管异常钩子 + WNDPROC 钩子 A/B 开关（诊断期保留，根因确认后移除） ----
+_DEBUG_HOOK_REFS: list = []  # 持有 .NET 事件委托引用（防 GC）
+
+
+def _install_managed_exception_hooks() -> None:
+    """注册 .NET 未处理异常钩子：UI 线程（Application.ThreadException）与其他线程
+    （AppDomain.UnhandledException）的异常先写 daybreak.log 再走默认终止流程。
+    目的：0xc0000374 类崩溃若由托管栈触发，可在崩溃前留下完整堆栈证据。"""
+    try:
+        from .native_browser import _winforms
+
+        wf = _winforms()
+        import System
+
+        def _thread_exc(_sender, args) -> None:
+            exc = getattr(args, "ExceptionObject", None)
+            print("[debug] .NET UI线程未处理异常（ThreadException）："
+                  f"{type(exc).__name__ if exc is not None else None}")
+            print(str(exc))
+            st = getattr(exc, "StackTrace", "")
+            if st:
+                print(str(st))
+
+        def _domain_unhandled(_sender, args) -> None:
+            exc = getattr(args, "ExceptionObject", None)
+            term = getattr(args, "IsTerminating", None)
+            print(f"[debug] 非UI线程未处理异常（AppDomain，isTerminating={term}）："
+                  f"{type(exc).__name__ if exc is not None else None}")
+            print(str(exc))
+            st = getattr(exc, "StackTrace", "")
+            if st:
+                print(str(st))
+
+        wf.Application.ThreadException += _thread_exc
+        System.AppDomain.CurrentDomain.UnhandledException += _domain_unhandled
+        _DEBUG_HOOK_REFS.append((_thread_exc, _domain_unhandled))
+        print("[debug] 托管异常钩子已安装（ThreadException + AppDomain.UnhandledException）")
+    except Exception as e:  # noqa: BLE001 —— 钩子安装失败不阻断启动
+        print(f"[bridge] 托管异常钩子安装失败（忽略）：{e}")
+
+
+def _wndhook_disabled() -> bool:
+    """诊断开关：DAYBREAK_NO_WNDHOOK=1 时跳过 WNDPROC/Closing 钩子（H1 对照实验）。"""
+    return os.environ.get("DAYBREAK_NO_WNDHOOK") == "1"
+
+
+# ======================================================================
 
 def _fallback_browser(port: int, url: str) -> None:
     """窗口/桥接不可用时的兜底：0.5s 后开默认浏览器。"""

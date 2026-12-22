@@ -38,6 +38,24 @@ def _require_supported() -> None:
         raise BrowserAutomationError("BROWSER_UNSUPPORTED", "浏览器自动化仅支持 Windows")
 
 
+# [debug-lumen-heap-crash] CDP 心跳（取证期保留）：每 tab 每 5s 最多打一行，
+# 崩溃后据此比对"最后一笔 CDP 调用"与崩溃时间的距离（验证 H3）
+_CDP_HEARTBEAT: dict = {}
+
+
+def _cdp_beat(tab_id: str, method: str) -> None:
+    try:
+        import time
+
+        now = time.monotonic()
+        last = _CDP_HEARTBEAT.get(tab_id)
+        if last is None or now - last >= 5.0:
+            _CDP_HEARTBEAT[tab_id] = now
+            print(f"[debug] CDP {tab_id} → {method}")
+    except Exception:  # noqa: BLE001 —— 心跳日志绝不影响 CDP 主流程
+        pass
+
+
 def _native_error(err: Exception) -> BrowserAutomationError:
     return BrowserAutomationError(
         getattr(err, "code", "BROWSER_ERROR"),
@@ -305,6 +323,8 @@ def eval_js(tab_id: str, script: str, timeout: float = 30) -> Any:
 def call_cdp(tab_id: str, method: str, params: Optional[dict] = None,
              timeout: float = 30, cancel_event=None) -> Any:
     """调用 DevTools Protocol 方法，返回解析后的 JSON 结果。"""
+    # [debug-lumen-heap-crash] CDP 心跳：每 tab 每 5s 最多一行，崩溃后比对"最后一笔 CDP"与崩溃时间
+    _cdp_beat(tab_id, method)
     _require_supported()
     _ms(timeout)
     _cancelled(cancel_event, tab_id)
