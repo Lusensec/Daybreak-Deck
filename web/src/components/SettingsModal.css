@@ -452,6 +452,38 @@
 }
 .settings-url input:focus { outline: none; border-color: var(--color-accent); }
 
+/* 网络代理：协议/主机/端口/账号输入组 + 保存 */
+.settings-proxy { margin-top: var(--space-3); }
+.settings-proxy__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.settings-proxy__field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.settings-proxy__field--wide { grid-column: 1 / -1; }
+.settings-proxy__label { font-size: var(--text-xs); color: var(--color-text-tertiary); }
+.settings-proxy input,
+.settings-proxy select {
+  width: 100%;
+  height: var(--control-h-md);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-family: var(--font-ui);
+}
+.settings-proxy input:focus,
+.settings-proxy select:focus { outline: none; border-color: var(--color-accent); }
+.settings-proxy input:disabled,
+.settings-proxy select:disabled { opacity: 0.5; cursor: not-allowed; }
+.settings-proxy__row { display: flex; align-items: center; margin-top: var(--space-4); }
+.settings-proxy__row .form-btn { margin-left: auto; }
+@media (max-width: 560px) {
+  .settings-proxy__fields { grid-template-columns: 1fr; }
+}
+
 /* v3.1.28 网络共享：可访问地址（只读 code，不可编辑，与 settings-url input 同尺寸同族） */
 .settings-url .net-addr {
   display: inline-flex;

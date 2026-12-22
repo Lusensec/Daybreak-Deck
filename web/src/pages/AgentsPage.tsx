@@ -594,6 +594,7 @@ const BUILTIN_TOOLS = [
   { name: "list_files", label: "列出文件", desc: "列出工作区目录内容" },
   { name: "pick_file", label: "选择文件", desc: "弹原生对话框由你选择本地文件：文本回内容，图片在视觉模型下可直接查看" },
   { name: "http_request", label: "HTTP 请求", desc: "发起 HTTP/HTTPS 请求" },
+  { name: "proxy", label: "代理", desc: "启用后经「通用设置 → 请求代理」的地址访问境外站点（内置浏览器 + HTTP 请求）" },
 ];
 
 const BROWSER_TOOLS = [

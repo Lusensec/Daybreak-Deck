@@ -36,6 +36,10 @@ def test_missing_file_defaults(iso_root):
         "agent_collapse_process": True,
         "network_share": False,
         "command_env_paths": [],
+        "proxy": {
+            "protocol": "http", "host": "",
+            "port": 0, "username": "", "password": "",
+        },
     }
 
 
@@ -106,6 +110,10 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
         "agent_collapse_process": True,
         "network_share": False,
         "command_env_paths": [],
+        "proxy": {
+            "protocol": "http", "host": "",
+            "port": 0, "username": "", "password": "",
+        },
     }
     # 损坏文件仍可被 set 覆盖修复
     assert settings_service.set({"close_to_tray": True})["close_to_tray"] is True
@@ -129,3 +137,69 @@ def test_resolve_close_action_matrix():
     assert resolve_close_action(True, False) == "quit"      # 开启但无窗口（服务形态）→ 退出
     assert resolve_close_action(False, True) == "quit"     # 未开启（默认）→ 退出（旧语义）
     assert resolve_close_action(False, False) == "quit"
+
+
+# ============================ 请求代理（proxy） ============================
+
+def _proxy(**kw) -> dict:
+    base = {"protocol": "http", "host": "",
+            "port": 0, "username": "", "password": ""}
+    base.update(kw)
+    return base
+
+
+def test_proxy_default_spec_none(iso_root):
+    """未配置（host 空）时 proxy_spec() 返回 None；proxy_config 暴露默认块。"""
+    assert settings_service.get_all()["proxy"] == _proxy()
+    assert settings_service.proxy_spec() is None
+
+
+def test_proxy_http_roundtrip(iso_root):
+    r = settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7890)})
+    assert r["proxy"] == _proxy(host="127.0.0.1", port=7890)
+    spec = settings_service.proxy_spec()
+    assert spec["protocol"] == "http" and spec["host"] == "127.0.0.1" and spec["port"] == 7890
+    assert settings_service.proxy_http_url(spec) == "http://127.0.0.1:7890"
+
+
+def test_proxy_http_url_with_credentials(iso_root):
+    settings_service.set({
+        "proxy": _proxy(host="proxy.example", port=8443,
+                        username="alice", password="s3cret"),
+    })
+    spec = settings_service.proxy_spec()
+    assert settings_service.proxy_http_url(spec) == "http://alice:s3cret@proxy.example:8443"
+
+
+def test_proxy_socks5_spec(iso_root):
+    """socks5：spec 协议为 socks5（浏览器走 CDP socksProxy；http_request 需 PySocks）。"""
+    settings_service.set({"proxy": _proxy(protocol="socks5", host="10.0.0.5", port=1080)})
+    spec = settings_service.proxy_spec()
+    assert spec["protocol"] == "socks5"
+    assert spec["host"] == "10.0.0.5" and spec["port"] == 1080
+
+
+def test_proxy_empty_host_allowed_and_spec_none(iso_root):
+    """host 留空可保存（视为未配置），proxy_spec() 返 None。"""
+    settings_service.set({"proxy": _proxy(port=7890)})  # 无 host
+    assert settings_service.proxy_spec() is None
+
+
+def test_proxy_host_requires_valid_port(iso_root):
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"proxy": _proxy(host="1.2.3.4")})            # 缺 port
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"proxy": _proxy(host="1.2.3.4", port=99999)})  # 端口越界
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"proxy": _proxy(host="1.2.3.4", port=0)})     # 端口 0
+
+
+def test_proxy_rejects_invalid_protocol(iso_root):
+    for bad in ("ftp", "https", "socks4"):
+        with pytest.raises(settings_service.SettingsError):
+            settings_service.set({"proxy": _proxy(protocol=bad, host="1.2.3.4", port=80)})
+
+
+def test_proxy_rejects_non_dict(iso_root):
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"proxy": "http://x"})

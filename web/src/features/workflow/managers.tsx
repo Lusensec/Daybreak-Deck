@@ -1205,6 +1205,7 @@ export const AGENT_BUILTIN_TOOLS: { name: string; label: string; desc: string }[
   { name: "write_file", label: "写入文件", desc: "写入或追加工作区文本文件" },
   { name: "list_files", label: "列出目录", desc: "浏览工作区目录结构" },
   { name: "http_request", label: "HTTP 请求", desc: "发起 HTTP/HTTPS 请求（限制本机与内网地址）" },
+  { name: "proxy", label: "代理", desc: "勾选后本 Agent 的内置浏览器 / http_request 经「请求代理」访问境外站点" },
 ];
 
 export const AGENT_BROWSER_TOOLS: { name: string; label: string }[] = [

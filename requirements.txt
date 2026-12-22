@@ -2,6 +2,8 @@
 pystray
 pywebview
 Pillow
+# Agent http_request 的 socks5 代理（标准库 urllib 仅支持 http 代理，socks5 经 PySocks）
+PySocks
 # Windows 托盘图标渲染（pywin32 仅 Windows 安装；CI 各平台 runner 按标记处理）
 pywin32; sys_platform == "win32"
 

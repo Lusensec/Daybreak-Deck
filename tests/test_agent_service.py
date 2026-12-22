@@ -1859,6 +1859,84 @@ def test_browser_call_unproductive(name, result, expect):
     assert agent_service._browser_call_unproductive(name, result) is expect
 
 
+# ---- http_request 代理（Agent 级 proxy_spec + per-call 覆盖） ----
+
+def test_http_request_schema_has_proxy_prop():
+    props = agent_service._BUILTIN_TOOLS["http_request"]["properties"]
+    assert "proxy" in props
+    assert props["proxy"]["type"] == "string"
+
+
+def test_proxy_is_a_registered_env_flag_tool():
+    """builtin:proxy 作为环境开关登记进注册表（供 node_schema 对账），标记 _env_flag。"""
+    assert "proxy" in agent_service._BUILTIN_TOOLS
+    assert agent_service._BUILTIN_TOOLS["proxy"].get("_env_flag") is True
+
+
+def test_build_tools_excludes_proxy_from_model_tools():
+    """勾选的 builtin:proxy 不进入模型可见工具集（它不是可调用工具）。"""
+    entries = agent_service._build_tools(["builtin:http_request", "builtin:proxy"])
+    builtins = [e.get("builtin") for e in entries]
+    assert "proxy" not in builtins
+    assert "http_request" in builtins
+
+
+def test_agent_proxy_spec_gating(monkeypatch):
+    """未勾选 builtin:proxy 或 未填代理地址 → 直连（None）。"""
+    import bridge.settings_service as ss
+    monkeypatch.setattr(ss, "proxy_spec", lambda: None)
+    assert agent_service._agent_proxy_spec({"tools": []}) is None
+    assert agent_service._agent_proxy_spec(
+        {"tools": ["builtin:http_request"]}) is None
+    # 勾选了但通用设置没配 host（proxy_spec 返 None）→ 仍 None
+    assert agent_service._agent_proxy_spec({"tools": ["builtin:proxy"]}) is None
+    # 配了地址 → 勾选才返回 spec；未勾选仍 None
+    monkeypatch.setattr(
+        ss, "proxy_spec",
+        lambda: {"protocol": "http", "host": "1.2.3.4", "port": 7890,
+                 "username": "", "password": ""})
+    spec = agent_service._agent_proxy_spec({"tools": ["builtin:proxy"]})
+    assert spec and spec["host"] == "1.2.3.4" and spec["port"] == 7890
+    assert agent_service._agent_proxy_spec({"tools": []}) is None
+
+
+def test_resolve_http_proxy_per_call_wins():
+    """per-call 显式 proxy 优先于 Agent 级 spec。"""
+    spec = {"protocol": "http", "host": "9.9.9.9", "port": 8080}
+    assert agent_service._resolve_http_proxy(
+        {"proxy": "http://127.0.0.1:7890"}, spec) == ("http", "http://127.0.0.1:7890")
+    # 裸 host:port 自动补 http 协议
+    assert agent_service._resolve_http_proxy(
+        {"proxy": "127.0.0.1:7890"}, None) == ("http", "http://127.0.0.1:7890")
+
+
+def test_resolve_http_proxy_per_call_empty_suppresses():
+    """per-call 传 '' → 强制直连（屏蔽 Agent 级 spec）。"""
+    spec = {"protocol": "http", "host": "9.9.9.9", "port": 8080}
+    assert agent_service._resolve_http_proxy({"proxy": ""}, spec) is None
+
+
+def test_resolve_http_proxy_per_call_socks5():
+    out = agent_service._resolve_http_proxy(
+        {"proxy": "socks5://10.0.0.5:1080"}, None)
+    assert out[0] == "socks5"
+    assert out[1]["host"] == "10.0.0.5" and out[1]["port"] == 1080
+
+
+def test_resolve_http_proxy_falls_back_to_agent_spec():
+    http_spec = {"protocol": "http", "host": "1.2.3.4", "port": 7890}
+    assert agent_service._resolve_http_proxy({}, http_spec) == \
+        ("http", "http://1.2.3.4:7890")
+    socks_spec = {"protocol": "socks5", "host": "10.0.0.5", "port": 1080,
+                  "username": "", "password": ""}
+    out = agent_service._resolve_http_proxy({}, socks_spec)
+    assert out[0] == "socks5" and out[1]["host"] == "10.0.0.5"
+
+
+def test_resolve_http_proxy_none_direct():
+    assert agent_service._resolve_http_proxy({}, None) is None
+
+
 def test_clamp_subagent_timeout_caps_and_bounds():
     limit = agent_service._SUBAGENT_TIMEOUT_MAX
     # 配置 3000s → 被单次上限截断

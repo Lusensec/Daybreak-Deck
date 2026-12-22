@@ -191,6 +191,14 @@ _EXTRA_BROWSER_ARGS = (
 )
 
 
+def _browser_args() -> str:
+    """Chromium 启动参数（节流开关等）。
+
+    代理不再走进程级 --proxy-server：改由 Agent 级经 CDP Network.setProxy 按 tab
+    热切（见 agent_service._apply_browser_proxy），支持 per-Agent 直连/代理并存。"""
+    return _EXTRA_BROWSER_ARGS
+
+
 def _norm_rect(rect: dict) -> tuple[float, float, float, float]:
     try:
         x = float(rect.get("x", 0))
@@ -246,7 +254,7 @@ class _Host:
             print(f"[bridge] 扩展目录解析失败 tab={tab_id}：{e}")
         if ext_dirs:
             opts = ec.CoreWebView2EnvironmentOptions()
-            opts.AdditionalBrowserArguments = _EXTRA_BROWSER_ARGS
+            opts.AdditionalBrowserArguments = _browser_args()
             for d in ext_dirs:
                 opts.LoadExtensionPath(d)
             env = ec.CreateCoreWebView2EnvironmentWithOptions(None, profile_dir, opts)
@@ -256,7 +264,7 @@ class _Host:
             # 无扩展：保持原路径（CreationProperties），行为零变化
             props = ec.CoreWebView2CreationProperties()
             props.UserDataFolder = profile_dir
-            props.AdditionalBrowserArguments = _EXTRA_BROWSER_ARGS
+            props.AdditionalBrowserArguments = _browser_args()
             self.view.CreationProperties = props
             self.view.EnsureCoreWebView2Async(None)
 

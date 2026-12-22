@@ -333,6 +333,37 @@ def call_cdp(tab_id: str, method: str, params: Optional[dict] = None,
         raise BrowserAutomationError("CDP_ERROR", f"CDP 返回值无法解析: {text[:200]}") from None
 
 
+# ---- 代理（CDP Network.setProxy：按 tab 热切，供 Agent 级代理用） ----
+
+def set_proxy(tab_id: str, spec: dict) -> None:
+    """对该 tab（= 某 Agent 的浏览器）设置代理，http 或 socks5。
+
+    spec = {"protocol": "http"|"socks5", "host", "port", "username", "password"}。
+    走 CDP Network.setProxy，对该 tab 即时生效、无需重建标签；
+    具体字段/支持度以 WebView2 实际 CDP 版本为准（需真机验证）。"""
+    host = str((spec or {}).get("host") or "")
+    if not host:
+        raise BrowserAutomationError("BAD_PROXY", "代理未配置主机")
+    port = int((spec or {}).get("port") or 0)
+    if port <= 0 or port > 65535:
+        raise BrowserAutomationError("BAD_PROXY", "代理端口非法")
+    proto = str((spec or {}).get("protocol") or "http").lower()
+    user = str((spec or {}).get("username") or "")
+    pwd = str((spec or {}).get("password") or "")
+    proxy: dict = {"host": host, "port": port}
+    if proto in ("socks5", "socks4"):
+        proxy["socksProxy"] = "socks5"
+    if user:
+        proxy["username"] = user
+        proxy["password"] = pwd
+    call_cdp(tab_id, "Network.setProxy", {"proxy": proxy})
+
+
+def clear_proxy(tab_id: str) -> None:
+    """清除该 tab 的代理（CDP Network.setProxy 置空 host → 直连）。"""
+    call_cdp(tab_id, "Network.setProxy", {"proxy": {"host": ""}})
+
+
 # ---- 导航 ----
 
 def get_page_info(tab_id: str) -> dict:

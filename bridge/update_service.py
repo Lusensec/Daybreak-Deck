@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.8"
+APP_VERSION = "3.2.9"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,16 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.9":
+"""
+Agent 级代理（Proxy）支持：
+1、Agent 内置工具新增 builtin:proxy 环境开关（非可调用工具，勾选后该 Agent 的 http_request 与内置浏览器经代理访问境外站点）
+2、通用设置 → 请求代理：新增 proxy 嵌套项（protocol: http / socks5，host / port / username / password；填写 host 须带 1-65535 端口，未填 host 视为未配置）
+3、http_request 新增 per-call proxy 参数：socks5:// 走 PySocks 临时挂载；http:// 走 HTTP CONNECT；传 "" 强制直连
+4、内置浏览器（Agent tab）支持 CDP Network.setProxy 热切代理（set_proxy / clear_proxy）
+5、LLM 出站统一出口 _llm_open（为测试 mock 预留接缝）
+6、SettingsModal 新增「请求代理」配置面板；AgentsPage 内置工具列表同步显示 proxy 项
+""",
     "v3.2.8":
 """
 工作流画布层叠与复制修复：

@@ -280,6 +280,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [netCopied, setNetCopied] = useState(false);
   // 「命令搜索路径」：用户自定义的 PATH 目录列表，MCP / Agent 命令查找时追加搜索
   const [commandEnvPaths, setCommandEnvPaths] = useState<string[]>([]);
+  // 「网络代理」：访问国外站点 / 境外 LLM API / 内置浏览器（proxy，存 config/settings.json）
+  // 「请求代理」：访问境外站点（proxy，存 config/settings.json；启用与否由各 Agent 勾选「代理」内置项决定）
+  const [proxyCfg, setProxyCfg] = useState<{
+    protocol: "http" | "socks5";
+    host: string; port: number; username: string; password: string;
+  }>({ protocol: "http", host: "", port: 0, username: "", password: "" });
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -684,7 +690,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (!open) return;
     sendCommand("settings.get", {})
       .then((r) => {
-        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; network_share?: boolean; command_env_paths?: string[] };
+        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; network_share?: boolean; command_env_paths?: string[]; proxy?: { protocol?: string; host?: string; port?: number; username?: string; password?: string } };
         setCloseToTray(Boolean(cfg.close_to_tray));
         setBrowserDevtools(Boolean(cfg.browser_devtools));
         setAgentCollapseProcessState(Boolean(cfg.agent_collapse_process ?? true));
@@ -695,6 +701,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         );
         setNetworkShare(Boolean(cfg.network_share));
         setCommandEnvPaths(Array.isArray(cfg.command_env_paths) ? cfg.command_env_paths : []);
+        const p = cfg.proxy;
+        setProxyCfg({
+          protocol: p?.protocol === "socks5" ? "socks5" : "http",
+          host: String(p?.host ?? ""),
+          port: Number(p?.port) || 0,
+          username: String(p?.username ?? ""),
+          password: String(p?.password ?? ""),
+        });
       })
       .catch(() => {
         setCloseToTray(false);
@@ -703,6 +717,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         setBrowserHomeUrl(BROWSER_HOME_URL);
         setNetworkShare(false);
         setCommandEnvPaths([]);
+        setProxyCfg({ protocol: "http", host: "", port: 0, username: "", password: "" });
       });
   }, [open]);
 
@@ -836,6 +851,29 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
 
   function removeCommandEnvPath(index: number) {
     setCommandEnvPaths((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  /** 请求代理（proxy 存桥接侧 config/settings.json；是否启用由各 Agent 勾选「代理」内置项决定） */
+  async function saveProxyCfg() {
+    const host = proxyCfg.host.trim();
+    const port = Number(proxyCfg.port) || 0;
+    if (host && (port < 1 || port > 65535)) {
+      toast.err("填写代理主机需同时给出 1-65535 的端口");
+      return;
+    }
+    await run(async () => {
+      await sendCommand("settings.set", {
+        proxy: {
+          protocol: proxyCfg.protocol,
+          host,
+          port: host ? port : 0,
+          username: host ? proxyCfg.username : "",
+          password: host ? proxyCfg.password : "",
+        },
+      });
+    }, host
+      ? "已保存请求代理（各 Agent 勾选「代理」内置项后生效）"
+      : "已清空请求代理");
   }
 
   /** v3.1.28 允许局域网设备访问（network.share.set：重启 HTTP 服务到 0.0.0.0 / 127.0.0.1） */
@@ -1541,6 +1579,88 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                       className="form-btn primary"
                       disabled={busy}
                       onClick={() => void saveBrowserHomeUrl()}
+                    >
+                      保存
+                    </button>
+                  </div>
+                </div>
+              </section>
+
+              <section className="settings-card">
+                <div className="settings-card__title">请求代理</div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">代理服务器地址</div>
+                    <div className="settings-row__desc">
+                      此处仅填写代理服务器地址；是否启用由各 Agent 勾选「代理」内置项决定（勾选后其内置浏览器与 http_request 经此代理访问境外站点）。支持 http（可同时代理 http / https 出站）与 socks5。LLM 暂不走代理。
+                    </div>
+                  </div>
+                </div>
+                <div className="settings-proxy">
+                  <div className="settings-proxy__fields">
+                    <div className="settings-proxy__field">
+                      <span className="settings-proxy__label">协议</span>
+                      <select
+                        value={proxyCfg.protocol}
+                        disabled={busy}
+                        onChange={(e) => setProxyCfg((p) => ({ ...p, protocol: e.target.value as "http" | "socks5" }))}
+                      >
+                        <option value="http">http</option>
+                        <option value="socks5">socks5</option>
+                      </select>
+                    </div>
+                    <div className="settings-proxy__field">
+                      <span className="settings-proxy__label">主机</span>
+                      <input
+                        type="text"
+                        value={proxyCfg.host}
+                        placeholder="127.0.0.1"
+                        spellCheck={false}
+                        autoComplete="off"
+                        disabled={busy}
+                        onChange={(e) => setProxyCfg((p) => ({ ...p, host: e.target.value }))}
+                      />
+                    </div>
+                    <div className="settings-proxy__field">
+                      <span className="settings-proxy__label">端口</span>
+                      <input
+                        type="number"
+                        value={proxyCfg.port}
+                        min={1}
+                        max={65535}
+                        placeholder="7890"
+                        disabled={busy}
+                        onChange={(e) => setProxyCfg((p) => ({ ...p, port: Number(e.target.value) || 0 }))}
+                      />
+                    </div>
+                    <div className="settings-proxy__field">
+                      <span className="settings-proxy__label">用户名（可选）</span>
+                      <input
+                        type="text"
+                        value={proxyCfg.username}
+                        spellCheck={false}
+                        autoComplete="off"
+                        disabled={busy}
+                        onChange={(e) => setProxyCfg((p) => ({ ...p, username: e.target.value }))}
+                      />
+                    </div>
+                    <div className="settings-proxy__field settings-proxy__field--wide">
+                      <span className="settings-proxy__label">密码（可选）</span>
+                      <input
+                        type="text"
+                        value={proxyCfg.password}
+                        spellCheck={false}
+                        autoComplete="off"
+                        disabled={busy}
+                        onChange={(e) => setProxyCfg((p) => ({ ...p, password: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                  <div className="settings-proxy__row">
+                    <button
+                      className="form-btn primary"
+                      disabled={busy}
+                      onClick={() => void saveProxyCfg()}
                     >
                       保存
                     </button>

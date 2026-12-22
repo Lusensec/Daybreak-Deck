@@ -757,6 +757,15 @@ def _attachment_name(att: dict, value: str) -> str:
     return name
 
 
+def _llm_open(target, timeout: float):
+    """LLM 出站请求统一出口。
+
+    LLM 代理本次暂不做（后续按需再上），始终走直连 urllib.request.urlopen
+    （保留模块级函数接缝，便于测试 mock）。返回对象支持 with 上下文。
+    """
+    return urllib.request.urlopen(target, timeout=timeout)
+
+
 def _load_attachment_bytes(value: str, timeout: float) -> bytes:
     if value.startswith("data:"):
         try:
@@ -765,7 +774,7 @@ def _load_attachment_bytes(value: str, timeout: float) -> bytes:
             raise LLMError("LLM_ATTACHMENT_INVALID", "附件 data URL 解析失败") from None
     if value.startswith(("http://", "https://")):
         try:
-            with urllib.request.urlopen(value, timeout=timeout) as resp:
+            with _llm_open(value, timeout) as resp:
                 return resp.read()
         except (urllib.error.URLError, OSError) as e:
             raise LLMError("LLM_ATTACHMENT_FETCH_FAILED", f"附件下载失败：{e}") from None
@@ -1085,7 +1094,7 @@ def _responses_call(root: str, key: str, model_name: str, messages: list[dict], 
     finish_reason = ""
     completed_response: dict = {}
     try:
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout))) as resp:
+        with _llm_open(req, max(1.0, float(timeout))) as resp:
             for raw_line in resp:
                 if cancel_event is not None and cancel_event.is_set():
                     raise LLMError("LLM_CANCELLED", "[cancelled] model call stopped")
@@ -1413,7 +1422,7 @@ def chat_completion_stream(
     response_model = model_name
     saw_event = False
     try:
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout))) as resp:
+        with _llm_open(req, max(1.0, float(timeout))) as resp:
             for raw_line in resp:
                 if cancel_event is not None and cancel_event.is_set():
                     raise LLMError("LLM_CANCELLED", "[cancelled] model call stopped")
@@ -1567,7 +1576,7 @@ def _request(
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout))) as resp:
+        with _llm_open(req, max(1.0, float(timeout))) as resp:
             return resp.read(), resp.headers.get("Content-Type", "")
     except urllib.error.HTTPError as e:
         detail = ""
@@ -1645,7 +1654,7 @@ def generate_image(
                 raw = b""
         elif url.startswith(("http://", "https://")):
             try:
-                with urllib.request.urlopen(url, timeout=min(float(timeout), 60.0)) as resp:
+                with _llm_open(url, min(float(timeout), 60.0)) as resp:
                     raw = resp.read()
             except Exception:  # noqa: BLE001 —— 下载失败仍保留远程 URL
                 raw = b""

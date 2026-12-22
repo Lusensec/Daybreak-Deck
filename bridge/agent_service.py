@@ -333,8 +333,19 @@ _BUILTIN_TOOLS = {
                      "description": "请求体文本；GET/HEAD 不允许携带"},
             "timeout": {"type": "number", "default": 300,
                         "description": "超时秒数，默认 300，最大 300，受节点剩余时间限制"},
+            "proxy": {"type": "string",
+                      "description": "可选，本次请求使用的代理 URL（http://[用户名:密码@]host:port，"
+                                     "或 socks5://host:port）。不传则沿用本 Agent 是否勾选「代理」内置项"
+                                     "（勾选则用通用设置里的代理地址）；传空字符串表示本次明确直连、绕过代理"},
         },
         "required": ["url"],
+    },
+    "proxy": {
+        "description": "网络代理开关（环境项，非可调用工具）：勾选后本 Agent 的内置浏览器与 http_request "
+                       "会经「通用设置 → 请求代理」的地址访问境外站点；未勾选则直连",
+        "properties": {},
+        "required": [],
+        "_env_flag": True,
     },
     "pick_file": {
         "description": "在用户电脑上弹出原生「打开文件」对话框，由用户亲自选择一个本地文件（不受工作区限制）。"
@@ -693,6 +704,10 @@ def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
             if builtin_name not in _BUILTIN_TOOLS:
                 raise AgentError("NODE_AGENT_TOOL_INVALID",
                                  f"未知内置工具：{builtin_name}")
+            if builtin_name == "proxy":
+                # 代理是环境开关（非可调用工具）：不暴露给模型；
+                # 其效果在本 Agent 的 http_request / 内置浏览器执行时按勾选生效
+                continue
             name = _unique_tool_name(builtin_name, used)
             entries.append({
                 "name": name,
@@ -1329,8 +1344,88 @@ def _http_save_binary(raw: bytes, url: str, root: Path) -> tuple:
     return str(target), _rel_path(target, root)
 
 
+_SOCKS_GUARD = threading.Lock()
+_ORIG_CREATE_CONNECTION = None
+
+
+def _agent_proxy_spec(data: dict):
+    """Agent 是否启用代理 + 通用设置里的代理地址。
+
+    仅当该 Agent 的 tools 含 builtin:proxy 且通用设置已配置 host 时返回 spec dict；
+    否则（未勾选 或 未填地址）返回 None（直连）。"""
+    tools = (data or {}).get("tools") or []
+    if not any(str(t or "").strip() == "builtin:proxy" for t in tools):
+        return None
+    try:
+        from . import settings_service
+        return settings_service.proxy_spec()
+    except Exception:  # noqa: BLE001 —— 代理不可用不应阻断 http 工具
+        return None
+
+
+def _resolve_http_proxy(args: dict, proxy_spec):
+    """确定本次 http_request 的有效代理。
+
+    优先级：per-call args["proxy"]（"" 强制直连）> Agent proxy_spec > 无（直连）。
+    返回 ("http", url) / ("socks5", spec) / None。"""
+    if "proxy" in args:
+        text = str(args.get("proxy") or "").strip()
+        if not text:
+            return None  # 显式 "" → 强制直连（屏蔽 Agent 级代理）
+        low = text.lower()
+        if low.startswith(("socks5://", "socks4://")):
+            sp = urllib.parse.urlsplit(text)
+            spec = {"protocol": "socks5", "host": sp.hostname or "",
+                    "port": sp.port or 1080,
+                    "username": sp.username or "", "password": sp.password or ""}
+            return ("socks5", spec)
+        if "://" not in text:
+            text = f"http://{text}"
+        return ("http", text)
+    if proxy_spec:
+        if str(proxy_spec.get("protocol") or "http").lower() == "socks5":
+            return ("socks5", dict(proxy_spec))
+        from . import settings_service
+        return ("http", settings_service.proxy_http_url(proxy_spec))
+    return None
+
+
+def _socks_install(spec: dict) -> None:
+    """临时把 socket.create_connection 挂到 PySocks（SOCKS5），使 urllib 经代理。
+
+    仅在本进程内、对应 _socks_uninstall 前生效；用锁串行化，避免并发请求互串代理。"""
+    try:
+        import socks  # PySocks
+    except ImportError:
+        raise RuntimeError(
+            "http_request 使用 socks5 代理需安装 PySocks（pip install PySocks）") from None
+    phost = str(spec.get("host") or "")
+    pport = int(spec.get("port") or 0)
+    puser = spec.get("username") or None
+    ppass = spec.get("password") or None
+    _SOCKS_GUARD.acquire()
+    global _ORIG_CREATE_CONNECTION
+    if _ORIG_CREATE_CONNECTION is None:
+        _ORIG_CREATE_CONNECTION = socket.create_connection
+
+    def _socks_create(address, *args, **kwargs):
+        host, port = address if isinstance(address, tuple) else (address, None)
+        ssock = socks.socksocket()
+        ssock.set_proxy(socks.PROXY_TYPE_SOCKS5, phost, pport, puser, ppass)
+        ssock.connect((host, port))
+        return ssock
+
+    socket.create_connection = _socks_create
+
+
+def _socks_uninstall() -> None:
+    global _ORIG_CREATE_CONNECTION
+    socket.create_connection = _ORIG_CREATE_CONNECTION
+    _SOCKS_GUARD.release()
+
+
 def _builtin_http_request(args: dict, remaining: float, cancel_event,
-                          root: Path) -> dict:
+                          root: Path, proxy_spec=None) -> dict:
     url, method, headers, data = _http_request_args(args)
     timeout = max(1.0, min(
         _float_or(args.get("timeout"), _HTTP_TIMEOUT_DEFAULT),
@@ -1339,54 +1434,71 @@ def _builtin_http_request(args: dict, remaining: float, cancel_event,
         raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
     request = urllib.request.Request(url, data=data, headers=headers,
                                      method=method)
-    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    proxy = _resolve_http_proxy(args, proxy_spec)
+    use_socks = bool(proxy) and proxy[0] == "socks5"
+    socks_spec = proxy[1] if use_socks else None
+    if proxy and not use_socks:
+        pxurl = proxy[1]
+        handlers = [urllib.request.ProxyHandler(
+            {"http": pxurl, "https": pxurl}), _SafeRedirectHandler()]
+    else:
+        # 直连 / socks5：显式置空 ProxyHandler 屏蔽环境变量代理；
+        # socks5 的实际路线由 socket 层临时挂 PySocks（下方 try/finally 包裹）
+        handlers = [urllib.request.ProxyHandler({}), _SafeRedirectHandler()]
+    opener = urllib.request.build_opener(*handlers)
+    if use_socks:
+        _socks_install(socks_spec)
     try:
-        resp = opener.open(request, timeout=timeout)
-        status = int(resp.getcode() or 0)
-    except urllib.error.HTTPError as e:
-        resp = e
-        status = int(e.code or 0)
-    except (urllib.error.URLError, ValueError) as e:
-        reason = getattr(e, "reason", e)
-        raise RuntimeError(f"HTTP 请求失败：{reason}") from None
-    try:
-        headers_out = {str(k).lower(): str(v)
-                       for k, v in (resp.headers or {}).items()}
-        content_type = headers_out.get("content-type", "")
-        ctype = content_type.split(";", 1)[0].strip().lower()
-        charset = "utf-8"
-        match = re.search(r"charset=([\w.-]+)", content_type, re.I)
-        if match:
-            charset = match.group(1)
-        chunks: list = []
-        total = 0
-        truncated = False
         try:
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                if total + len(chunk) > _HTTP_MAX_BYTES:
-                    keep = max(0, _HTTP_MAX_BYTES - total)
-                    if keep:
-                        chunks.append(chunk[:keep])
-                    truncated = True
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
-        except (TimeoutError, socket.timeout):
-            raise RuntimeError(f"HTTP 请求超时（{timeout:g}s）") from None
-        except OSError as e:
-            raise RuntimeError(f"HTTP 读取失败：{e}") from None
-        raw = b"".join(chunks)
-        final_url = str(resp.geturl() or url)
+            resp = opener.open(request, timeout=timeout)
+            status = int(resp.getcode() or 0)
+        except urllib.error.HTTPError as e:
+            resp = e
+            status = int(e.code or 0)
+        except (urllib.error.URLError, ValueError) as e:
+            reason = getattr(e, "reason", e)
+            raise RuntimeError(f"HTTP 请求失败：{reason}") from None
+        try:
+            headers_out = {str(k).lower(): str(v)
+                           for k, v in (resp.headers or {}).items()}
+            content_type = headers_out.get("content-type", "")
+            ctype = content_type.split(";", 1)[0].strip().lower()
+            charset = "utf-8"
+            match = re.search(r"charset=([\w.-]+)", content_type, re.I)
+            if match:
+                charset = match.group(1)
+            chunks: list = []
+            total = 0
+            truncated = False
+            try:
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    if total + len(chunk) > _HTTP_MAX_BYTES:
+                        keep = max(0, _HTTP_MAX_BYTES - total)
+                        if keep:
+                            chunks.append(chunk[:keep])
+                        truncated = True
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+            except (TimeoutError, socket.timeout):
+                raise RuntimeError(f"HTTP 请求超时（{timeout:g}s）") from None
+            except OSError as e:
+                raise RuntimeError(f"HTTP 读取失败：{e}") from None
+            raw = b"".join(chunks)
+            final_url = str(resp.geturl() or url)
+        finally:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001
+                pass
     finally:
-        try:
-            resp.close()
-        except Exception:  # noqa: BLE001
-            pass
+        if use_socks:
+            _socks_uninstall()
     result = {
         "status": status,
         "ok": 200 <= status < 400,
@@ -1449,9 +1561,14 @@ def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, r
     if name == "pick_file":
         return _builtin_pick_file(args, root)
     if name == "http_request":
-        return _builtin_http_request(args, remaining, cancel_event, root)
+        return _builtin_http_request(args, remaining, cancel_event, root,
+                                     proxy_spec=_agent_proxy_spec(data))
     if name == "save_memory":
         return _builtin_save_memory(args, data)
+    if name == "proxy":
+        # 环境开关：不会进模型工具集，正常不会被调用；此处兜底防误触
+        return {"note": "代理为环境开关，无需作为工具调用；"
+                         "已作用于本 Agent 的内置浏览器与 http_request"}
     raise RuntimeError(f"未知内置工具：{name}")
 
 
@@ -1571,11 +1688,33 @@ def _light_browser_timeout(args: dict, remaining: float) -> float:
     return min(remaining, limit)
 
 
+_BROWSER_PROXY_SIG: dict = {}
+
+
+def _apply_browser_proxy(tab_id: str, spec) -> None:
+    """按 Agent 勾选的代理开关，对该 Agent 浏览器 tab 下发 / 清除 CDP Network.setProxy。
+
+    同一 tab 的代理签名不变时跳过（避免每个浏览器工具都重发 CDP）；
+    下发失败不阻断浏览器操作（记日志后按直连继续，下次再试）。"""
+    sig = json.dumps(spec, sort_keys=True) if spec else ""
+    if _BROWSER_PROXY_SIG.get(tab_id) == sig:
+        return
+    try:
+        if spec:
+            browser_automation.set_proxy(tab_id, spec)
+        else:
+            browser_automation.clear_proxy(tab_id)
+        _BROWSER_PROXY_SIG[tab_id] = sig
+    except Exception as e:  # noqa: BLE001 —— 代理下发失败不应阻断浏览器操作
+        print(f"[agent] 浏览器代理下发失败（tab={tab_id}）：{e}")
+
+
 def _run_browser_tool(browser_name: str, args: dict, remaining: float,
                       cancel_event, tab_id: str, ctx: dict):
     """执行浏览器工具；错误抛异常，由上层转成 error observation。"""
     if not tab_id:
         raise RuntimeError("浏览器会话未初始化（未传入 tab_id）")
+    _apply_browser_proxy(tab_id, (ctx or {}).get("proxy_spec"))
     if browser_name == "browser_open":
         url = _require_str(args, "url")
         browser_automation.ensure_session(tab_id, url)
@@ -2416,7 +2555,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         final_model = model
         truncated = False
         ctx = {"workflow_id": workflow_id, "run_id": run_id,
-               "agent_id": agent_id, "request_id": request_id}
+               "agent_id": agent_id, "request_id": request_id,
+               "proxy_spec": _agent_proxy_spec(data)}
         recent_sigs: list = []
         browser_streak = 0
         # 视觉回传（P2）：仅视觉模型开启（data["vision"]，如全局 Agent 对话）；

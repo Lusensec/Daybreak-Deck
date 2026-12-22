@@ -31,7 +31,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 # 项目根（bridge/settings_service.py → 上一级；frozen → exe 旁）
 if getattr(sys, "frozen", False):
@@ -48,7 +48,49 @@ _DEFAULTS: Dict[str, Any] = {
     "agent_collapse_process": True,
     "network_share": False,
     "command_env_paths": [],
+    # 代理（访问国外站点 / 境外 LLM API / Agent 浏览器）：仅存代理服务器地址，
+    #   是否启用由 Agent 侧勾选（builtin:proxy 内置项）决定，此处不含 enabled 开关。
+    #   protocol: http（HTTP CONNECT，可同时代理 http/https 出站）| socks5
+    "proxy": {
+        "protocol": "http",
+        "host": "",
+        "port": 0,
+        "username": "",
+        "password": "",
+    },
 }
+
+_PROXY_PROTOCOLS = ("http", "socks5")
+
+
+def _coerce_proxy(value: Any) -> Dict[str, Any]:
+    """校验 proxy 嵌套 dict（缺字段补默认；只存地址，不含 enabled）。
+
+    填写了 host 就必须给出 1-65535 的端口；host 留空视为未配置（允许保存，
+    由 Agent 勾选时判空决定是否真正启用）。
+    """
+    base = dict(_DEFAULTS["proxy"])
+    if isinstance(value, dict):
+        base.update({k: value.get(k, base[k]) for k in base})
+    elif value is None:
+        pass
+    else:
+        raise SettingsError("SETTINGS_INVALID", "proxy 需要对象")
+    proto = str(base.get("protocol") or "http").lower()
+    if proto not in _PROXY_PROTOCOLS:
+        raise SettingsError("SETTINGS_INVALID", f"proxy.protocol 需为 {'/'.join(_PROXY_PROTOCOLS)}")
+    try:
+        port = int(base.get("port") or 0)
+    except (TypeError, ValueError):
+        raise SettingsError("SETTINGS_INVALID", "proxy.port 需为整数")
+    base["protocol"] = proto
+    base["port"] = port
+    base["host"] = str(base.get("host") or "").strip()
+    base["username"] = str(base.get("username") or "").strip()
+    base["password"] = str(base.get("password") or "")
+    if base["host"] and not (1 <= port <= 65535):
+        raise SettingsError("SETTINGS_INVALID", "填写代理主机需同时给出 1-65535 的端口")
+    return base
 
 
 def set_root(root) -> None:
@@ -99,6 +141,8 @@ def _coerce(key: str, value: Any) -> Any:
     if key not in _DEFAULTS:
         raise SettingsError("SETTINGS_KEY_INVALID", f"未知设置项 {key}")
     default = _DEFAULTS[key]
+    if isinstance(default, dict):
+        return _coerce_proxy(value)
     if isinstance(default, bool):
         if not isinstance(value, bool):
             raise SettingsError("SETTINGS_INVALID", f"设置项 {key} 需要布尔值")
@@ -132,3 +176,34 @@ def set(patch: dict) -> dict:
 
 # 读-改-写串行锁（跨连接并发 settings.set 不互吃写一半的文件）
 _write_guard = threading.Lock()
+
+
+# ---------------------------------------------------------------- 代理
+def proxy_config() -> Dict[str, Any]:
+    """归一化的代理地址配置（叠加默认；host 为空 = 未配置，字段仍在）。"""
+    p = get_all().get("proxy")
+    return _coerce_proxy(p) if p is not None else dict(_DEFAULTS["proxy"])
+
+
+def proxy_spec() -> Optional[Dict[str, Any]]:
+    """有效代理规格：已配置（host 非空）返回 dict，未配置返回 None。
+
+    是否启用由 Agent 勾选（builtin:proxy）决定，这里只回答"有没有可用地址"。"""
+    p = proxy_config()
+    if not p.get("host"):
+        return None
+    return p
+
+
+def _cred(host: str, port: int, username: str, password: str) -> str:
+    cred = f"{username}:{password}@" if username else ""
+    return f"{cred}{host}:{port}"
+
+
+def proxy_http_url(spec: Dict[str, Any]) -> str:
+    """http/https 型代理 URL（供 urllib ProxyHandler）：http://[cred@]host:port。
+
+    仅用于 protocol=http 的 spec；socks5 由 Agent 侧经 PySocks 处理。"""
+    host = str(spec.get("host") or "").strip()
+    port = int(spec.get("port") or 0)
+    return f"http://{_cred(host, port, str(spec.get('username') or ''), str(spec.get('password') or ''))}"
