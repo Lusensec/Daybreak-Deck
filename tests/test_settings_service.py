@@ -39,6 +39,7 @@ def test_missing_file_defaults(iso_root):
         "proxy": {
             "protocol": "http", "host": "",
             "port": 0, "username": "", "password": "",
+            "scope": "auto", "domains": [],
         },
     }
 
@@ -113,6 +114,7 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
         "proxy": {
             "protocol": "http", "host": "",
             "port": 0, "username": "", "password": "",
+            "scope": "auto", "domains": [],
         },
     }
     # 损坏文件仍可被 set 覆盖修复
@@ -143,7 +145,8 @@ def test_resolve_close_action_matrix():
 
 def _proxy(**kw) -> dict:
     base = {"protocol": "http", "host": "",
-            "port": 0, "username": "", "password": ""}
+            "port": 0, "username": "", "password": "",
+            "scope": "auto", "domains": []}
     base.update(kw)
     return base
 
@@ -237,3 +240,60 @@ def test_pac_script_has_no_credentials(iso_root):
     pac = settings_service.proxy_pac_script()
     assert "alice" not in pac and "s3cret" not in pac
     assert "PROXY proxy.example:8443; DIRECT" in pac
+
+
+def test_pac_script_list_scope_only_matches_domains(iso_root):
+    """仅指定域名：命中列表走代理，其余显式 DIRECT；裸域名同时覆盖子域。"""
+    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897,
+                                          scope="list",
+                                          domains=["*.google.com", "openai.com"])})
+    pac = settings_service.proxy_pac_script()
+    assert 'shExpMatch(host, "*.google.com")' in pac
+    assert '(host == "openai.com" || dnsDomainIs(host, ".openai.com"))' in pac
+    # 多条规则之间必须用 || 连接（否则只剩最后一条生效）
+    assert '" ||' in pac
+    assert "PROXY 127.0.0.1:7897; DIRECT" in pac
+    assert 'return "DIRECT";' in pac
+
+
+def test_pac_script_list_scope_empty_domains_all_direct(iso_root):
+    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897, scope="list")})
+    pac = settings_service.proxy_pac_script()
+    assert "PROXY" not in pac
+    assert pac.count("DIRECT") == 1
+
+
+def test_proxy_scope_rejects_invalid(iso_root):
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"proxy": _proxy(scope="weird")})
+    with pytest.raises(settings_service.SettingsError):
+        settings_service.set({"proxy": _proxy(domains="google.com")})
+
+
+def test_proxy_domains_normalized(iso_root):
+    settings_service.set({"proxy": _proxy(domains=[" Google.com ", "", "google.com",
+                                                   "*.OPENAI.com"])})
+    assert settings_service.get_all()["proxy"]["domains"] == [
+        "google.com", "*.openai.com"]
+
+
+def test_host_routed_by_spec_auto(iso_root):
+    spec = _proxy(host="127.0.0.1", port=7897)
+    assert settings_service.host_routed_by_spec(spec, "www.google.com") is True
+    assert settings_service.host_routed_by_spec(spec, "www.baidu.com.cn") is False
+    assert settings_service.host_routed_by_spec(spec, "localhost") is False
+    assert settings_service.host_routed_by_spec(spec, "192.168.1.10") is False
+    assert settings_service.host_routed_by_spec(spec, "intranet.local") is False
+    assert settings_service.host_routed_by_spec(None, "www.google.com") is False
+
+
+def test_host_routed_by_spec_list(iso_root):
+    spec = _proxy(host="127.0.0.1", port=7897, scope="list",
+                  domains=["*.google.com", "openai.com"])
+    assert settings_service.host_routed_by_spec(spec, "www.google.com") is True
+    assert settings_service.host_routed_by_spec(spec, "api.openai.com") is True
+    assert settings_service.host_routed_by_spec(spec, "openai.com") is True
+    assert settings_service.host_routed_by_spec(spec, "www.baidu.com") is False
+    # 空列表 = 全直连
+    empty = _proxy(host="127.0.0.1", port=7897, scope="list")
+    assert settings_service.host_routed_by_spec(empty, "www.google.com") is False

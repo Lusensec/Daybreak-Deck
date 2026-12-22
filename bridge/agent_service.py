@@ -1356,12 +1356,12 @@ def _global_proxy_spec():
 def _resolve_http_proxy(args: dict, proxy_spec):
     """确定本次 http_request 的有效代理。
 
-    优先级：per-call args["proxy"]（"" 强制直连）> 通用设置里的代理 > 无（直连）。
-    返回 ("http", url) / ("socks5", spec) / None。"""
+    优先级：per-call args["proxy"]（"" 强制直连）> 通用设置里的代理（按生效范围判定）
+    > 无（直连）。返回 ("http", url) / ("socks5", spec) / None。"""
     if "proxy" in args:
         text = str(args.get("proxy") or "").strip()
         if not text:
-            return None  # 显式 "" → 强制直连（屏蔽 Agent 级代理）
+            return None  # 显式 "" → 强制直连（屏蔽全局代理）
         low = text.lower()
         if low.startswith(("socks5://", "socks4://")):
             sp = urllib.parse.urlsplit(text)
@@ -1373,9 +1373,18 @@ def _resolve_http_proxy(args: dict, proxy_spec):
             text = f"http://{text}"
         return ("http", text)
     if proxy_spec:
+        from . import settings_service
+
+        # 与内置浏览器 PAC 同一套判定：auto 国内直连 / list 仅命中域名走代理
+        target_host = ""
+        try:
+            target_host = urllib.parse.urlsplit(str(args.get("url") or "")).hostname or ""
+        except ValueError:
+            target_host = ""
+        if target_host and not settings_service.host_routed_by_spec(proxy_spec, target_host):
+            return None
         if str(proxy_spec.get("protocol") or "http").lower() == "socks5":
             return ("socks5", dict(proxy_spec))
-        from . import settings_service
         return ("http", settings_service.proxy_http_url(proxy_spec))
     return None
 

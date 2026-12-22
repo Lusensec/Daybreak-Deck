@@ -25,6 +25,8 @@
 """
 from __future__ import annotations
 
+import fnmatch
+import ipaddress
 import json
 import os
 import sys
@@ -57,17 +59,23 @@ _DEFAULTS: Dict[str, Any] = {
         "port": 0,
         "username": "",
         "password": "",
+        # 生效范围：auto=国内域名直连、其余走代理；list=仅 domains 命中项走代理
+        "scope": "auto",
+        # 走代理的域名（支持 *. 通配与裸域名匹配其子域），如 ["*.google.com", "openai.com"]
+        "domains": [],
     },
 }
 
 _PROXY_PROTOCOLS = ("http", "socks5")
+# 生效范围：auto=国内直连、其余走代理；list=仅 domains 命中的走代理
+_PROXY_SCOPES = ("auto", "list")
 
 
 def _coerce_proxy(value: Any) -> Dict[str, Any]:
     """校验 proxy 嵌套 dict（缺字段补默认；只存地址，不含 enabled）。
 
-    填写了 host 就必须给出 1-65535 的端口；host 留空视为未配置（允许保存，
-    由 Agent 勾选时判空决定是否真正启用）。
+    填写了 host 就必须给出 1-65535 的端口；host 留空视为未配置（允许保存）。
+    scope=auto 时按国内域名直连、其余走代理；scope=list 时只对 domains 命中项走代理。
     """
     base = dict(_DEFAULTS["proxy"])
     if isinstance(value, dict):
@@ -79,11 +87,26 @@ def _coerce_proxy(value: Any) -> Dict[str, Any]:
     proto = str(base.get("protocol") or "http").lower()
     if proto not in _PROXY_PROTOCOLS:
         raise SettingsError("SETTINGS_INVALID", f"proxy.protocol 需为 {'/'.join(_PROXY_PROTOCOLS)}")
+    scope = str(base.get("scope") or "auto").lower()
+    if scope not in _PROXY_SCOPES:
+        raise SettingsError("SETTINGS_INVALID", f"proxy.scope 需为 {'/'.join(_PROXY_SCOPES)}")
     try:
         port = int(base.get("port") or 0)
     except (TypeError, ValueError):
         raise SettingsError("SETTINGS_INVALID", "proxy.port 需为整数")
+    raw_domains = base.get("domains")
+    if raw_domains is None:
+        raw_domains = []
+    if not isinstance(raw_domains, list):
+        raise SettingsError("SETTINGS_INVALID", "proxy.domains 需为字符串数组")
+    domains: list[str] = []
+    for item in raw_domains:
+        text = str(item or "").strip().lower()
+        if text and text not in domains:
+            domains.append(text)
     base["protocol"] = proto
+    base["scope"] = scope
+    base["domains"] = domains
     base["port"] = port
     base["host"] = str(base.get("host") or "").strip()
     base["username"] = str(base.get("username") or "").strip()
@@ -208,10 +231,12 @@ def proxy_http_url(spec: Dict[str, Any]) -> str:
 
 
 def proxy_pac_script() -> str:
-    """生成 PAC 脚本（内置浏览器 --proxy-pac-url 取用）：国内域名/内网直连，其余走代理。
+    """生成 PAC 脚本（内置浏览器 --proxy-pac-url 取用）。
 
     - 未配置代理 → 全 DIRECT（浏览器保持直连，不报错）；
-    - 末尾附 `; DIRECT` 作为兜底：代理不可用时 Chromium 自动回落直连，避免整页白屏；
+    - scope=auto：国内域名（.cn）与内网/本机直连，其余走代理；
+    - scope=list：仅 domains 命中项走代理，其余直连（列表为空 = 全直连）；
+    - 末尾附 `; DIRECT` 兜底：代理不可用时 Chromium 自动回落直连，避免整页白屏；
     - 只做字符串匹配（不调用 dnsResolve），不引入本地 DNS 解析；
     - PAC 返回串放不下用户名/密码 → 认证代理不支持（浏览器侧限制）。"""
     spec = proxy_spec()
@@ -222,19 +247,88 @@ def proxy_pac_script() -> str:
     scheme = ("SOCKS5" if str(spec.get("protocol") or "http").lower() == "socks5"
               else "PROXY")
     route = f"{scheme} {host}:{port}; DIRECT"
-    return f"""function FindProxyForURL(url, host) {{
-  if (!host ||
+    # 本机/内网恒直连（两种范围都适用）
+    local = """(!host ||
       isPlainHostName(host) ||
       host == "localhost" ||
-      dnsDomainIs(host, ".cn") ||
       dnsDomainIs(host, ".local") ||
       shExpMatch(host, "10.*") ||
       shExpMatch(host, "127.*") ||
       shExpMatch(host, "192.168.*") ||
       shExpMatch(host, "172.1[6-9].*") ||
       shExpMatch(host, "172.2[0-9].*") ||
-      shExpMatch(host, "172.3[0-1].*")) {{
+      shExpMatch(host, "172.3[0-1].*"))"""
+    if str(spec.get("scope") or "auto") == "list":
+        conds = [_pac_domain_condition(str(d)) for d in (spec.get("domains") or [])]
+        conds = [c for c in conds if c]
+        if not conds:
+            return ('function FindProxyForURL(url, host) { return "DIRECT"; }')
+        match = " ||\n      ".join(conds)
+        return f"""function FindProxyForURL(url, host) {{
+  if {local} {{
+    return "DIRECT";
+  }}
+  if ({match}) {{
+    return "{route}";
+  }}
+  return "DIRECT";
+}}"""
+    return f"""function FindProxyForURL(url, host) {{
+  if {local} ||
+      dnsDomainIs(host, ".cn")) {{
     return "DIRECT";
   }}
   return "{route}";
 }}"""
+
+
+def _pac_domain_condition(pattern: str) -> str:
+    """把一条域名规则转成 PAC 条件表达式。
+
+    - `*.example.com` → 所有子域（shExpMatch）
+    - `example.com`   → 自身 + 所有子域
+    """
+    text = str(pattern or "").strip().lower()
+    if not text:
+        return ""
+    if any(ch in text for ch in "*?[]"):
+        return f'shExpMatch(host, "{text}")'
+    return f'(host == "{text}" || dnsDomainIs(host, ".{text}"))'
+
+
+def _domain_matches(host: str, pattern: str) -> bool:
+    """Python 侧域名匹配（与 PAC 规则一致）：裸域名匹配自身与子域，含通配符按 fnmatch。"""
+    h = str(host or "").strip().lower().rstrip(".")
+    p = str(pattern or "").strip().lower().rstrip(".")
+    if not h or not p:
+        return False
+    if any(ch in p for ch in "*?[]"):
+        return fnmatch.fnmatchcase(h, p) or fnmatch.fnmatchcase(h, p.lstrip("*."))
+    return h == p or h.endswith("." + p)
+
+
+def proxy_host_routed(host: str) -> bool:
+    """该目标 host 是否应走代理（浏览器与 http_request 共用同一套判定）。
+
+    - 未配置代理 → False；
+    - scope=auto：本机/内网/.cn 直连，其余 True；
+    - scope=list：命中 domains 才 True（列表为空 → 全直连）。"""
+    return host_routed_by_spec(proxy_spec(), host)
+
+
+def host_routed_by_spec(spec: Optional[Dict[str, Any]], host: str) -> bool:
+    """按给定代理规格判定目标 host 是否需要走代理（不重新读配置，便于测试与复用）。"""
+    if not spec:
+        return False
+    h = str(host or "").strip().lower().rstrip(".")
+    if not h or h == "localhost" or h.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(h)
+        if ip.is_private or ip.is_loopback or ip.is_link_local:
+            return False
+    except ValueError:
+        pass
+    if str(spec.get("scope") or "auto") == "list":
+        return any(_domain_matches(h, d) for d in (spec.get("domains") or []))
+    return not h.endswith(".cn")

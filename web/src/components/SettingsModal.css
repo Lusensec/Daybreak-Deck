@@ -463,7 +463,8 @@
 .settings-proxy__field--wide { grid-column: 1 / -1; }
 .settings-proxy__label { font-size: var(--text-xs); color: var(--color-text-tertiary); }
 .settings-proxy input,
-.settings-proxy select {
+.settings-proxy select,
+.settings-proxy textarea {
   width: 100%;
   height: var(--control-h-md);
   padding: 0 var(--space-4);
@@ -474,10 +475,35 @@
   font-size: var(--text-sm);
   font-family: var(--font-ui);
 }
+.settings-proxy textarea {
+  height: auto;
+  padding: 6px var(--space-4);
+  resize: vertical;
+  line-height: 1.5;
+  font-family: var(--font-mono);
+}
 .settings-proxy input:focus,
-.settings-proxy select:focus { outline: none; border-color: var(--color-accent); }
+.settings-proxy select:focus,
+.settings-proxy textarea:focus { outline: none; border-color: var(--color-accent); }
 .settings-proxy input:disabled,
-.settings-proxy select:disabled { opacity: 0.5; cursor: not-allowed; }
+.settings-proxy select:disabled,
+.settings-proxy textarea:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 生效范围单选：横向排列，与输入组同一行高 */
+.settings-proxy__radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--color-text);
+  cursor: pointer;
+}
+.settings-proxy__radio input {
+  width: auto;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--color-accent);
+}
 .settings-proxy__row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: var(--space-4); }
 .settings-proxy__row .form-btn { margin-left: 0; }
 .settings-proxy__inline { display: flex; align-items: center; gap: 10px; }

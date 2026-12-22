@@ -307,7 +307,10 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [proxyCfg, setProxyCfg] = useState<{
     protocol: "http" | "socks5";
     host: string; port: number; username: string; password: string;
-  }>({ protocol: "http", host: "", port: 0, username: "", password: "" });
+    // 生效范围：auto=国内直连、其余走代理；list=仅 domainsText 中的域名走代理
+    scope: "auto" | "list"; domainsText: string;
+  }>({ protocol: "http", host: "", port: 0, username: "", password: "",
+       scope: "auto", domainsText: "" });
   // 代理保存前测试：测试站点 + 测试中/测试结果（出口 IP 等）
   const [proxyTestUrl, setProxyTestUrl] = useState<string>("https://ifconfig.me/ip");
   const [proxyTesting, setProxyTesting] = useState(false);
@@ -719,7 +722,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (!open) return;
     sendCommand("settings.get", {})
       .then((r) => {
-        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; network_share?: boolean; command_env_paths?: string[]; proxy?: { protocol?: string; host?: string; port?: number; username?: string; password?: string } };
+        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; network_share?: boolean; command_env_paths?: string[]; proxy?: { protocol?: string; host?: string; port?: number; username?: string; password?: string; scope?: string; domains?: string[] } };
         setCloseToTray(Boolean(cfg.close_to_tray));
         setBrowserDevtools(Boolean(cfg.browser_devtools));
         setAgentCollapseProcessState(Boolean(cfg.agent_collapse_process ?? true));
@@ -737,6 +740,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           port: Number(p?.port) || 0,
           username: String(p?.username ?? ""),
           password: String(p?.password ?? ""),
+          scope: p?.scope === "list" ? "list" : "auto",
+          domainsText: Array.isArray(p?.domains) ? p.domains.join("\n") : "",
         });
       })
       .catch(() => {
@@ -746,7 +751,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         setBrowserHomeUrl(BROWSER_HOME_URL);
         setNetworkShare(false);
         setCommandEnvPaths([]);
-        setProxyCfg({ protocol: "http", host: "", port: 0, username: "", password: "" });
+        setProxyCfg({ protocol: "http", host: "", port: 0, username: "", password: "",
+                      scope: "auto", domainsText: "" });
       });
   }, [open]);
 
@@ -890,6 +896,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       toast.err("填写代理主机需同时给出 1-65535 的端口");
       return;
     }
+    // 域名：按换行 / 逗号 / 空格拆分，去空去重
+    const domains = Array.from(new Set(
+      proxyCfg.domainsText.split(/[\s,，;；]+/).map((s) => s.trim().toLowerCase()).filter(Boolean),
+    ));
+    if (host && proxyCfg.scope === "list" && domains.length === 0) {
+      toast.err("生效范围选了「仅指定域名」，请至少填写一个域名");
+      return;
+    }
     await run(async () => {
       await sendCommand("settings.set", {
         proxy: {
@@ -898,6 +912,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           port: host ? port : 0,
           username: host ? proxyCfg.username : "",
           password: host ? proxyCfg.password : "",
+          scope: proxyCfg.scope,
+          domains,
         },
       });
     }, host
@@ -1652,7 +1668,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <div className="settings-row__main">
                     <div className="settings-row__label">代理服务器地址</div>
                     <div className="settings-row__desc">
-                      填写后：内置浏览器经 PAC 分流（国内域名 / 内网直连，其余走代理），Agent 的 HTTP 请求默认走代理（可用 per-call proxy 覆盖）。支持 http（可同时代理 http / https 出站）与 socks5。LLM 暂不走代理；浏览器改动需重启应用或关闭全部浏览器标签后生效。
+                      填写后：内置浏览器经 PAC 分流、Agent 的 HTTP 请求同样按此规则（可用 per-call proxy 覆盖）。生效范围可选「自动」（国内域名 / 内网直连、其余走代理）或「仅指定域名」（只代理你填写的域名）。支持 http（可同时代理 http / https 出站）与 socks5。LLM 暂不走代理；浏览器改动需重启应用或关闭全部浏览器标签后生效。
                     </div>
                   </div>
                 </div>
@@ -1717,6 +1733,48 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                         disabled={busy}
                         onChange={(e) => setProxyCfg((p) => ({ ...p, password: e.target.value }))}
                       />
+                    </div>
+                    <div className="settings-proxy__field settings-proxy__field--wide">
+                      <span className="settings-proxy__label">生效范围</span>
+                      <div className="settings-proxy__inline">
+                        <label className="settings-proxy__radio">
+                          <input
+                            type="radio"
+                            name="proxy-scope"
+                            checked={proxyCfg.scope === "auto"}
+                            disabled={busy}
+                            onChange={() => setProxyCfg((p) => ({ ...p, scope: "auto" }))}
+                          />
+                          <span>自动（国内直连 / 其余走代理）</span>
+                        </label>
+                        <label className="settings-proxy__radio">
+                          <input
+                            type="radio"
+                            name="proxy-scope"
+                            checked={proxyCfg.scope === "list"}
+                            disabled={busy}
+                            onChange={() => setProxyCfg((p) => ({ ...p, scope: "list" }))}
+                          />
+                          <span>仅指定域名</span>
+                        </label>
+                      </div>
+                    </div>
+                    <div className="settings-proxy__field settings-proxy__field--wide">
+                      <span className="settings-proxy__label">走代理的域名</span>
+                      <textarea
+                        rows={3}
+                        value={proxyCfg.domainsText}
+                        placeholder={"每行一个，支持通配，如：\n*.google.com\nopenai.com\nyoutube.com"}
+                        spellCheck={false}
+                        autoComplete="off"
+                        disabled={busy || proxyCfg.scope !== "list"}
+                        onChange={(e) => setProxyCfg((p) => ({ ...p, domainsText: e.target.value }))}
+                      />
+                      <span className="settings-proxy__hint">
+                        {proxyCfg.scope === "list"
+                          ? "仅这些域名（含子域）走代理，其余直连；留空保存会被拦截"
+                          : "选择「仅指定域名」后生效"}
+                      </span>
                     </div>
                     <div className="settings-proxy__field settings-proxy__field--wide">
                       <span className="settings-proxy__label">测试站点</span>
