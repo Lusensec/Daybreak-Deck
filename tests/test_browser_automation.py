@@ -486,6 +486,80 @@ def test_set_clipboard_empty_raises(monkeypatch):
     assert e.value.code == "CLIPBOARD_EMPTY"
 
 
+def test_win_write_clipboard_uses_global_lock(monkeypatch):
+    """_win_write_clipboard（v3.2.16 崩溃修复回归）：GlobalAlloc(GMEM_MOVEABLE)
+    返回的是内存句柄，数据写入必须经 GlobalLock 取指针 → memmove → GlobalUnlock；
+    直接对句柄地址 memmove 会破坏堆，触发 0xc0000374（STATUS_HEAP_CORRUPTION）。"""
+    import ctypes
+    if sys.platform != "win32":
+        pytest.skip("Windows only")
+
+    calls = {"lock": [], "unlock": []}
+    set_calls = []
+    fake_handle = 0x1000
+    buf = ctypes.create_string_buffer(512)  # 模拟 GlobalLock 返回的可写数据指针
+
+    class _FakeUser32:
+        @staticmethod
+        def OpenClipboard(_hwnd):
+            return 1
+
+        @staticmethod
+        def EmptyClipboard():
+            return None
+
+        @staticmethod
+        def CloseClipboard():
+            return None
+
+        @staticmethod
+        def RegisterClipboardFormatW(_name):
+            return 0x01C9
+
+        @staticmethod
+        def SetClipboardData(fmt, h):
+            set_calls.append((fmt, h))
+            return h
+
+    class _FakeKernel32:
+        @staticmethod
+        def GlobalAlloc(_flags, _size):
+            return fake_handle
+
+        @staticmethod
+        def GlobalLock(h):
+            calls["lock"].append(h)
+            return ctypes.addressof(buf)
+
+        @staticmethod
+        def GlobalUnlock(h):
+            calls["unlock"].append(h)
+
+        @staticmethod
+        def GlobalFree(_h):
+            return None
+
+    # _win_write_clipboard 内部是 `import ctypes; ctypes.windll.user32 / kernel32`，
+    # patch 真实的 ctypes 模块属性（函数结束自动还原）
+    class _FakeWindll:
+        user32 = _FakeUser32
+        kernel32 = _FakeKernel32
+
+    monkeypatch.setattr(ctypes, "windll", _FakeWindll())
+
+    ba._win_write_clipboard("hi", "")
+
+    # 关键断言：发生过 GlobalLock/GlobalUnlock，且 SetClipboardData 拿到的是句柄本身
+    assert calls["lock"] == [fake_handle]
+    assert calls["unlock"] == [fake_handle]
+    assert len(set_calls) == 1
+    fmt, h = set_calls[0]
+    assert fmt == 13  # CF_UNICODETEXT
+    assert h == fake_handle
+    # 数据确实写进了 GlobalLock 返回的内存
+    assert buf.raw[:4].decode("utf-16-le") == "hi"
+
+
 def test_build_cf_html_block_layout():
     """CF_HTML 块：首 4B 小端 = 头长，头含 HTML/Context/StartHTMLTag。"""
     block = ba._build_cf_html_block("<p>hi</p>", "hi")

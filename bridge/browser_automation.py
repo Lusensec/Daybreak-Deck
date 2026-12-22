@@ -38,24 +38,6 @@ def _require_supported() -> None:
         raise BrowserAutomationError("BROWSER_UNSUPPORTED", "浏览器自动化仅支持 Windows")
 
 
-# [debug-lumen-heap-crash] CDP 心跳（取证期保留）：每 tab 每 5s 最多打一行，
-# 崩溃后据此比对"最后一笔 CDP 调用"与崩溃时间的距离（验证 H3）
-_CDP_HEARTBEAT: dict = {}
-
-
-def _cdp_beat(tab_id: str, method: str) -> None:
-    try:
-        import time
-
-        now = time.monotonic()
-        last = _CDP_HEARTBEAT.get(tab_id)
-        if last is None or now - last >= 5.0:
-            _CDP_HEARTBEAT[tab_id] = now
-            print(f"[debug] CDP {tab_id} → {method}")
-    except Exception:  # noqa: BLE001 —— 心跳日志绝不影响 CDP 主流程
-        pass
-
-
 def _native_error(err: Exception) -> BrowserAutomationError:
     return BrowserAutomationError(
         getattr(err, "code", "BROWSER_ERROR"),
@@ -323,8 +305,6 @@ def eval_js(tab_id: str, script: str, timeout: float = 30) -> Any:
 def call_cdp(tab_id: str, method: str, params: Optional[dict] = None,
              timeout: float = 30, cancel_event=None) -> Any:
     """调用 DevTools Protocol 方法，返回解析后的 JSON 结果。"""
-    # [debug-lumen-heap-crash] CDP 心跳：每 tab 每 5s 最多一行，崩溃后比对"最后一笔 CDP"与崩溃时间
-    _cdp_beat(tab_id, method)
     _require_supported()
     _ms(timeout)
     _cancelled(cancel_event, tab_id)
@@ -982,43 +962,56 @@ def _win_write_clipboard(text: str, html: str) -> None:
 
     不走 navigator.clipboard（自动化无用户手势会被拒），直接系统级写入，
     使后续 Ctrl+V 粘贴能取到纯文本与富文本两种格式。
+
+    注意：GlobalAlloc(GMEM_MOVEABLE) 返回的是内存句柄而非可写数据指针，
+    必须先 GlobalLock 取数据指针再 memmove，直接写句柄地址会破坏堆
+    （0xc0000374 STATUS_HEAP_CORRUPTION）。
     """
     import ctypes
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     kernel32.GlobalAlloc.restype = ctypes.c_void_p
     kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    kernel32.GlobalFree.restype = ctypes.c_void_p
+    kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
     user32.SetClipboardData.restype = ctypes.c_void_p
     user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
-    user32.RegisterClipboardFormatW.restype = ctypes.c_int
+    user32.RegisterClipboardFormatW.restype = ctypes.c_uint
+    user32.RegisterClipboardFormatW.argtypes = [ctypes.c_wchar_p]
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.OpenClipboard.restype = ctypes.c_int
 
     GMEM_MOVEABLE = 0x0002
     CF_UNICODETEXT = 13
 
-    if not user32.OpenClipboard(0):
+    def _set(fmt: int, data: bytes) -> None:
+        h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h:
+            raise BrowserAutomationError("CLIPBOARD_ALLOC_FAILED", "剪贴板内存分配失败")
+        p = kernel32.GlobalLock(h)
+        if not p:
+            kernel32.GlobalFree(h)
+            raise BrowserAutomationError("CLIPBOARD_ALLOC_FAILED", "剪贴板内存加锁失败")
+        ctypes.memmove(p, data, len(data))
+        kernel32.GlobalUnlock(h)
+        if not user32.SetClipboardData(fmt, h):
+            kernel32.GlobalFree(h)
+            raise BrowserAutomationError("CLIPBOARD_SET_FAILED", "写入剪贴板失败")
+
+    if not user32.OpenClipboard(None):
         raise BrowserAutomationError(
             "CLIPBOARD_OPEN_FAILED", "无法打开系统剪贴板（可能被其他程序占用）")
     try:
         user32.EmptyClipboard()
         if html:
-            block = _build_cf_html_block(html, text)
-            h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(block))
-            if not h:
-                raise BrowserAutomationError("CLIPBOARD_ALLOC_FAILED", "剪贴板内存分配失败")
-            ctypes.memmove(h, block, len(block))
             fmt = user32.RegisterClipboardFormatW("HTML Format")
-            if fmt and user32.SetClipboardData(fmt, h) is None:
-                kernel32.GlobalFree(h)
-                raise BrowserAutomationError("CLIPBOARD_SET_FAILED", "写入 HTML 剪贴板失败")
+            if fmt:
+                _set(fmt, _build_cf_html_block(html, text))
         if text:
-            wbytes = text.encode("utf-16-le") + b"\x00\x00"
-            h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(wbytes))
-            if not h:
-                raise BrowserAutomationError("CLIPBOARD_ALLOC_FAILED", "剪贴板内存分配失败")
-            ctypes.memmove(h, wbytes, len(wbytes))
-            if user32.SetClipboardData(CF_UNICODETEXT, h) is None:
-                kernel32.GlobalFree(h)
-                raise BrowserAutomationError("CLIPBOARD_SET_FAILED", "写入文本剪贴板失败")
+            _set(CF_UNICODETEXT, text.encode("utf-16-le") + b"\x00\x00")
     finally:
         user32.CloseClipboard()
 

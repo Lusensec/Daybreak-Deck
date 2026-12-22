@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.15"
+APP_VERSION = "3.2.16"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.16":
+"""
+修复 Agent 操作内置浏览器时随机崩溃退出（0xc0000374 堆损坏）：
+1、根因：browser_set_clipboard 写系统剪贴板的 _win_write_clipboard 把 GlobalAlloc(GMEM_MOVEABLE) 返回的内存句柄当成可写指针直接 memmove 写入，破坏堆元数据；随后 SetClipboardData 失败，并在之后的堆操作中触发堆校验失败（STATUS_HEAP_CORRUPTION）导致整个进程直接退出
+2、修复：改为 GlobalLock 取数据指针 → memmove → GlobalUnlock → SetClipboardData，并为 GlobalLock/GlobalUnlock/GlobalFree/RegisterClipboardFormatW 等补齐 argtypes/restype（此前 GlobalFree 缺 64 位参数声明会抛 OverflowError: int too long to convert）
+3、移除 v3.2.15 的临时崩溃取证插桩（CDP 心跳日志、托管异常钩子、DAYBREAK_NO_WNDHOOK 开关）
+""",
     "v3.2.15":
 """
 崩溃诊断 + 顶栏拖移修复：
