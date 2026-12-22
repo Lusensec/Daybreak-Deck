@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.7"
+APP_VERSION = "3.2.8"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.8":
+"""
+工作流画布层叠与复制修复：
+1、复制节点落点改为尺寸感知（原节点右侧 +24px，不再与原节点大面积重叠）且复制节点自动提至最上层
+2、画布启用 zIndexMode="auto" + 节点显式 zIndex（点击 / 拖拽结束 / 右键 / 复制时提层），最近操作的节点恒在最上层，节点运行结果框展开不再被相邻节点遮盖
+3、子画布（循环 / 批处理容器）同步修复
+""",
     "v3.2.7":
 """
 品牌重命名为「曦枢 Lumen」：

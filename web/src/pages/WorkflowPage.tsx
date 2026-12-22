@@ -1341,6 +1341,13 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     [workflow.edges, initialNodeIds],
   );
   const [edges, setEdges, onEdgesChangeBase] = useEdgesState<FlowEdge>(initialEdges);
+  // v3.2.8 层叠管理：节点 zIndex 单调递增计数器（点击/拖拽结束/右键/复制 时提层 → 最近操作的节点恒在最上层）
+  const maxZRef = useRef(0);
+  const bringToFront = useCallback((id: string) => {
+    maxZRef.current += 1;
+    const z = maxZRef.current;
+    setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, zIndex: z } : n)));
+  }, [setNodes]);
   const [viewport, setViewport] = useState<WorkflowViewport>(workflow.viewport);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nativeBrowser, setNativeBrowser] = useState<boolean | null>(null);
@@ -2008,12 +2015,16 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   function duplicateNode(nodeId: string) {
     const src = nodes.find((n) => n.id === nodeId);
     if (!src) return;
+    // v3.2.8：复制落点按实测宽度偏移（原节点右侧 +24px，同行不重叠）；旧版固定 +40/+40 会与宽 256px 的原节点大面积重叠
+    const w = src.measured?.width ?? 256;
     const node: FlowNode = {
       id: newId(),
       type: src.type,
-      position: { x: src.position.x + 40, y: src.position.y + 40 },
+      position: { x: src.position.x + w + 24, y: src.position.y },
       data: stripRuntimeData(src.data),
+      zIndex: maxZRef.current + 1, // 新复制节点恒在最上层
     };
+    maxZRef.current += 1;
     setNodes((ns) => [...ns, node]);
     setSelectedId(node.id);
     markDirty();
@@ -2176,6 +2187,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   function openNodeMenu(e: React.MouseEvent, node: FlowNode) {
     e.preventDefault();
     setPicker(null);
+    bringToFront(node.id); // 右键节点 → 提至最上层，避免被相邻节点遮盖
     let ids: string[];
     if (node.selected) {
       const selected = nodes.filter((n) => n.selected).map((n) => n.id);
@@ -2392,6 +2404,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             onReconnectEnd={onReconnectEnd}
             onBeforeDelete={onBeforeDelete}
             edgesReconnectable
+            zIndexMode="auto"
             onInit={(inst) => { instRef.current = inst; }}
             onMoveEnd={(_e, vp) => {
               const prev = viewportRef.current;
@@ -2403,6 +2416,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               setSelectedId(node.id);
               setPicker(null);
               setNodeMenu(null);
+              bringToFront(node.id); // 点击（含点运行结果框）→ 该节点提至最上层，展开框不被其它节点遮盖
             }}
             onPaneClick={() => {
               setSelectedId(null);
@@ -2414,7 +2428,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             onMouseMove={handleMouseMove}
             onEdgeDoubleClick={(_e, edge) => onEdgeDoubleClick(edge)}
             onNodeDragStart={() => { nodeDragRef.current = true; }}
-            onNodeDragStop={() => { nodeDragRef.current = false; }}
+            onNodeDragStop={(_e, node) => { nodeDragRef.current = false; bringToFront(node.id); }}
             selectionKeyCode="Control"
             selectionMode={SelectionMode.Partial}
             multiSelectionKeyCode="Shift"
@@ -3317,6 +3331,13 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
       markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
     })),
   );
+  // v3.2.8 层叠管理（子画布）：节点 zIndex 单调递增计数器
+  const subMaxZRef = useRef(0);
+  const subBringToFront = useCallback((id: string) => {
+    subMaxZRef.current += 1;
+    const z = subMaxZRef.current;
+    setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, zIndex: z } : n)));
+  }, [setNodes]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [picker, setPicker] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
   const [pluginLib, setPluginLib] = useState<{ x: number; y: number; flowX: number; flowY: number } | null>(null);
@@ -3471,11 +3492,15 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
   function duplicateNode(nodeId: string) {
     const src = nodes.find((n) => n.id === nodeId);
     if (!src) return;
+    // v3.2.8：复制落点按实测宽度偏移（原节点右侧 +24px，同行不重叠）；新复制节点提至最上层
+    const w = src.measured?.width ?? 256;
+    subMaxZRef.current += 1;
     const node: FlowNode = {
       id: newId(),
       type: src.type,
-      position: { x: src.position.x + 32, y: src.position.y + 32 },
+      position: { x: src.position.x + w + 24, y: src.position.y },
       data: stripRuntimeData(src.data),
+      zIndex: subMaxZRef.current,
     };
     setNodes((ns) => [...ns, node]);
     setSelectedId(node.id);
@@ -3537,11 +3562,13 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
             }, es))}
             onConnectEnd={(e, s) => snapConnectToNode(e, s, setEdges)}
             onInit={(inst) => { instRef.current = inst; }}
-            onNodeClick={(_e, node) => { setSelectedId(node.id); setPicker(null); setNodeMenu(null); }}
+            zIndexMode="auto"
+            onNodeClick={(_e, node) => { subBringToFront(node.id); setSelectedId(node.id); setPicker(null); setNodeMenu(null); }}
             onPaneClick={() => { setSelectedId(null); setPicker(null); setNodeMenu(null); }}
             onPaneContextMenu={(e) => { e.preventDefault(); setPicker(null); setNodeMenu(null); openPicker(e.clientX, e.clientY); }}
             onNodeContextMenu={(e, node) => {
               e.preventDefault();
+              subBringToFront(node.id);
               setSelectedId(node.id);
               setPicker(null);
               setNodeMenu({ x: e.clientX, y: e.clientY, id: node.id });
