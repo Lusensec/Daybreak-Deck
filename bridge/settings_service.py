@@ -247,8 +247,10 @@ def proxy_pac_script() -> str:
     scheme = ("SOCKS5" if str(spec.get("protocol") or "http").lower() == "socks5"
               else "PROXY")
     route = f"{scheme} {host}:{port}; DIRECT"
-    # 本机/内网恒直连（两种范围都适用）
-    local = """(!host ||
+    # 本机/内网恒直连（两种范围都适用）。注意：这里只给出"条件主体"，
+    # 外层括号由下面的 f-string 统一包围，避免出现 `...)) || x)` 这类语法错误
+    # （PAC 有语法错误时 Chromium 会静默回落 DIRECT，浏览器就不走代理了）。
+    local = """!host ||
       isPlainHostName(host) ||
       host == "localhost" ||
       dnsDomainIs(host, ".local") ||
@@ -257,7 +259,7 @@ def proxy_pac_script() -> str:
       shExpMatch(host, "192.168.*") ||
       shExpMatch(host, "172.1[6-9].*") ||
       shExpMatch(host, "172.2[0-9].*") ||
-      shExpMatch(host, "172.3[0-1].*"))"""
+      shExpMatch(host, "172.3[0-1].*")"""
     if str(spec.get("scope") or "auto") == "list":
         conds = [_pac_domain_condition(str(d)) for d in (spec.get("domains") or [])]
         conds = [c for c in conds if c]
@@ -265,7 +267,7 @@ def proxy_pac_script() -> str:
             return ('function FindProxyForURL(url, host) { return "DIRECT"; }')
         match = " ||\n      ".join(conds)
         return f"""function FindProxyForURL(url, host) {{
-  if {local} {{
+  if ({local}) {{
     return "DIRECT";
   }}
   if ({match}) {{
@@ -274,7 +276,7 @@ def proxy_pac_script() -> str:
   return "DIRECT";
 }}"""
     return f"""function FindProxyForURL(url, host) {{
-  if {local} ||
+  if ({local} ||
       dnsDomainIs(host, ".cn")) {{
     return "DIRECT";
   }}

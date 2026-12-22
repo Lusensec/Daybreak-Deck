@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.13"
+APP_VERSION = "3.2.14"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.14":
+"""
+修复 PAC 脚本语法错误导致代理不生效：
+local 条件串（本机/内网直连判定）末尾多出一对括号（...)) ||），PAC 有语法错误时
+Chromium 会静默回落 DIRECT，浏览器实际不走代理。现去掉 local 外层括号，由 f-string
+模板统一包围（if ({local} || ...)），新增 2 个测试用例校验生成脚本的括号平衡。
+""",
     "v3.2.13":
 """
 请求代理新增「生效范围」与域名白名单：
