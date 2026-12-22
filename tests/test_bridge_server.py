@@ -164,6 +164,15 @@ def test_http_ping_and_token(server: str):
         assert json.loads(r.read().decode())["token"] == TOKEN
 
 
+def test_proxy_pac_served(server: str):
+    """内置浏览器的 PAC 路由：免 token、正确 MIME、no-store、含 FindProxyForURL。"""
+    with urllib.request.urlopen(f"{server}/proxy.pac", timeout=5) as r:
+        assert r.status == 200
+        assert "application/x-ns-proxy-autoconfig" in (r.headers.get("Content-Type") or "")
+        assert "no-store" in (r.headers.get("Cache-Control") or "")
+        assert "FindProxyForURL" in r.read().decode("utf-8")
+
+
 def test_http_rpc_ack_envelope(server: str):
     status, body = _rpc(server, "echo", {"msg": "hi"})
     assert status == 200

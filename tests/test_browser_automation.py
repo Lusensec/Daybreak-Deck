@@ -470,60 +470,6 @@ def test_set_clipboard_cdp_paste_sequence(monkeypatch):
     assert calls == ["Input.dispatchKeyEvent", "Input.dispatchKeyEvent"]
 
 
-# ---- 代理（CDP Network.setProxy） ----
-
-def test_set_proxy_http_builds_cdp_params(monkeypatch):
-    calls = []
-
-    def _cdp(tab_id, method, params=None, timeout=30, cancel_event=None):
-        calls.append((tab_id, method, params))
-        return {}
-
-    monkeypatch.setattr(ba, "call_cdp", _cdp)
-    ba.set_proxy("t1", {"protocol": "http", "host": "1.2.3.4", "port": 7890,
-                        "username": "u", "password": "p"})
-    assert calls[0][1] == "Network.setProxy"
-    proxy = calls[0][2]["proxy"]
-    assert proxy["host"] == "1.2.3.4" and proxy["port"] == 7890
-    assert proxy["username"] == "u" and proxy["password"] == "p"
-    assert "socksProxy" not in proxy
-
-
-def test_set_proxy_socks5_sets_socksproxy(monkeypatch):
-    calls = []
-
-    def _cdp(tab_id, method, params=None, timeout=30, cancel_event=None):
-        calls.append((tab_id, method, params))
-        return {}
-
-    monkeypatch.setattr(ba, "call_cdp", _cdp)
-    ba.set_proxy("t1", {"protocol": "socks5", "host": "10.0.0.5", "port": 1080})
-    assert calls[0][2]["proxy"]["socksProxy"] == "socks5"
-    assert calls[0][2]["proxy"]["port"] == 1080
-
-
-def test_clear_proxy_sends_empty_host(monkeypatch):
-    calls = []
-
-    def _cdp(tab_id, method, params=None, timeout=30, cancel_event=None):
-        calls.append((tab_id, method, params))
-        return {}
-
-    monkeypatch.setattr(ba, "call_cdp", _cdp)
-    ba.clear_proxy("t1")
-    assert calls[0][1] == "Network.setProxy"
-    assert calls[0][2]["proxy"]["host"] == ""
-
-
-def test_set_proxy_rejects_bad_input():
-    with pytest.raises(ba.BrowserAutomationError):
-        ba.set_proxy("t1", {"protocol": "http", "host": "", "port": 7890})
-    with pytest.raises(ba.BrowserAutomationError):
-        ba.set_proxy("t1", {"protocol": "http", "host": "1.2.3.4", "port": 99999})
-    with pytest.raises(ba.BrowserAutomationError):
-        ba.set_proxy("t1", {"protocol": "http", "host": "1.2.3.4", "port": 0})
-
-
 def test_set_clipboard_no_paste_skips_cdp(monkeypatch):
     monkeypatch.setattr(ba, "_require_supported", lambda: None)
     monkeypatch.setattr(ba, "_win_write_clipboard", lambda *_a, **_kw: None)

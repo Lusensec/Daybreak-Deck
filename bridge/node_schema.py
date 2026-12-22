@@ -27,11 +27,9 @@ _BUILTIN_DEFAULT_TOOLS = [
 # 可选工具：新建 Agent 默认不勾选，按需在白名单显式开启（有意排除，非遗漏）：
 #  - save_memory：记忆默认走 auto_memory 自动沉淀；且其在手动审批策略下每次调用都要弹窗确认
 #  - pick_file：弹原生文件选择对话框的交互型工具，默认不带、需要时再开
-#  - proxy：网络代理开关（环境项，非可调用工具）；勾选后本 Agent 的内置浏览器与 http_request 走通用设置里的代理
 _BUILTIN_OPTIONAL_TOOLS = [
     "builtin:save_memory",
     "builtin:pick_file",
-    "builtin:proxy",
 ]
 
 

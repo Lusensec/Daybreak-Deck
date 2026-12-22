@@ -1,6 +1,6 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
-import { Maximize, Copy, Minus, X, Menu, Search, Settings } from "lucide-react";
+import { Maximize, Copy, Minus, X, Menu, Search, Settings, Sun, Moon, Monitor } from "lucide-react";
 import { useTheme } from "../theme/ThemeProvider";
 import { connectBridge, disconnectBridge, useConnStore, sendCommand, fetchBridgeToken, subscribeEvent } from "../services/ws";
 import { NavBarRow } from "./DynamicMenuNav";
@@ -31,7 +31,7 @@ import { ErrorBoundary, useRetryableLazy } from "./ErrorBoundary";
 const BRIDGE_HOSTED = !import.meta.env.DEV;
 
 export default function AppShell() {
-  const { isDark } = useTheme();
+  const { isDark, theme, set: setTheme } = useTheme();
   const conn = useConnStore((s) => s.status);
   const online = conn === "online";
   const lastError = useConnStore((s) => s.lastError);
@@ -456,6 +456,14 @@ export default function AppShell() {
             onClick={() => useSettingsModal.getState().openModal()}
           >
             <Settings size={15} />
+          </IconButton>
+          {/* 外观主题快捷切换：浅色 → 深色 → 跟随系统 循环；图标=点按后将进入的主题；与设置弹窗「外观」区同源（ThemeContext） */}
+          <IconButton
+            label={theme === "light" ? "切换到深色" : theme === "dark" ? "切换到浅色" : "切换主题（当前：跟随系统）"}
+            size="sm"
+            onClick={() => setTheme(theme === "light" ? "dark" : theme === "dark" ? "system" : "light")}
+          >
+            {theme === "light" ? <Moon size={15} /> : theme === "dark" ? <Sun size={15} /> : <Monitor size={15} />}
           </IconButton>
           {/* 自定义窗口控件（仅无边框窗口形态；顺序=原生 最小化/最大化/关闭） */}
           {windowed ? (

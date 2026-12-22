@@ -172,7 +172,7 @@ def test_proxy_http_url_with_credentials(iso_root):
 
 
 def test_proxy_socks5_spec(iso_root):
-    """socks5：spec 协议为 socks5（浏览器走 CDP socksProxy；http_request 需 PySocks）。"""
+    """socks5：spec 协议为 socks5（浏览器走 PAC SOCKS5；http_request 需 PySocks）。"""
     settings_service.set({"proxy": _proxy(protocol="socks5", host="10.0.0.5", port=1080)})
     spec = settings_service.proxy_spec()
     assert spec["protocol"] == "socks5"
@@ -203,3 +203,37 @@ def test_proxy_rejects_invalid_protocol(iso_root):
 def test_proxy_rejects_non_dict(iso_root):
     with pytest.raises(settings_service.SettingsError):
         settings_service.set({"proxy": "http://x"})
+
+
+def test_pac_script_all_direct_when_unconfigured(iso_root):
+    """未配置代理 → PAC 恒返回 DIRECT（浏览器保持直连）。"""
+    pac = settings_service.proxy_pac_script()
+    assert "FindProxyForURL" in pac
+    assert pac.count("DIRECT") == 1
+    assert "PROXY" not in pac and "SOCKS5" not in pac
+
+
+def test_pac_script_http_routes_foreign_through_proxy(iso_root):
+    """http 代理 → 国内/内网直连，其余 PROXY，并带 DIRECT 兜底。"""
+    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897)})
+    pac = settings_service.proxy_pac_script()
+    assert "PROXY 127.0.0.1:7897; DIRECT" in pac
+    assert 'dnsDomainIs(host, ".cn")' in pac
+    assert 'shExpMatch(host, "192.168.*")' in pac
+    assert "dnsResolve" not in pac  # 不做本地 DNS 解析
+
+
+def test_pac_script_socks5_scheme(iso_root):
+    settings_service.set({"proxy": _proxy(protocol="socks5", host="10.0.0.5", port=1080)})
+    pac = settings_service.proxy_pac_script()
+    assert "SOCKS5 10.0.0.5:1080; DIRECT" in pac
+    assert "PROXY" not in pac
+
+
+def test_pac_script_has_no_credentials(iso_root):
+    """PAC 返回串放不下账号密码（浏览器侧限制，需明确不泄漏到脚本里）。"""
+    settings_service.set({"proxy": _proxy(host="proxy.example", port=8443,
+                                          username="alice", password="s3cret")})
+    pac = settings_service.proxy_pac_script()
+    assert "alice" not in pac and "s3cret" not in pac
+    assert "PROXY proxy.example:8443; DIRECT" in pac

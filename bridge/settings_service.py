@@ -48,8 +48,8 @@ _DEFAULTS: Dict[str, Any] = {
     "agent_collapse_process": True,
     "network_share": False,
     "command_env_paths": [],
-    # 代理（访问国外站点 / 境外 LLM API / Agent 浏览器）：仅存代理服务器地址，
-    #   是否启用由 Agent 侧勾选（builtin:proxy 内置项）决定，此处不含 enabled 开关。
+    # 代理（访问国外站点 / 境外 LLM API / Agent 浏览器）：仅存代理服务器地址，无 enabled 开关；
+    #   host 非空即"已配置"，由 Agent http_request 与内置浏览器 PAC 直接取用。
     #   protocol: http（HTTP CONNECT，可同时代理 http/https 出站）| socks5
     "proxy": {
         "protocol": "http",
@@ -186,9 +186,7 @@ def proxy_config() -> Dict[str, Any]:
 
 
 def proxy_spec() -> Optional[Dict[str, Any]]:
-    """有效代理规格：已配置（host 非空）返回 dict，未配置返回 None。
-
-    是否启用由 Agent 勾选（builtin:proxy）决定，这里只回答"有没有可用地址"。"""
+    """有效代理规格：已配置（host 非空）返回 dict，未配置返回 None。"""
     p = proxy_config()
     if not p.get("host"):
         return None
@@ -207,3 +205,36 @@ def proxy_http_url(spec: Dict[str, Any]) -> str:
     host = str(spec.get("host") or "").strip()
     port = int(spec.get("port") or 0)
     return f"http://{_cred(host, port, str(spec.get('username') or ''), str(spec.get('password') or ''))}"
+
+
+def proxy_pac_script() -> str:
+    """生成 PAC 脚本（内置浏览器 --proxy-pac-url 取用）：国内域名/内网直连，其余走代理。
+
+    - 未配置代理 → 全 DIRECT（浏览器保持直连，不报错）；
+    - 末尾附 `; DIRECT` 作为兜底：代理不可用时 Chromium 自动回落直连，避免整页白屏；
+    - 只做字符串匹配（不调用 dnsResolve），不引入本地 DNS 解析；
+    - PAC 返回串放不下用户名/密码 → 认证代理不支持（浏览器侧限制）。"""
+    spec = proxy_spec()
+    if not spec:
+        return 'function FindProxyForURL(url, host) { return "DIRECT"; }'
+    host = str(spec.get("host") or "").strip()
+    port = int(spec.get("port") or 0)
+    scheme = ("SOCKS5" if str(spec.get("protocol") or "http").lower() == "socks5"
+              else "PROXY")
+    route = f"{scheme} {host}:{port}; DIRECT"
+    return f"""function FindProxyForURL(url, host) {{
+  if (!host ||
+      isPlainHostName(host) ||
+      host == "localhost" ||
+      dnsDomainIs(host, ".cn") ||
+      dnsDomainIs(host, ".local") ||
+      shExpMatch(host, "10.*") ||
+      shExpMatch(host, "127.*") ||
+      shExpMatch(host, "192.168.*") ||
+      shExpMatch(host, "172.1[6-9].*") ||
+      shExpMatch(host, "172.2[0-9].*") ||
+      shExpMatch(host, "172.3[0-1].*")) {{
+    return "DIRECT";
+  }}
+  return "{route}";
+}}"""

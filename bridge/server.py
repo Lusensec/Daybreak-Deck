@@ -431,6 +431,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/token":
             self._send_json({"token": self.token_getter()})
             return
+        if path == "/proxy.pac":
+            self._serve_pac()
+            return
         if path == "/api/plugin-template.zip":
             self._serve_plugin_template()
             return
@@ -447,6 +450,30 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return
         self._serve_static(path)
+
+    def _serve_pac(self) -> None:
+        """内置浏览器 PAC 脚本（--proxy-pac-url 取用）：国内域名直连、其余走代理。
+
+        - 免 token：浏览器进程拿不到 token，且内容仅含代理地址；
+        - 仅允许本机取：network_share 监听到 0.0.0.0 时不向局域网暴露代理地址；
+        - no-store：改代理地址后 Chromium 重取能立刻拿到新值（不保证立即重取）。"""
+        peer = self.client_address[0] if self.client_address else ""
+        if peer not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
+            return
+        try:
+            from . import settings_service
+
+            body = settings_service.proxy_pac_script().encode("utf-8")
+        except Exception:
+            self._send_json({"ok": False, "code": "PAC_FAILED"}, status=500)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ns-proxy-autoconfig")
+        self.send_header("Cache-Control", "no-store, max-age=0")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _serve_plugin_template(self) -> None:
         """直接下载本地生成的插件模板 zip（根目录含 SKILL.md）。"""

@@ -1867,37 +1867,30 @@ def test_http_request_schema_has_proxy_prop():
     assert props["proxy"]["type"] == "string"
 
 
-def test_proxy_is_a_registered_env_flag_tool():
-    """builtin:proxy 作为环境开关登记进注册表（供 node_schema 对账），标记 _env_flag。"""
-    assert "proxy" in agent_service._BUILTIN_TOOLS
-    assert agent_service._BUILTIN_TOOLS["proxy"].get("_env_flag") is True
+def test_proxy_tool_removed_from_builtin_registry():
+    """代理改为 PAC 全局方案后，builtin:proxy 伪工具已移除。"""
+    assert "proxy" not in agent_service._BUILTIN_TOOLS
 
 
-def test_build_tools_excludes_proxy_from_model_tools():
-    """勾选的 builtin:proxy 不进入模型可见工具集（它不是可调用工具）。"""
+def test_build_tools_ignores_legacy_proxy_tool():
+    """旧配置里的 builtin:proxy 不再报错（兼容），且不进模型工具集。"""
     entries = agent_service._build_tools(["builtin:http_request", "builtin:proxy"])
     builtins = [e.get("builtin") for e in entries]
     assert "proxy" not in builtins
     assert "http_request" in builtins
 
 
-def test_agent_proxy_spec_gating(monkeypatch):
-    """未勾选 builtin:proxy 或 未填代理地址 → 直连（None）。"""
+def test_global_proxy_spec_follows_settings(monkeypatch):
+    """http_request 的默认代理来自通用设置（不再依赖 Agent 勾选）。"""
     import bridge.settings_service as ss
     monkeypatch.setattr(ss, "proxy_spec", lambda: None)
-    assert agent_service._agent_proxy_spec({"tools": []}) is None
-    assert agent_service._agent_proxy_spec(
-        {"tools": ["builtin:http_request"]}) is None
-    # 勾选了但通用设置没配 host（proxy_spec 返 None）→ 仍 None
-    assert agent_service._agent_proxy_spec({"tools": ["builtin:proxy"]}) is None
-    # 配了地址 → 勾选才返回 spec；未勾选仍 None
+    assert agent_service._global_proxy_spec() is None
     monkeypatch.setattr(
         ss, "proxy_spec",
         lambda: {"protocol": "http", "host": "1.2.3.4", "port": 7890,
                  "username": "", "password": ""})
-    spec = agent_service._agent_proxy_spec({"tools": ["builtin:proxy"]})
+    spec = agent_service._global_proxy_spec()
     assert spec and spec["host"] == "1.2.3.4" and spec["port"] == 7890
-    assert agent_service._agent_proxy_spec({"tools": []}) is None
 
 
 def test_resolve_http_proxy_per_call_wins():

@@ -303,8 +303,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [netCopied, setNetCopied] = useState(false);
   // 「命令搜索路径」：用户自定义的 PATH 目录列表，MCP / Agent 命令查找时追加搜索
   const [commandEnvPaths, setCommandEnvPaths] = useState<string[]>([]);
-  // 「网络代理」：访问国外站点 / 境外 LLM API / 内置浏览器（proxy，存 config/settings.json）
-  // 「请求代理」：访问境外站点（proxy，存 config/settings.json；启用与否由各 Agent 勾选「代理」内置项决定）
+  // 「请求代理」：内置浏览器 PAC 分流 + Agent http_request 默认代理（proxy，存 config/settings.json）
   const [proxyCfg, setProxyCfg] = useState<{
     protocol: "http" | "socks5";
     host: string; port: number; username: string; password: string;
@@ -883,7 +882,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     setCommandEnvPaths((prev) => prev.filter((_, i) => i !== index));
   }
 
-  /** 请求代理（proxy 存桥接侧 config/settings.json；是否启用由各 Agent 勾选「代理」内置项决定） */
+  /** 请求代理（proxy 存桥接侧 config/settings.json；host 非空即生效） */
   async function saveProxyCfg() {
     const host = proxyCfg.host.trim();
     const port = Number(proxyCfg.port) || 0;
@@ -902,7 +901,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         },
       });
     }, host
-      ? "已保存请求代理（各 Agent 勾选「代理」内置项后生效）"
+      ? "已保存请求代理（内置浏览器需重启应用后生效）"
       : "已清空请求代理");
   }
 
@@ -1653,7 +1652,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <div className="settings-row__main">
                     <div className="settings-row__label">代理服务器地址</div>
                     <div className="settings-row__desc">
-                      此处仅填写代理服务器地址；是否启用由各 Agent 勾选「代理」内置项决定（勾选后其内置浏览器与 http_request 经此代理访问境外站点）。支持 http（可同时代理 http / https 出站）与 socks5。LLM 暂不走代理。
+                      填写后：内置浏览器经 PAC 分流（国内域名 / 内网直连，其余走代理），Agent 的 HTTP 请求默认走代理（可用 per-call proxy 覆盖）。支持 http（可同时代理 http / https 出站）与 socks5。LLM 暂不走代理；浏览器改动需重启应用或关闭全部浏览器标签后生效。
                     </div>
                   </div>
                 </div>

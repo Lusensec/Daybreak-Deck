@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.11"
+APP_VERSION = "3.2.12"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,12 +289,22 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.12":
+"""
+代理方案升级为全局 PAC 脚本：
+1、内置浏览器代理改为进程级 --proxy-pac-url（Chromium 原生支持，比 CDP Network.setProxy 对 WebView2 可靠得多）；PAC 脚本由后端 /proxy.pac 端点动态生成：国内域名/内网直连、其余走代理，末尾 DIRECT 兜底防白屏
+2、移除 Agent 级 builtin:proxy 勾选开关（旧 CDP 热切方案对 WebView2 无效）；代理改为全局——填写「通用设置 → 请求代理」host 后，内置浏览器与所有 Agent 的 http_request 均经代理，无需逐项勾选
+3、http_request 代理来源简化为：per-call proxy 参数 > 通用设置 proxy_spec > 直连；旧版 Agent 勾选项自动忽略（兼容旧配置）
+4、/proxy.pac 免 token、仅允许 127.0.0.1 取用（network_share 时不向局域网暴露）；Cache-Control: no-store 确保改代理地址后浏览器重取立即生效
+5、favicon-light.png 小幅更新
+""",
     "v3.2.11":
 """
-修复 SOCKS5 代理数据不通问题：
-本地 getaddrinfo 会优先选中目标站点的 IPv6 地址，而 Clash 等代理只走 IPv4，
-导致隧道建立成功但 TLS 数据流 EOF/连接被断开。现改为 rdns=True（远端 DNS 解析，
-由代理侧选 A 记录），兼容 PySocks 新旧两种 set_proxy 签名（try/except TypeError 降级）。
+内置浏览器代理改走 PAC + SOCKS5 数据流修复：
+1、修复 SOCKS5 代理数据不通：本地 getaddrinfo 会优先选中目标站点的 IPv6 地址，而 Clash 等代理只走 IPv4，导致隧道建立成功但 TLS 数据流 EOF/连接被断开。改为 rdns=True（远端 DNS 解析，由代理侧选 A 记录），兼容 PySocks 新旧两种 set_proxy 签名
+2、内置浏览器代理改走 PAC 脚本（--proxy-pac-url）：国内域名 / 内网直连，其余走代理，末尾 DIRECT 兜底；不再使用对 WebView2 无效的 CDP Network.setProxy
+3、新增 /proxy.pac 路由（仅本机可读、no-store）：按通用设置实时生成脚本，改代理地址无需重建浏览器标签
+4、移除 Agent 内置工具中的 builtin:proxy 伪项：浏览器代理为进程级（PAC 全局分流），http_request 默认使用通用设置里的代理（per-call proxy 仍可覆盖 / 传空直连）
 """,
     "v3.2.10":
 """

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -191,12 +192,39 @@ _EXTRA_BROWSER_ARGS = (
 )
 
 
-def _browser_args() -> str:
-    """Chromium 启动参数（节流开关等）。
+def _pac_url() -> str:
+    """内置浏览器的 PAC 地址（--proxy-pac-url 用）。
 
-    代理不再走进程级 --proxy-server：改由 Agent 级经 CDP Network.setProxy 按 tab
-    热切（见 agent_service._apply_browser_proxy），支持 per-Agent 直连/代理并存。"""
-    return _EXTRA_BROWSER_ARGS
+    未配置代理时返回空串（不加启动参数，浏览器保持默认/system 代理行为）。
+    bridge 端口是动态的（48765..48769，network_share 重启后也会变），故运行时
+    懒导入 main 读取，避免模块顶层循环依赖。"""
+    try:
+        from . import settings_service
+
+        if not settings_service.proxy_spec():
+            return ""
+    except Exception:
+        return ""
+    try:
+        from . import main as _main
+
+        port = _main._current_port or _main._ACTIVE_PORT
+    except Exception:
+        return ""
+    return f"http://127.0.0.1:{int(port)}/proxy.pac"
+
+
+def _browser_args() -> str:
+    """Chromium 启动参数：节流开关 +（已配置代理时）PAC 脚本地址。
+
+    代理走进程级 --proxy-pac-url（可靠），由 PAC 按域名分流：国内域名/内网直连、
+    其余走代理。CDP Network.setProxy 对 WebView2 无效，已弃用。"""
+    args = _EXTRA_BROWSER_ARGS
+    pac = _pac_url()
+    if pac:
+        # 随机 query 打散 Chromium 的 PAC 缓存，保证该进程首次拉取拿到最新脚本
+        args += f" --proxy-pac-url={pac}?v={int(time.time())}"
+    return args
 
 
 def _norm_rect(rect: dict) -> tuple[float, float, float, float]:
