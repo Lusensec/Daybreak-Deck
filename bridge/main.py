@@ -1556,6 +1556,17 @@ def _register_builtin_commands() -> None:
     _bus.register("settings.get", _settings_get)
     _bus.register("settings.set", _settings_set)
 
+    # ---- 请求代理测试（保存前验证：经表单当前代理对 target 发一次 http_request，显示出口 IP）----
+    async def _proxy_test(p, _ws):
+        r = await asyncio.to_thread(
+            agent_service.test_proxy_request,
+            (p or {}).get("proxy") or {},
+            str((p or {}).get("target") or ""),
+            float((p or {}).get("timeout") or 15.0))
+        return r
+
+    _bus.register("proxy.test", _proxy_test)
+
     # ---- 网络共享（v3.1.28：允许局域网设备经浏览器访问同一套前端与后端）----
     async def _network_info(_p, _ws):
         from . import settings_service as _ss

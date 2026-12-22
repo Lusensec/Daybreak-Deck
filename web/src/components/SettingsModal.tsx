@@ -235,6 +235,29 @@ interface ToolInfo {
 // 工具管理提供的启动方式（按需求去掉「下载链接」；后端仍兼容历史数据）
 const RUN_TYPES = ["直接打开", "命令行打开", "文件夹打开", "链接打开"];
 
+/** 代理测试结果 → 人话（成功显示出口 IP；失败按 error_kind 归类） */
+function proxyResultText(r: {
+  ok: boolean; status?: number; ms?: number; exit_ip?: string | null;
+  error?: string; error_kind?: string;
+}): string {
+  if (r.ok) {
+    const ip = r.exit_ip ? ` · 出口 IP ${r.exit_ip}` : "";
+    return `已连通 · HTTP ${r.status ?? "?"} · ${r.ms ?? "?"}ms${ip}`;
+  }
+  const kind = r.error_kind || "";
+  const map: Record<string, string> = {
+    refused: "连接被拒——代理可能未启动或端口不对",
+    timeout: "连接超时——代理不通或目标不可达",
+    dns: "DNS 解析失败",
+    unreachable: "网络不可达",
+    auth: "代理认证失败（407）",
+    bad_input: "输入不完整",
+    http_status: `HTTP ${r.status ?? "?"}`,
+    error: r.error || "未知错误",
+  };
+  return `未连通：${map[kind] || r.error || "连接失败"}`;
+}
+
 /**
  * 工作台设置模态框（可拖拽/单向拉伸，右侧按钮 / 首页卡 点击打开）。
  * 标签页：
@@ -286,6 +309,13 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     protocol: "http" | "socks5";
     host: string; port: number; username: string; password: string;
   }>({ protocol: "http", host: "", port: 0, username: "", password: "" });
+  // 代理保存前测试：测试站点 + 测试中/测试结果（出口 IP 等）
+  const [proxyTestUrl, setProxyTestUrl] = useState<string>("https://ifconfig.me/ip");
+  const [proxyTesting, setProxyTesting] = useState(false);
+  const [proxyTestResult, setProxyTestResult] = useState<{
+    ok: boolean; status?: number; ms?: number; exit_ip?: string | null;
+    error?: string; error_kind?: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -874,6 +904,37 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }, host
       ? "已保存请求代理（各 Agent 勾选「代理」内置项后生效）"
       : "已清空请求代理");
+  }
+
+  /** 保存前测试：用表单当前代理值对测试站点发一次 http_request，显示连通性与出口 IP */
+  async function testProxyLink() {
+    const host = proxyCfg.host.trim();
+    const port = Number(proxyCfg.port) || 0;
+    if (!host) { toast.err("请先填写代理主机"); return; }
+    if (port < 1 || port > 65535) { toast.err("请填写 1-65535 的代理端口"); return; }
+    const target = proxyTestUrl.trim();
+    if (!target) { toast.err("请填写测试站点"); return; }
+    setProxyTesting(true);
+    setProxyTestResult(null);
+    try {
+      const r = await sendCommand("proxy.test", {
+        proxy: {
+          protocol: proxyCfg.protocol,
+          host, port,
+          username: host ? proxyCfg.username : "",
+          password: host ? proxyCfg.password : "",
+        },
+        target,
+        timeout: 15,
+      }) as { ok: boolean; status?: number; ms?: number; exit_ip?: string | null; error?: string; error_kind?: string };
+      setProxyTestResult({ ok: r.ok, status: r.status, ms: r.ms,
+                           exit_ip: r.exit_ip || null, error: r.error, error_kind: r.error_kind });
+    } catch (err) {
+      setProxyTestResult({ ok: false, error: err instanceof Error ? err.message : String(err),
+                            error_kind: "error" });
+    } finally {
+      setProxyTesting(false);
+    }
   }
 
   /** v3.1.28 允许局域网设备访问（network.share.set：重启 HTTP 服务到 0.0.0.0 / 127.0.0.1） */
@@ -1598,16 +1659,19 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 </div>
                 <div className="settings-proxy">
                   <div className="settings-proxy__fields">
-                    <div className="settings-proxy__field">
+                    <div className="settings-proxy__field settings-proxy__field--wide">
                       <span className="settings-proxy__label">协议</span>
-                      <select
-                        value={proxyCfg.protocol}
-                        disabled={busy}
-                        onChange={(e) => setProxyCfg((p) => ({ ...p, protocol: e.target.value as "http" | "socks5" }))}
-                      >
-                        <option value="http">http</option>
-                        <option value="socks5">socks5</option>
-                      </select>
+                      <div className="settings-proxy__inline">
+                        <select
+                          value={proxyCfg.protocol}
+                          disabled={busy}
+                          onChange={(e) => setProxyCfg((p) => ({ ...p, protocol: e.target.value as "http" | "socks5" }))}
+                        >
+                          <option value="http">http</option>
+                          <option value="socks5">socks5</option>
+                        </select>
+                        <span className="settings-proxy__hint">http 可同时代理 http / https 出站；socks5 需安装 PySocks</span>
+                      </div>
                     </div>
                     <div className="settings-proxy__field">
                       <span className="settings-proxy__label">主机</span>
@@ -1644,7 +1708,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                         onChange={(e) => setProxyCfg((p) => ({ ...p, username: e.target.value }))}
                       />
                     </div>
-                    <div className="settings-proxy__field settings-proxy__field--wide">
+                    <div className="settings-proxy__field">
                       <span className="settings-proxy__label">密码（可选）</span>
                       <input
                         type="text"
@@ -1655,8 +1719,35 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                         onChange={(e) => setProxyCfg((p) => ({ ...p, password: e.target.value }))}
                       />
                     </div>
+                    <div className="settings-proxy__field settings-proxy__field--wide">
+                      <span className="settings-proxy__label">测试站点</span>
+                      <input
+                        type="text"
+                        value={proxyTestUrl}
+                        placeholder="https://ifconfig.me/ip"
+                        spellCheck={false}
+                        autoComplete="off"
+                        disabled={busy || proxyTesting}
+                        onChange={(e) => setProxyTestUrl(e.target.value)}
+                      />
+                    </div>
                   </div>
+                  {proxyTestResult && (
+                    <div
+                      className={"settings-proxy__result" + (proxyTestResult.ok ? " is-ok" : " is-err")}
+                      role="status"
+                    >
+                      {proxyResultText(proxyTestResult)}
+                    </div>
+                  )}
                   <div className="settings-proxy__row">
+                    <button
+                      className="form-btn"
+                      disabled={busy || proxyTesting}
+                      onClick={() => void testProxyLink()}
+                    >
+                      {proxyTesting ? "测试中…" : "测试链接"}
+                    </button>
                     <button
                       className="form-btn primary"
                       disabled={busy}

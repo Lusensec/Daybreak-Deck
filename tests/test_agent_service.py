@@ -1937,6 +1937,26 @@ def test_resolve_http_proxy_none_direct():
     assert agent_service._resolve_http_proxy({}, None) is None
 
 
+def test_proxy_request_input_validation():
+    """缺 host / 非法端口 / 缺目标 → bad_input（不触网）。"""
+    r = agent_service.test_proxy_request({"host": "", "port": 7890}, "https://x")
+    assert r["ok"] is False and r["error_kind"] == "bad_input"
+    r = agent_service.test_proxy_request({"host": "1.2.3.4", "port": 99999}, "https://x")
+    assert r["error_kind"] == "bad_input"
+    r = agent_service.test_proxy_request({"host": "1.2.3.4", "port": 0}, "https://x")
+    assert r["error_kind"] == "bad_input"
+    r = agent_service.test_proxy_request({"host": "1.2.3.4", "port": 7890}, "")
+    assert r["error_kind"] == "bad_input"
+
+
+def test_classify_proxy_error():
+    assert agent_service._classify_proxy_error("Connection refused") == "refused"
+    assert agent_service._classify_proxy_error("The operation timed out") == "timeout"
+    assert agent_service._classify_proxy_error("[Errno -2] Name or service not known") == "dns"
+    assert agent_service._classify_proxy_error("Network is unreachable") == "unreachable"
+    assert agent_service._classify_proxy_error("weird") == "error"
+
+
 def test_clamp_subagent_timeout_caps_and_bounds():
     limit = agent_service._SUBAGENT_TIMEOUT_MAX
     # 配置 3000s → 被单次上限截断

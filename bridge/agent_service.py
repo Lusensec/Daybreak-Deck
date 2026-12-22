@@ -1424,6 +1424,109 @@ def _socks_uninstall() -> None:
     _SOCKS_GUARD.release()
 
 
+_PROXY_TEST_MAX_BYTES = 8192
+_PROXY_TEST_IP_RE = re.compile(r"^\s*(\d{1,3}(?:\.\d{1,3}){3})\s*$")
+
+
+def _classify_proxy_error(reason: str) -> str:
+    low = (reason or "").lower()
+    if "refused" in low:
+        return "refused"
+    if "timed out" in low or "timeout" in low:
+        return "timeout"
+    if any(k in low for k in ("name or service", "getaddrinfo", "name resolution",
+                              "gaierror", "unknown host", "nodename", "resolve")):
+        return "dns"
+    if "unreachable" in low:
+        return "unreachable"
+    return "error"
+
+
+def test_proxy_request(spec: dict, target: str, timeout: float = 15.0) -> dict:
+    """经指定代理对 target 发一次 http_request（http 或 socks5），返回诊断结果。
+
+    供「请求代理」卡片保存前测试：确认代理可达并显示出口 IP。
+    返回 {ok, status, ms, final_url, bytes, exit_ip, error, error_kind}。"""
+    host = str((spec or {}).get("host") or "").strip()
+    try:
+        port = int((spec or {}).get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    if not host:
+        return {"ok": False, "error": "未填写代理主机", "error_kind": "bad_input"}
+    if not (1 <= port <= 65535):
+        return {"ok": False, "error": "代理端口非法（需 1-65535）", "error_kind": "bad_input"}
+    url = str(target or "").strip()
+    if not url:
+        return {"ok": False, "error": "未填写测试站点", "error_kind": "bad_input"}
+    if "://" not in url:
+        url = f"https://{url}"
+    use_socks = str((spec or {}).get("protocol") or "http").lower() in ("socks5", "socks4")
+
+    status = 0
+    body = b""
+    final_url = url
+    ok = False
+    error = ""
+    error_kind = "error"
+    t0 = time.perf_counter()
+    if use_socks:
+        _socks_install(spec)
+    try:
+        if use_socks:
+            handlers = [urllib.request.ProxyHandler({}), _SafeRedirectHandler()]
+        else:
+            user = str((spec or {}).get("username") or "").strip()
+            pwd = str((spec or {}).get("password") or "")
+            cred = f"{user}:{pwd}@" if user else ""
+            pxurl = f"http://{cred}{host}:{port}"
+            handlers = [urllib.request.ProxyHandler(
+                {"http": pxurl, "https": pxurl}), _SafeRedirectHandler()]
+        opener = urllib.request.build_opener(*handlers)
+        req = urllib.request.Request(url)
+        try:
+            resp = opener.open(req, timeout=timeout)
+            status = int(resp.getcode() or 0)
+            body = resp.read(_PROXY_TEST_MAX_BYTES)
+            final_url = str(resp.geturl() or url)
+            ok = status < 400
+            error = "" if ok else f"HTTP {status}"
+            error_kind = "" if ok else "http_status"
+        except urllib.error.HTTPError as e:
+            status = int(e.code or 0)
+            body = e.read(4096) if hasattr(e, "read") else b""
+            ok = status < 400
+            if status == 407:
+                error_kind, error = "auth", "代理认证失败（407）"
+            elif ok:
+                error_kind, error = "", ""
+            else:
+                error_kind, error = "http_status", f"HTTP {status}"
+        finally:
+            try:
+                resp.close()
+            except Exception:  # noqa: BLE001
+                pass
+    except urllib.error.URLError as e:
+        reason = str(getattr(e, "reason", e))
+        error_kind = _classify_proxy_error(reason)
+        error = f"连接失败：{reason}"
+    except Exception as e:  # noqa: BLE001
+        error_kind = "error"
+        error = str(e)
+    finally:
+        if use_socks:
+            _socks_uninstall()
+    ms = int((time.perf_counter() - t0) * 1000)
+    exit_ip = None
+    m = _PROXY_TEST_IP_RE.match(body.decode("utf-8", "replace"))
+    if m:
+        exit_ip = m.group(1)
+    return {"ok": ok, "status": status, "ms": ms, "final_url": final_url,
+            "bytes": len(body), "exit_ip": exit_ip, "error": error,
+            "error_kind": error_kind}
+
+
 def _builtin_http_request(args: dict, remaining: float, cancel_event,
                           root: Path, proxy_spec=None) -> dict:
     url, method, headers, data = _http_request_args(args)

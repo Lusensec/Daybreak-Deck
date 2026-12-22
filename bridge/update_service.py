@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.9"
+APP_VERSION = "3.2.10"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.10":
+"""
+请求代理诊断测试：
+1、通用设置「请求代理」卡片新增「测试」按钮：保存前对当前填写的代理地址发一次出站请求，显示出口 IP、HTTP 状态码与响应耗时；连接失败时自动分类（DNS 解析失败 / 连接拒绝 / 超时 / 认证 407 / 不可达）
+2、后端新增 proxy.test 命令（agent_service.test_proxy_request）：支持 http CONNECT 与 socks5（PySocks）两种协议，对目标 URL 发 GET 请求，解析 ifconfig.co / 直连 IP 作为出口 IP
+3、SettingsModal 代理卡片：测试按钮 + 结果行（✓/✗ + 状态码 + 耗时 + 出口 IP / 错误原因），样式同步
+""",
     "v3.2.9":
 """
 Agent 级代理（Proxy）支持：

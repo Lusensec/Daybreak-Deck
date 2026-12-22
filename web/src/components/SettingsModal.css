@@ -478,8 +478,20 @@
 .settings-proxy select:focus { outline: none; border-color: var(--color-accent); }
 .settings-proxy input:disabled,
 .settings-proxy select:disabled { opacity: 0.5; cursor: not-allowed; }
-.settings-proxy__row { display: flex; align-items: center; margin-top: var(--space-4); }
-.settings-proxy__row .form-btn { margin-left: auto; }
+.settings-proxy__row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: var(--space-4); }
+.settings-proxy__row .form-btn { margin-left: 0; }
+.settings-proxy__inline { display: flex; align-items: center; gap: 10px; }
+.settings-proxy__inline select { width: 140px; flex: 0 0 auto; }
+.settings-proxy__hint { font-size: var(--text-xs); color: var(--color-text-tertiary); }
+.settings-proxy__result {
+  margin-top: var(--space-3);
+  padding: 8px var(--space-4);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  font-family: var(--font-mono);
+}
+.settings-proxy__result.is-ok { color: #2ea44f; background: rgba(46, 164, 79, 0.12); border: 1px solid rgba(46, 164, 79, 0.3); }
+.settings-proxy__result.is-err { color: #e5534b; background: rgba(229, 83, 75, 0.12); border: 1px solid rgba(229, 83, 75, 0.3); }
 @media (max-width: 560px) {
   .settings-proxy__fields { grid-template-columns: 1fr; }
 }
