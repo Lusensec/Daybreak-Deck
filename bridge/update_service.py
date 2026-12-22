@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.10"
+APP_VERSION = "3.2.11"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.11":
+"""
+修复 SOCKS5 代理数据不通问题：
+本地 getaddrinfo 会优先选中目标站点的 IPv6 地址，而 Clash 等代理只走 IPv4，
+导致隧道建立成功但 TLS 数据流 EOF/连接被断开。现改为 rdns=True（远端 DNS 解析，
+由代理侧选 A 记录），兼容 PySocks 新旧两种 set_proxy 签名（try/except TypeError 降级）。
+""",
     "v3.2.10":
 """
 请求代理诊断测试：

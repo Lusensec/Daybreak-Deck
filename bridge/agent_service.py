@@ -1411,7 +1411,16 @@ def _socks_install(spec: dict) -> None:
     def _socks_create(address, *args, **kwargs):
         host, port = address if isinstance(address, tuple) else (address, None)
         ssock = socks.socksocket()
-        ssock.set_proxy(socks.PROXY_TYPE_SOCKS5, phost, pport, puser, ppass)
+        # 目标域名交给代理解析（rdns=True）：避免本地 getaddrinfo 选中目标的 IPv6，
+        # 而代理（如 Clash）走不了 IPv6 → 隧道建了却不通数据（TLS EOF / 连接被关）。
+        # PySocks≥1.7 签名 set_proxy(type, addr, port, rdns, username, password)；旧版用 proxy_rdns。
+        try:
+            ssock.set_proxy(socks.PROXY_TYPE_SOCKS5, phost, pport,
+                            rdns=True, username=puser, password=ppass)
+        except TypeError:
+            ssock.set_proxy(socks.PROXY_TYPE_SOCKS5, phost, pport,
+                           proxy_rdns=True, proxy_username=puser,
+                           proxy_password=ppass)
         ssock.connect((host, port))
         return ssock
 
