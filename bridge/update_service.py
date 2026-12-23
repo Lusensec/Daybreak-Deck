@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.17"
+APP_VERSION = "3.2.18"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.18":
+"""
+请求代理生效范围简化为「仅指定域名」：
+1、去除 生效范围 的选择（原「自动：国内直连/其余走代理」与「仅指定域名」二选一），统一为：只有配置了「走代理的域名」命中的站点才走代理，其余（含国内站点）一律直连；域名列表留空 = 全部直连
+2、SettingsModal 代理卡片：移除 生效范围 单选行，「走代理的域名」输入框始终可编辑（不再依赖范围开关），保存不再拦截空域名
+3、后端 proxy 配置移除 scope 字段（旧配置的 scope 键自动忽略，向下兼容）；PAC 脚本与 http_request 路由统一按 domains 命中判定
+""",
     "v3.2.17":
 """
 Agent/工作流分组支持重命名：

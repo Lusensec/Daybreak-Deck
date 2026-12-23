@@ -217,8 +217,9 @@ def _pac_url() -> str:
 def _browser_args() -> str:
     """Chromium 启动参数：节流开关 +（已配置代理时）PAC 脚本地址。
 
-    代理走进程级 --proxy-pac-url（可靠），由 PAC 按域名分流：国内域名/内网直连、
-    其余走代理。CDP Network.setProxy 对 WebView2 无效，已弃用。"""
+    代理走进程级 --proxy-pac-url（可靠），由 PAC 按「走代理的域名」分流：
+    仅命中 domains 的站点走代理，其余（含国内站点）直连。
+    CDP Network.setProxy 对 WebView2 无效，已弃用。"""
     args = _EXTRA_BROWSER_ARGS
     pac = _pac_url()
     if pac:

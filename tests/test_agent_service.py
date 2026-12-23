@@ -1930,20 +1930,20 @@ def test_resolve_http_proxy_none_direct():
     assert agent_service._resolve_http_proxy({}, None) is None
 
 
-def test_resolve_http_proxy_auto_scope_skips_cn():
-    """auto：国内域名直连，境外域名走代理（与 PAC 判定一致）。"""
+def test_resolve_http_proxy_empty_domains_all_direct():
+    """未填 domains → 全部直连（含国外域名）。"""
     spec = {"protocol": "http", "host": "1.2.3.4", "port": 7890,
-            "scope": "auto", "domains": []}
+            "domains": []}
     assert agent_service._resolve_http_proxy(
         {"url": "https://www.baidu.com.cn/a"}, spec) is None
     assert agent_service._resolve_http_proxy(
-        {"url": "https://www.google.com/"}, spec) == ("http", "http://1.2.3.4:7890")
+        {"url": "https://www.google.com/"}, spec) is None
 
 
-def test_resolve_http_proxy_list_scope_only_listed():
-    """list：只有命中域名走代理，其余直连。"""
+def test_resolve_http_proxy_only_listed_domains():
+    """仅命中 domains 走代理，其余直连。"""
     spec = {"protocol": "http", "host": "1.2.3.4", "port": 7890,
-            "scope": "list", "domains": ["*.google.com"]}
+            "domains": ["*.google.com"]}
     assert agent_service._resolve_http_proxy(
         {"url": "https://www.google.com/"}, spec) == ("http", "http://1.2.3.4:7890")
     assert agent_service._resolve_http_proxy(

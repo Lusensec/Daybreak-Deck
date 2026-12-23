@@ -370,6 +370,77 @@ _BUILTIN_TOOLS = {
 }
 
 
+# 桌面 Computer Use 工具（Mariner 归一化坐标 0–999，基于全虚拟桌面逻辑范围）
+# 坐标参数说明统一为：0–999 归一化值，基于全部显示器拼接后的虚拟桌面逻辑坐标，
+# 0=左/上边缘，999=右/下边缘，与屏幕数量 / DPI 缩放无关。
+_COMPUTER_TOOLS = {
+    "computer_screenshot": {
+        "description": "对全部显示器（虚拟桌面）截图并保存为 JPEG 临时文件，"
+                       "返回 {ok, path, width, height, scale, frame_id}；"
+                       "scale = 图像宽 / 虚拟桌面逻辑宽，可用于将图像像素坐标换算回 0–999 归一化坐标；"
+                       "在视觉模型下截图会以压缩图像直接回传给模型供定位参考",
+        "properties": {},
+        "required": [],
+    },
+    "computer_click": {
+        "description": "在指定归一化坐标处点击鼠标（0–999，基于全虚拟桌面逻辑范围）；"
+                       "button 支持 left / right / middle，clicks=2 为双击",
+        "properties": {
+            "x": {"type": "integer", "minimum": 0, "maximum": 999,
+                  "description": "X 归一化坐标（0–999，全虚拟桌面逻辑范围，与屏幕数量/DPI 无关）"},
+            "y": {"type": "integer", "minimum": 0, "maximum": 999,
+                  "description": "Y 归一化坐标（0–999，全虚拟桌面逻辑范围，与屏幕数量/DPI 无关）"},
+            "button": {"type": "string", "enum": ["left", "right", "middle"],
+                       "default": "left", "description": "鼠标按键，默认 left"},
+            "clicks": {"type": "integer", "minimum": 1, "maximum": 3,
+                       "default": 1, "description": "点击次数，2 为双击，默认 1"},
+        },
+        "required": ["x", "y"],
+    },
+    "computer_move": {
+        "description": "将鼠标光标移动到指定归一化坐标（0–999，基于全虚拟桌面逻辑范围），不按下按键",
+        "properties": {
+            "x": {"type": "integer", "minimum": 0, "maximum": 999,
+                  "description": "X 归一化坐标（0–999，全虚拟桌面逻辑范围）"},
+            "y": {"type": "integer", "minimum": 0, "maximum": 999,
+                  "description": "Y 归一化坐标（0–999，全虚拟桌面逻辑范围）"},
+        },
+        "required": ["x", "y"],
+    },
+    "computer_type": {
+        "description": "在焦点所在输入框内键入文本（支持中英文）；不可映射字符会返回明确错误",
+        "properties": {
+            "text": {"type": "string", "description": "要键入的文本"},
+        },
+        "required": ["text"],
+    },
+    "computer_key": {
+        "description": "发送组合键（如 ctrl+s / alt+tab）；"
+                       "危险组合键（alt+f4 / ctrl+shift+delete / ctrl+alt+del）在任何模式下均被硬拦截，不执行",
+        "properties": {
+            "key": {"type": "string",
+                    "description": "组合键，用小写键名与 + 连接，如 ctrl+s / alt+tab / f5"},
+        },
+        "required": ["key"],
+    },
+    "computer_scroll": {
+        "description": "在指定归一化坐标处滚动鼠标滚轮（dy 为垂直方向，dx 为水平方向，各 ±100 内）；"
+                       "坐标 0–999 基于全虚拟桌面逻辑范围",
+        "properties": {
+            "x": {"type": "integer", "minimum": 0, "maximum": 999,
+                  "description": "X 归一化坐标（0–999）"},
+            "y": {"type": "integer", "minimum": 0, "maximum": 999,
+                  "description": "Y 归一化坐标（0–999）"},
+            "dx": {"type": "integer", "default": 0,
+                  "description": "水平滚动量（-100 至 100，0 为不滚）"},
+            "dy": {"type": "integer", "default": 0,
+                  "description": "垂直滚动量（-100 至 100，正值向下滚）"},
+        },
+        "required": ["x", "y"],
+    },
+}
+
+
 def _safe_tool_name(raw: str) -> str:
     """工具名收敛到 [A-Za-z0-9_-]；过长时截断并追加哈希，保证稳定。"""
     text = _TOOL_NAME_RE.sub("_", str(raw or "").strip()).strip("_")
@@ -443,6 +514,24 @@ def _plugin_schema(name: str, tool: dict, defaults: dict | None = None) -> dict:
 
 def _browser_schema(name: str, browser_name: str) -> dict:
     spec = _BROWSER_TOOLS[browser_name]
+    params: dict = {
+        "type": "object",
+        "properties": {k: dict(v) for k, v in spec["properties"].items()},
+    }
+    if spec["required"]:
+        params["required"] = list(spec["required"])
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": spec["description"],
+            "parameters": params,
+        },
+    }
+
+
+def _computer_schema(name: str, computer_name: str) -> dict:
+    spec = _COMPUTER_TOOLS[computer_name]
     params: dict = {
         "type": "object",
         "properties": {k: dict(v) for k, v in spec["properties"].items()},
@@ -813,11 +902,31 @@ def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
                 "subagent_id": subagent_id,
                 "config": config,
             })
+        elif text.startswith("computer:"):
+            computer_name = text.split(":", 1)[1].strip()
+            if computer_name not in _COMPUTER_TOOLS:
+                raise AgentError("NODE_AGENT_TOOL_INVALID",
+                                 f"未知桌面操作工具：{computer_name}")
+            # settings 门控：默认关闭时整体跳过并记 warning
+            from . import settings_service
+            all_settings = settings_service.get_all()
+            if not all_settings.get("computer_use_enabled"):
+                warnings.append(
+                    f"桌面操作工具 {computer_name} 已跳过："
+                    f"设置 computer_use_enabled 为 False（默认关闭），请先开启桌面操作设置")
+                continue
+            name = _unique_tool_name(computer_name, used)
+            entries.append({
+                "name": name,
+                "schema": _computer_schema(name, computer_name),
+                "kind": "computer",
+                "computer": computer_name,
+            })
         else:
             raise AgentError(
                 "NODE_AGENT_TOOL_INVALID",
                 f"工具格式错误：{text}（应为 builtin:<name>、plugin:<id>:<tool>、"
-                f"browser:<name>、mcp:<server>:<tool> 或 subagent:<id>）")
+                f"browser:<name>、mcp:<server>:<tool>、computer:<name> 或 subagent:<id>）")
     sources = _knowledge_paths(knowledge_paths)
     if sources:
         name = _unique_tool_name("knowledge_search", used)
@@ -1356,7 +1465,7 @@ def _global_proxy_spec():
 def _resolve_http_proxy(args: dict, proxy_spec):
     """确定本次 http_request 的有效代理。
 
-    优先级：per-call args["proxy"]（"" 强制直连）> 通用设置里的代理（按生效范围判定）
+    优先级：per-call args["proxy"]（"" 强制直连）> 通用设置里的代理（按「走代理的域名」判定）
     > 无（直连）。返回 ("http", url) / ("socks5", spec) / None。"""
     if "proxy" in args:
         text = str(args.get("proxy") or "").strip()
@@ -1375,7 +1484,7 @@ def _resolve_http_proxy(args: dict, proxy_spec):
     if proxy_spec:
         from . import settings_service
 
-        # 与内置浏览器 PAC 同一套判定：auto 国内直连 / list 仅命中域名走代理
+        # 与内置浏览器 PAC 同一套判定：仅命中 domains 的域名走代理，其余直连
         target_host = ""
         try:
             target_host = urllib.parse.urlsplit(str(args.get("url") or "")).hostname or ""
@@ -1774,6 +1883,9 @@ def _tool_observation_content(entry: dict, result, observation: str,
     if result_dict:
         if entry.get("kind") == "browser" and entry.get("browser") == "browser_screenshot":
             image_path = str(result_dict.get("path") or "")
+        elif (entry.get("kind") == "computer"
+              and entry.get("computer") == "computer_screenshot"):
+            image_path = str(result_dict.get("path") or "")
         elif (entry.get("kind") == "builtin" and entry.get("builtin") == "pick_file"
               and str(result_dict.get("kind") or "") == "image"):
             image_path = str(result_dict.get("path") or "")
@@ -1983,6 +2095,55 @@ def _normalize_mcp_result(result: dict):
     if not normalized:
         return result
     return normalized
+
+
+def _run_computer_tool(entry: dict, args: dict, cancel_event) -> dict:
+    """执行桌面 computer use 工具；ComputerUseError 与通用异常转为 error dict 观测。
+
+    NODE_CANCELLED 需透传（抛 AgentError），其他异常转 observation error dict，
+    不阻塞 Agent 主循环。
+    """
+    from . import computer_use
+    computer_name = entry.get("computer") or ""
+    merged = dict(args) if isinstance(args, dict) else {}
+    try:
+        if computer_name == "computer_screenshot":
+            result = computer_use.screenshot()
+        elif computer_name == "computer_click":
+            x = int(merged.get("x", 0))
+            y = int(merged.get("y", 0))
+            button = str(merged.get("button") or "left")
+            clicks = int(merged.get("clicks") or 1)
+            result = computer_use.click(x, y, button=button, clicks=clicks)
+        elif computer_name == "computer_move":
+            x = int(merged.get("x", 0))
+            y = int(merged.get("y", 0))
+            result = computer_use.move(x, y)
+        elif computer_name == "computer_type":
+            text = str(merged.get("text") or "")
+            result = computer_use.type_text(text)
+        elif computer_name == "computer_key":
+            combo = str(merged.get("key") or "")
+            result = computer_use.key(combo)
+        elif computer_name == "computer_scroll":
+            x = int(merged.get("x", 0))
+            y = int(merged.get("y", 0))
+            dx = int(merged.get("dx") or 0)
+            dy = int(merged.get("dy") or 0)
+            result = computer_use.scroll(x, y, dx=dx, dy=dy)
+        else:
+            raise RuntimeError(f"未知桌面操作工具：{computer_name}")
+        # 执行前检查取消（在快速操作返回前）
+        if cancel_event is not None and cancel_event.is_set():
+            raise AgentError("NODE_CANCELLED", "Agent 节点已取消")
+        return result
+    except AgentError as e:
+        # NODE_CANCELLED 透传
+        raise
+    except computer_use.ComputerUseError as e:
+        return {"ok": False, "error": e.code, "message": e.message}
+    except Exception as e:  # noqa: BLE001 —— 通用异常转 observation
+        return {"ok": False, "error": "COMPUTER_USE_ERROR", "message": str(e)}
 
 
 def _run_mcp_tool(entry: dict, args: dict, remaining: float, clients: dict):
@@ -2822,6 +2983,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         result = _run_knowledge_tool(entry, args)
                     elif entry["kind"] == "skill":
                         result = _run_skill_tool(entry, args)
+                    elif entry["kind"] == "computer":
+                        result = _run_computer_tool(entry, args, cancel_event)
                     else:
                         result = _run_browser_tool(
                             entry["browser"], args, tool_timeout, cancel_event,

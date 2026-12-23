@@ -36,10 +36,11 @@ def test_missing_file_defaults(iso_root):
         "agent_collapse_process": True,
         "network_share": False,
         "command_env_paths": [],
+        "computer_use_enabled": False,
         "proxy": {
             "protocol": "http", "host": "",
             "port": 0, "username": "", "password": "",
-            "scope": "auto", "domains": [],
+            "domains": [],
         },
     }
 
@@ -111,10 +112,11 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
         "agent_collapse_process": True,
         "network_share": False,
         "command_env_paths": [],
+        "computer_use_enabled": False,
         "proxy": {
             "protocol": "http", "host": "",
             "port": 0, "username": "", "password": "",
-            "scope": "auto", "domains": [],
+            "domains": [],
         },
     }
     # 损坏文件仍可被 set 覆盖修复
@@ -146,7 +148,7 @@ def test_resolve_close_action_matrix():
 def _proxy(**kw) -> dict:
     base = {"protocol": "http", "host": "",
             "port": 0, "username": "", "password": "",
-            "scope": "auto", "domains": []}
+            "domains": []}
     base.update(kw)
     return base
 
@@ -233,20 +235,13 @@ def test_proxy_rejects_non_dict(iso_root):
         settings_service.set({"proxy": "http://x"})
 
 
-def test_pac_script_auto_is_syntactically_balanced(iso_root):
-    """auto 分支的括号必须配平（PAC 语法错误会让 Chromium 静默回落直连）。"""
-    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897)})
+def test_pac_script_is_syntactically_balanced(iso_root):
+    """PAC 括号必须配平（语法错误会让 Chromium 静默回落直连）。"""
+    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897,
+                                          domains=["*.google.com"])})
     pac = settings_service.proxy_pac_script()
     assert _balanced_parens(pac), pac
     assert 'if (!host ||' in pac
-    assert 'dnsDomainIs(host, ".cn")) {' in pac
-
-
-def test_pac_script_list_is_syntactically_balanced(iso_root):
-    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897, scope="list",
-                                          domains=["*.google.com", "openai.com"])})
-    pac = settings_service.proxy_pac_script()
-    assert _balanced_parens(pac), pac
 
 
 def test_pac_script_all_direct_when_unconfigured(iso_root):
@@ -257,18 +252,20 @@ def test_pac_script_all_direct_when_unconfigured(iso_root):
     assert "PROXY" not in pac and "SOCKS5" not in pac
 
 
-def test_pac_script_http_routes_foreign_through_proxy(iso_root):
-    """http 代理 → 国内/内网直连，其余 PROXY，并带 DIRECT 兜底。"""
-    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897)})
+def test_pac_script_http_routes_listed_domains_through_proxy(iso_root):
+    """http 代理 → 仅命中 domains 的走 PROXY（带 DIRECT 兜底），其余直连。"""
+    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897,
+                                          domains=["*.google.com"])})
     pac = settings_service.proxy_pac_script()
     assert "PROXY 127.0.0.1:7897; DIRECT" in pac
-    assert 'dnsDomainIs(host, ".cn")' in pac
+    assert 'shExpMatch(host, "*.google.com")' in pac
     assert 'shExpMatch(host, "192.168.*")' in pac
     assert "dnsResolve" not in pac  # 不做本地 DNS 解析
 
 
 def test_pac_script_socks5_scheme(iso_root):
-    settings_service.set({"proxy": _proxy(protocol="socks5", host="10.0.0.5", port=1080)})
+    settings_service.set({"proxy": _proxy(protocol="socks5", host="10.0.0.5", port=1080,
+                                          domains=["openai.com"])})
     pac = settings_service.proxy_pac_script()
     assert "SOCKS5 10.0.0.5:1080; DIRECT" in pac
     assert "PROXY" not in pac
@@ -277,16 +274,24 @@ def test_pac_script_socks5_scheme(iso_root):
 def test_pac_script_has_no_credentials(iso_root):
     """PAC 返回串放不下账号密码（浏览器侧限制，需明确不泄漏到脚本里）。"""
     settings_service.set({"proxy": _proxy(host="proxy.example", port=8443,
-                                          username="alice", password="s3cret")})
+                                          username="alice", password="s3cret",
+                                          domains=["*.google.com"])})
     pac = settings_service.proxy_pac_script()
     assert "alice" not in pac and "s3cret" not in pac
     assert "PROXY proxy.example:8443; DIRECT" in pac
 
 
-def test_pac_script_list_scope_only_matches_domains(iso_root):
-    """仅指定域名：命中列表走代理，其余显式 DIRECT；裸域名同时覆盖子域。"""
+def test_pac_script_empty_domains_all_direct(iso_root):
+    """配置了代理地址但未填 domains → 全部直连（只有配了域名才走代理）。"""
+    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897)})
+    pac = settings_service.proxy_pac_script()
+    assert "PROXY" not in pac
+    assert pac.count("DIRECT") == 1
+
+
+def test_pac_script_domains_only_matches_domains(iso_root):
+    """命中列表走代理，其余显式 DIRECT；裸域名同时覆盖子域。"""
     settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897,
-                                          scope="list",
                                           domains=["*.google.com", "openai.com"])})
     pac = settings_service.proxy_pac_script()
     assert 'shExpMatch(host, "*.google.com")' in pac
@@ -297,16 +302,7 @@ def test_pac_script_list_scope_only_matches_domains(iso_root):
     assert 'return "DIRECT";' in pac
 
 
-def test_pac_script_list_scope_empty_domains_all_direct(iso_root):
-    settings_service.set({"proxy": _proxy(host="127.0.0.1", port=7897, scope="list")})
-    pac = settings_service.proxy_pac_script()
-    assert "PROXY" not in pac
-    assert pac.count("DIRECT") == 1
-
-
-def test_proxy_scope_rejects_invalid(iso_root):
-    with pytest.raises(settings_service.SettingsError):
-        settings_service.set({"proxy": _proxy(scope="weird")})
+def test_proxy_rejects_invalid_domains(iso_root):
     with pytest.raises(settings_service.SettingsError):
         settings_service.set({"proxy": _proxy(domains="google.com")})
 
@@ -318,23 +314,22 @@ def test_proxy_domains_normalized(iso_root):
         "google.com", "*.openai.com"]
 
 
-def test_host_routed_by_spec_auto(iso_root):
+def test_host_routed_by_spec_empty_domains_all_direct(iso_root):
+    """未填 domains → 全部直连（含国外域名）；本机/内网/.local 也恒直连。"""
     spec = _proxy(host="127.0.0.1", port=7897)
-    assert settings_service.host_routed_by_spec(spec, "www.google.com") is True
-    assert settings_service.host_routed_by_spec(spec, "www.baidu.com.cn") is False
+    assert settings_service.host_routed_by_spec(spec, "www.google.com") is False
     assert settings_service.host_routed_by_spec(spec, "localhost") is False
     assert settings_service.host_routed_by_spec(spec, "192.168.1.10") is False
     assert settings_service.host_routed_by_spec(spec, "intranet.local") is False
     assert settings_service.host_routed_by_spec(None, "www.google.com") is False
 
 
-def test_host_routed_by_spec_list(iso_root):
-    spec = _proxy(host="127.0.0.1", port=7897, scope="list",
+def test_host_routed_by_spec_only_listed_domains(iso_root):
+    """仅命中 domains 才走代理（含通配与子域），其余（含国外非列表域名）直连。"""
+    spec = _proxy(host="127.0.0.1", port=7897,
                   domains=["*.google.com", "openai.com"])
     assert settings_service.host_routed_by_spec(spec, "www.google.com") is True
     assert settings_service.host_routed_by_spec(spec, "api.openai.com") is True
     assert settings_service.host_routed_by_spec(spec, "openai.com") is True
     assert settings_service.host_routed_by_spec(spec, "www.baidu.com") is False
-    # 空列表 = 全直连
-    empty = _proxy(host="127.0.0.1", port=7897, scope="list")
-    assert settings_service.host_routed_by_spec(empty, "www.google.com") is False
+    assert settings_service.host_routed_by_spec(spec, "chatgpt.com") is False

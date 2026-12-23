@@ -488,22 +488,6 @@
 .settings-proxy input:disabled,
 .settings-proxy select:disabled,
 .settings-proxy textarea:disabled { opacity: 0.5; cursor: not-allowed; }
-/* 生效范围单选：横向排列，与输入组同一行高 */
-.settings-proxy__radio {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--text-sm);
-  color: var(--color-text);
-  cursor: pointer;
-}
-.settings-proxy__radio input {
-  width: auto;
-  height: auto;
-  padding: 0;
-  margin: 0;
-  accent-color: var(--color-accent);
-}
 .settings-proxy__row { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: var(--space-4); }
 .settings-proxy__row .form-btn { margin-left: 0; }
 .settings-proxy__inline { display: flex; align-items: center; gap: 10px; }

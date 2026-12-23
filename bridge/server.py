@@ -452,7 +452,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._serve_static(path)
 
     def _serve_pac(self) -> None:
-        """内置浏览器 PAC 脚本（--proxy-pac-url 取用）：国内域名直连、其余走代理。
+        """内置浏览器 PAC 脚本（--proxy-pac-url 取用）：仅「走代理的域名」命中项走代理，其余直连。
 
         - 免 token：浏览器进程拿不到 token，且内容仅含代理地址；
         - 仅允许本机取：network_share 监听到 0.0.0.0 时不向局域网暴露代理地址；
