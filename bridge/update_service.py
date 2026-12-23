@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.29"
+APP_VERSION = "3.2.30"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.30":
+"""
+工作流列表页统计信息同行右置（对齐 Agent 列表页版式）：
+1、把「共 N 个工作流 · M 个分组」从标题下方独占一行的 description 折叠为标题「工作流」右侧的小字注记（复用 Agent 列表页同款 .wf-list__stat 样式，无新增 CSS），主行高度收窄
+2、与 v3.2.25 对 Agent 列表页的调整（当时有意未动工作流页）对齐，两列表页版式统一
+""",
     "v3.2.29":
 """
 Agent 详情页载入骨架居中 + 浮窗「重新加载对话 / 加载中拖不动」修复：

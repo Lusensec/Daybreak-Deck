@@ -993,8 +993,15 @@ export function WorkflowListPage() {
             { label: "工作流" },
           ]}
           icon={<GitBranch size={18} />}
-          title="工作流"
-          description={`共 ${list.length} 个工作流${groups.length ? ` · ${groups.length} 个分组` : ""}`}
+          /* 统计随标题同行右置（与 Agent 列表页同版式）：去掉原独占一行的 description，收窄顶部高度 */
+          title={
+            <>
+              工作流
+              <span className="wf-list__stat">
+                共 {list.length} 个工作流{groups.length ? ` · ${groups.length} 个分组` : ""}
+              </span>
+            </>
+          }
           center={
             <>
               <SearchInput
