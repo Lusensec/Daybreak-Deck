@@ -12,6 +12,8 @@ export type RichComposerHandle = {
   deleteRange: (start: number, end: number) => void;
   /** 把技能以胶囊形式插入并替换 /query 触发词 */
   insertSkill: (skill: ComposerSkill, start: number, end: number) => void;
+  /** 在当前光标处插入技能胶囊（+ 菜单选择技能用） */
+  insertSkillAtCaret: (skill: ComposerSkill) => void;
   /** 插入换行（Shift + Enter） */
   insertLineBreak: () => void;
   /** 在光标处插入纯文本（+ 菜单触发 / 技能选择用） */
@@ -208,6 +210,19 @@ function buildChip(skill: ComposerSkill): HTMLElement {
   return chip;
 }
 
+/** 在给定 Range 处插入「技能胶囊 + 空格」，光标落在空格之后 */
+function insertChipIntoRange(range: Range, skill: ComposerSkill): void {
+  range.deleteContents();
+  const chip = buildChip(skill);
+  const space = document.createTextNode(" ");
+  // 用 DocumentFragment 保证顺序：胶囊在前、空格在后（光标停在空格之后）
+  const frag = document.createDocumentFragment();
+  frag.appendChild(chip);
+  frag.appendChild(space);
+  range.insertNode(frag);
+  setCaretAfter(space);
+}
+
 /** 写入纯文本（外部回填），换行转 <br> */
 function appendPlainText(root: HTMLElement, text: string): void {
   const lines = text.split("\n");
@@ -316,16 +331,23 @@ export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichC
     insertSkill: (skill, start, end) => {
       const el = editorRef.current;
       if (!el) return;
-      const range = rangeFromOffsets(el, start, end);
-      range.deleteContents();
-      const chip = buildChip(skill);
-      const space = document.createTextNode(" ");
-      // 用 DocumentFragment 保证顺序：胶囊在前、空格在后（光标停在空格之后）
-      const frag = document.createDocumentFragment();
-      frag.appendChild(chip);
-      frag.appendChild(space);
-      range.insertNode(frag);
-      setCaretAfter(space);
+      insertChipIntoRange(rangeFromOffsets(el, start, end), skill);
+      emit();
+    },
+    insertSkillAtCaret: (skill) => {
+      const el = editorRef.current;
+      const sel = window.getSelection();
+      if (!el || !sel) return;
+      el.focus();
+      // 光标不在编辑器内（如刚点过 + 菜单）时，落到内容末尾
+      if (!sel.rangeCount || !el.contains(sel.anchorNode)) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      insertChipIntoRange(sel.getRangeAt(0), skill);
       emit();
     },
     insertLineBreak: () => {

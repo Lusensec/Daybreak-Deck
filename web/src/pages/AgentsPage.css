@@ -1343,15 +1343,18 @@ body.agents-resizing {
 }
 
 .agents-chat__menu-name {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
+  max-width: 55%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
 }
 
+/* 描述只占剩余宽度并截断：旧实现 flex-shrink 同样作用在名称上，
+   超长描述会把名称压缩成「Skill…」只剩几个字符 */
 .agents-chat__menu-sub {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1518,29 +1521,105 @@ body.agents-resizing {
   color: var(--text);
 }
 
+/* + 面板：顶部搜索框 + 分区（功能宫格 / 技能 / MCP 服务 / 知识库），最大宽度收窄避免横跨整条输入框 */
 .agents-chat__plus-menu {
   position: absolute;
   left: 8px;
-  right: 8px;
   bottom: calc(100% + 8px);
   z-index: 70;
+  width: min(560px, calc(100% - 16px));
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 6px;
   border: 1px solid var(--border);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--panel) 97%, black 3%);
+  border-radius: 14px;
+  background: var(--panel);
   box-shadow: 0 16px 42px rgba(0, 0, 0, 0.38);
   animation: agents-mode-in 0.13s ease-out;
+  overflow: hidden;
 }
 
-.agents-chat__plus-item {
+.agents-chat__plus-search {
   display: flex;
   align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 8px 10px;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--border);
+  background: var(--entry-bg);
+  color: var(--muted);
+}
+
+.agents-chat__plus-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+}
+
+.agents-chat__plus-search-input::placeholder {
+  color: var(--muted);
+}
+
+.agents-chat__plus-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.agents-chat__plus-search-clear:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+
+.agents-chat__plus-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 380px;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.agents-chat__plus-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agents-chat__plus-section-title {
+  padding: 4px 8px 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* 功能宫格：两列紧凑排版，名称 + 单行描述 */
+.agents-chat__plus-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.agents-chat__plus-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -1551,37 +1630,137 @@ body.agents-resizing {
   transition: background 0.12s;
 }
 
-.agents-chat__plus-item:hover:not(:disabled) {
+.agents-chat__plus-action:hover:not(:disabled) {
   background: var(--entry-bg);
 }
 
-.agents-chat__plus-item:disabled {
+.agents-chat__plus-action:disabled {
   opacity: 0.45;
   cursor: default;
 }
 
-.agents-chat__plus-icon {
+.agents-chat__plus-action-icon {
   display: inline-flex;
   flex: 0 0 auto;
   color: var(--accent);
 }
 
-.agents-chat__plus-name {
-  flex: 0 0 auto;
+.agents-chat__plus-action-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.agents-chat__plus-action-name {
   font-size: 12.5px;
   font-weight: 550;
   white-space: nowrap;
 }
 
-.agents-chat__plus-desc {
+.agents-chat__plus-action-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.agents-chat__plus-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.agents-chat__plus-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.agents-chat__plus-row:hover:not(:disabled) {
+  background: var(--entry-bg);
+}
+
+.agents-chat__plus-row:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.agents-chat__plus-row-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.agents-chat__plus-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--entry-bg);
+  color: var(--accent);
+}
+
+.agents-chat__plus-row.is-checked .agents-chat__plus-check {
+  border-color: var(--accent);
+  background: var(--accent-lo);
+}
+
+.agents-chat__plus-row-name {
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.agents-chat__plus-tag {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.agents-chat__plus-row-sub {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--muted);
-  font-size: 11px;
-  text-align: right;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.agents-chat__plus-hint {
+  padding: 4px 8px 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.agents-chat__plus-empty {
+  padding: 16px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
 }
 
 .agents-chat__model-wrap {

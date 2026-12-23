@@ -1,7 +1,7 @@
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ClipboardEvent as ReactClipboardEvent, type MouseEvent as ReactMouseEvent,
-  type PointerEvent as ReactPointerEvent, type UIEvent as ReactUIEvent,
+  type PointerEvent as ReactPointerEvent, type ReactNode, type UIEvent as ReactUIEvent,
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
@@ -1435,6 +1435,9 @@ export function AgentDetailPage() {
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
   // 左下角 + 菜单（附件 / 技能 / 模型 / 权限 / 优化 / 历史 / 用量）
   const [plusOpen, setPlusOpen] = useState(false);
+  const [plusQuery, setPlusQuery] = useState("");
+  const [plusMcpBusy, setPlusMcpBusy] = useState("");
+  const plusSearchRef = useRef<HTMLInputElement | null>(null);
   const plusWrapRef = useRef<HTMLDivElement | null>(null);
   // 胶囊下拉的当前页：根页（模型 / 推理等级 两行）→ 模型列表 / 推理等级列表
   const [menuView, setMenuView] = useState<"root" | "model" | "effort">("root");
@@ -1455,8 +1458,8 @@ export function AgentDetailPage() {
   const [pickedFiles, setPickedFiles] = useState<string[]>([]);
   const [wsEntries, setWsEntries] = useState<WorkspaceEntry[]>([]);
   const [wsLoading, setWsLoading] = useState(false);
-  const [wsLoaded, setWsLoaded] = useState(false);
   const [wsError, setWsError] = useState("");
+  const wsRootRef = useRef("");
   // ---- 浏览器 Profile（表单区下拉，选中值写入 doc.browser_profile_id）----
   // 当前选中 profile id（"" = 共享 profile，默认）
   const [browserProfile, setBrowserProfile] = useState<string>("");
@@ -1731,14 +1734,20 @@ export function AgentDetailPage() {
       .slice(0, 20);
   }, [mention, wsEntries]);
 
-  // 首次键入 @ 时惰性拉取工作区条目（同 AgentSidebar 的 workspace.list）
+  // 每次打开 @ 文件菜单都重新拉取工作区条目（同 AgentSidebar 的 workspace.list）：
+  // 旧实现用 wsLoaded 只拉一次并永久缓存，会话中新建文件或切换工作区后一直显示「没有匹配」
   const mentionOpenForFile = mention?.trigger === "@";
   useEffect(() => {
-    if (!mentionOpenForFile || wsLoaded) return;
+    if (!mentionOpenForFile) return;
     let alive = true;
     setWsLoading(true);
     setWsError("");
     const root = doc?.workspace?.trim() || `data/workspaces/agents/${id}`;
+    if (wsRootRef.current !== root) {
+      // 切换了工作文件夹：先清掉旧目录的条目，避免下拉里短暂出现上一个工作区的文件
+      wsRootRef.current = root;
+      setWsEntries([]);
+    }
     void sendCommand("workspace.list", { path: root })
       .then((r) => {
         if (!alive) return;
@@ -1753,12 +1762,11 @@ export function AgentDetailPage() {
             }))
             .filter((e) => e.path),
         );
-        setWsLoaded(true);
       })
       .catch((e) => { if (alive) setWsError(errText(e)); })
       .finally(() => { if (alive) setWsLoading(false); });
     return () => { alive = false; };
-  }, [mentionOpenForFile, wsLoaded, doc?.workspace, id]);
+  }, [mentionOpenForFile, doc?.workspace, id]);
 
   /** 选中一个 / 或 @ 项：
    *  - 技能：用胶囊替换输入框里的 /query 触发词，随文本自然嵌入
@@ -2056,9 +2064,13 @@ export function AgentDetailPage() {
     };
   }, [modelOpen]);
 
-  // + 菜单：点击外部 / Esc 关闭
+  // + 菜单：点击外部 / Esc 关闭；打开时清空搜索词并聚焦搜索框
   useEffect(() => {
-    if (!plusOpen) return;
+    if (!plusOpen) {
+      setPlusQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => plusSearchRef.current?.focus(), 0);
     const onDown = (e: MouseEvent) => {
       if (!plusWrapRef.current?.contains(e.target as Node)) setPlusOpen(false);
     };
@@ -2068,6 +2080,7 @@ export function AgentDetailPage() {
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
+      window.clearTimeout(timer);
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
@@ -2078,6 +2091,23 @@ export function AgentDetailPage() {
     setPlusOpen(false);
     inputRef.current?.focus();
     inputRef.current?.insertText("/");
+  }
+
+  /** + 菜单：点击已挂载技能 → 光标处插入技能胶囊 */
+  function pickPlusSkill(skill: { id: string; name: string }) {
+    setPlusOpen(false);
+    inputRef.current?.insertSkillAtCaret({ id: skill.id, name: skill.name });
+  }
+
+  /** + 菜单：勾选/取消 MCP 服务（启用其全部工具 / 移除全部工具），菜单保持打开可连续勾选 */
+  async function togglePlusMcp(server: McpServer, checked: boolean) {
+    if (plusMcpBusy) return;
+    setPlusMcpBusy(server.id);
+    try {
+      await toggleMcpServer(server, checked);
+    } finally {
+      setPlusMcpBusy("");
+    }
   }
 
   function changeChatMode(next: ChatMode) {
@@ -3376,6 +3406,63 @@ export function AgentDetailPage() {
   const selectedSubagentIds = new Set(
     subagentTokens.map((t) => t.slice("subagent:".length)).filter(Boolean),
   );
+  // ---- + 菜单：搜索过滤（功能 / 已挂载技能 / MCP 服务 / 知识库） ----
+  const plusQ = plusQuery.trim().toLowerCase();
+  const plusMatch = (...fields: Array<string | undefined>) =>
+    !plusQ || fields.some((f) => (f || "").toLowerCase().includes(plusQ));
+  const plusActions: Array<{
+    key: string; icon: ReactNode; name: string; desc: string; run: () => void; disabled?: boolean;
+  }> = [
+    {
+      key: "文件", icon: <Paperclip size={13} />, name: "文件",
+      desc: "添加图片或文档到本条消息",
+      run: () => fileRef.current?.click(),
+      disabled: sending || uploading,
+    },
+    {
+      key: "技能", icon: <Wrench size={13} />, name: "技能",
+      desc: "插入已挂载的技能",
+      run: startSkillMention,
+    },
+    {
+      key: "模型", icon: <Bot size={13} />, name: "模型",
+      desc: "选择本会话使用的模型",
+      run: () => { setMenuView("root"); setModelOpen(true); },
+    },
+    {
+      key: "推理等级", icon: <Brain size={13} />, name: "推理等级",
+      desc: "设置模型的思考深度",
+      run: () => { setMenuView("effort"); setModelOpen(true); },
+    },
+    {
+      key: "权限", icon: <ShieldCheck size={13} />, name: "权限",
+      desc: `切换手动审批与自动执行（当前：${currentChatMode.label}）`,
+      run: () => selectChatMode(chatMode === "auto" ? "manual" : "auto"),
+    },
+    {
+      key: "优化", icon: <Sparkles size={13} />, name: "AI 优化",
+      desc: "优化当前提示词",
+      run: () => setTaskOptimizeOpen(true),
+      disabled: !input.trim() || sending,
+    },
+    {
+      key: "历史", icon: <History size={13} />, name: "历史对话",
+      desc: "查看并恢复历史会话",
+      run: () => setHistoryOpen(true),
+    },
+    {
+      key: "用量", icon: <Activity size={13} />, name: "用量",
+      desc: "查看 Token 消耗统计",
+      run: () => setUsageOpen(true),
+    },
+  ].filter((a) => plusMatch(a.name, a.desc, a.key));
+  const plusSkills = skills
+    .filter((s) => selectedSkills.has(s.id) && plusMatch(s.name, s.description, s.category, s.id))
+    .slice(0, 30);
+  const plusMcps = mcpServers.filter((s) => plusMatch(s.name, s.description, s.transport, s.id));
+  const plusKbs = kbBases.filter((b) => plusMatch(b.name, b.path, b.id));
+  const plusNoMatch = Boolean(plusQ)
+    && plusActions.length === 0 && plusSkills.length === 0 && plusMcps.length === 0 && plusKbs.length === 0;
   // 工作流驱动卡片：从应用级快照派生（关闭后按 request_id 隐藏，新运行重新展示）
   const wfCard = wfRun
     && wfRun.request_id !== wfDismissed
@@ -4711,107 +4798,190 @@ export function AgentDetailPage() {
                   </button>
                   {plusOpen ? (
                     <div className="agents-chat__plus-menu" role="menu">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="agents-chat__plus-item"
-                        onClick={() => {
-                          setPlusOpen(false);
-                          fileRef.current?.click();
-                        }}
-                      >
-                        <span className="agents-chat__plus-icon"><Paperclip size={13} /></span>
-                        <span className="agents-chat__plus-name">文件</span>
-                        <span className="agents-chat__plus-desc">添加图片或文档到本条消息</span>
-                      </button>
-                      <button type="button" role="menuitem" className="agents-chat__plus-item" onClick={startSkillMention}>
-                        <span className="agents-chat__plus-icon"><Wrench size={13} /></span>
-                        <span className="agents-chat__plus-name">技能</span>
-                        <span className="agents-chat__plus-desc">插入已挂载的技能</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="agents-chat__plus-item"
-                        onClick={() => {
-                          setPlusOpen(false);
-                          setMenuView("root");
-                          setModelOpen(true);
-                        }}
-                      >
-                        <span className="agents-chat__plus-icon"><Bot size={13} /></span>
-                        <span className="agents-chat__plus-name">模型</span>
-                        <span className="agents-chat__plus-desc">选择本会话使用的模型</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="agents-chat__plus-item"
-                        onClick={() => {
-                          setPlusOpen(false);
-                          setMenuView("effort");
-                          setModelOpen(true);
-                        }}
-                      >
-                        <span className="agents-chat__plus-icon"><Brain size={13} /></span>
-                        <span className="agents-chat__plus-name">推理等级</span>
-                        <span className="agents-chat__plus-desc">设置模型的思考深度</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="agents-chat__plus-item"
-                        onClick={() => {
-                          setPlusOpen(false);
-                          selectChatMode(chatMode === "auto" ? "manual" : "auto");
-                        }}
-                      >
-                        <span className="agents-chat__plus-icon"><ShieldCheck size={13} /></span>
-                        <span className="agents-chat__plus-name">权限</span>
-                        <span className="agents-chat__plus-desc">
-                          切换手动审批与自动执行（当前：{currentChatMode.label}）
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="agents-chat__plus-item"
-                        disabled={!input.trim() || sending}
-                        onClick={() => {
-                          setPlusOpen(false);
-                          setTaskOptimizeOpen(true);
-                        }}
-                      >
-                        <span className="agents-chat__plus-icon"><Sparkles size={13} /></span>
-                        <span className="agents-chat__plus-name">AI 优化</span>
-                        <span className="agents-chat__plus-desc">优化当前提示词</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="agents-chat__plus-item"
-                        onClick={() => {
-                          setPlusOpen(false);
-                          setHistoryOpen(true);
-                        }}
-                      >
-                        <span className="agents-chat__plus-icon"><History size={13} /></span>
-                        <span className="agents-chat__plus-name">历史对话</span>
-                        <span className="agents-chat__plus-desc">查看并恢复历史会话</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="agents-chat__plus-item"
-                        onClick={() => {
-                          setPlusOpen(false);
-                          setUsageOpen(true);
-                        }}
-                      >
-                        <span className="agents-chat__plus-icon"><Activity size={13} /></span>
-                        <span className="agents-chat__plus-name">用量</span>
-                        <span className="agents-chat__plus-desc">查看 Token 消耗统计</span>
-                      </button>
+                      <div className="agents-chat__plus-search">
+                        <Search size={13} />
+                        <input
+                          ref={plusSearchRef}
+                          className="agents-chat__plus-search-input"
+                          value={plusQuery}
+                          placeholder="搜索功能、技能、MCP 服务、知识库…"
+                          spellCheck={false}
+                          onChange={(e) => setPlusQuery(e.target.value)}
+                        />
+                        {plusQuery ? (
+                          <button
+                            type="button"
+                            className="agents-chat__plus-search-clear"
+                            title="清空搜索"
+                            onClick={() => {
+                              setPlusQuery("");
+                              plusSearchRef.current?.focus();
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="agents-chat__plus-scroll">
+                        {plusActions.length > 0 ? (
+                          <div className="agents-chat__plus-section">
+                            <div className="agents-chat__plus-section-title">功能</div>
+                            <div className="agents-chat__plus-grid">
+                              {plusActions.map((a) => (
+                                <button
+                                  key={a.key}
+                                  type="button"
+                                  role="menuitem"
+                                  className="agents-chat__plus-action"
+                                  disabled={a.disabled}
+                                  title={a.desc}
+                                  onClick={() => {
+                                    setPlusOpen(false);
+                                    a.run();
+                                  }}
+                                >
+                                  <span className="agents-chat__plus-action-icon">{a.icon}</span>
+                                  <span className="agents-chat__plus-action-text">
+                                    <span className="agents-chat__plus-action-name">{a.name}</span>
+                                    <span className="agents-chat__plus-action-desc">{a.desc}</span>
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+
+                        {plusSkills.length > 0 || (!plusQ && (doc?.skills.length ?? 0) === 0) ? (
+                          <div className="agents-chat__plus-section">
+                            <div className="agents-chat__plus-section-title">
+                              技能 · 已挂载 {doc?.skills.length ?? 0}
+                            </div>
+                            {plusSkills.length > 0 ? (
+                              <div className="agents-chat__plus-list">
+                                {plusSkills.map((s) => (
+                                  <button
+                                    key={s.id}
+                                    type="button"
+                                    role="menuitem"
+                                    className="agents-chat__plus-row"
+                                    title={s.description || s.name}
+                                    onClick={() => pickPlusSkill(s)}
+                                  >
+                                    <span className="agents-chat__plus-row-icon"><Wrench size={12} /></span>
+                                    <span className="agents-chat__plus-row-name">{s.name}</span>
+                                    <span className="agents-chat__plus-row-sub">
+                                      {s.description || s.category || s.id}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="agents-chat__plus-hint">
+                                尚未挂载 Skill，可在左侧「Skill → 管理」挂载
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
+
+                        {plusMcps.length > 0 || (!plusQ && mcpServers.length === 0) ? (
+                          <div className="agents-chat__plus-section">
+                            <div className="agents-chat__plus-section-title">
+                              MCP 服务 · 已选 {selectedMcpServerIds.size}
+                            </div>
+                            {plusMcps.length > 0 ? (
+                              <div className="agents-chat__plus-list">
+                                {plusMcps.map((server) => {
+                                  const checked = selectedMcpServerIds.has(server.id);
+                                  const busy = plusMcpBusy === server.id;
+                                  return (
+                                    <button
+                                      key={server.id}
+                                      type="button"
+                                      role="menuitemcheckbox"
+                                      aria-checked={checked}
+                                      className={
+                                        "agents-chat__plus-row agents-chat__plus-row--toggle"
+                                        + (checked ? " is-checked" : "")
+                                      }
+                                      title={server.description || server.name}
+                                      disabled={Boolean(plusMcpBusy)}
+                                      onClick={() => void togglePlusMcp(server, !checked)}
+                                    >
+                                      <span className="agents-chat__plus-check">
+                                        {busy
+                                          ? <Loader2 size={12} className="spin" />
+                                          : checked ? <Check size={12} /> : null}
+                                      </span>
+                                      <span className="agents-chat__plus-row-name">{server.name}</span>
+                                      {server.transport ? (
+                                        <span className="agents-chat__plus-tag">{server.transport}</span>
+                                      ) : null}
+                                      <span className="agents-chat__plus-row-sub">
+                                        {server.description || ""}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="agents-chat__plus-hint">
+                                {mcpServersLoading
+                                  ? "加载 MCP 服务中…"
+                                  : "暂无 MCP 服务，可在左侧「MCP 服务 → 管理」添加"}
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
+
+                        {plusKbs.length > 0 || (!plusQ && kbBases.length === 0) ? (
+                          <div className="agents-chat__plus-section">
+                            <div className="agents-chat__plus-section-title">
+                              知识库 · 已挂载 {doc?.knowledge_bases.length ?? 0}
+                            </div>
+                            {plusKbs.length > 0 ? (
+                              <div className="agents-chat__plus-list">
+                                {plusKbs.map((base) => {
+                                  const checked = selectedKnowledge.has(base.id);
+                                  return (
+                                    <button
+                                      key={base.id}
+                                      type="button"
+                                      role="menuitemcheckbox"
+                                      aria-checked={checked}
+                                      className={
+                                        "agents-chat__plus-row agents-chat__plus-row--toggle"
+                                        + (checked ? " is-checked" : "")
+                                      }
+                                      title={base.path}
+                                      onClick={() => toggleKnowledge(base.id, !checked)}
+                                    >
+                                      <span className="agents-chat__plus-check">
+                                        {checked ? <Check size={12} /> : null}
+                                      </span>
+                                      <span className="agents-chat__plus-row-name">{base.name}</span>
+                                      <span className="agents-chat__plus-row-sub">{base.path}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            ) : (
+                              <div className="agents-chat__plus-hint">
+                                {kbLoading
+                                  ? "加载知识库中…"
+                                  : "暂无知识库，可在左侧「知识库 → 管理」添加"}
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
+
+                        {plusNoMatch ? (
+                          <div className="agents-chat__plus-empty">
+                            {skillsLoading || mcpServersLoading || kbLoading
+                              ? "加载中…"
+                              : `没有找到与「${plusQuery.trim()}」匹配的功能`}
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
                   ) : null}
                 </div>
