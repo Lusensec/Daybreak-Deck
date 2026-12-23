@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.27"
+APP_VERSION = "3.2.28"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.28":
+"""
+工具画布页（/tools/:menu[:/nav]）搜索框位置对齐 Agent / 工作流列表页：
+1、把「搜索工具名称或备注」从标题下方独立的 Toolbar 行搬进 PageHeader 的 center 槽（标题右侧、刷新/添加工具 按钮左侧、靠右对齐），与 Agent / 工作流列表页的搜索框位置一致
+2、过滤中的「N / M 个工具」计数标签随搜索框一起放进 center 槽（对应列表页的「匹配 N 个」）
+3、去掉独立 Toolbar 行 → 顶部少一行高度；移除 ToolCanvas 对 Toolbar 组件的引用
+""",
     "v3.2.27":
 """
 Agent / 工作流列表页顶部留白收窄：

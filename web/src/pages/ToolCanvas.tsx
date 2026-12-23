@@ -9,7 +9,7 @@ import { useSettingsModal } from "../store/settingsModal";
 import { CtxMenu, type CtxItem, type CtxState } from "../components/DynamicMenuNav";
 import { ToolIcon } from "../components/ToolIcon";
 import { promptOpen } from "../components/PromptDialog";
-import { Badge, Button, EmptyState, PageHeader, SearchInput, Skeleton, Spinner, Toolbar } from "../ui";
+import { Badge, Button, EmptyState, PageHeader, SearchInput, Skeleton, Spinner } from "../ui";
 import "./ToolCanvas.css";
 
 interface ToolItem {
@@ -424,6 +424,21 @@ export function ToolCanvas() {
             {menu ? ` · 菜单「${menu}」` : ""}
           </>
         }
+        /* 搜索框放进 PageHeader 的 center 槽（与 Agent / 工作流列表页同款：标题右侧、动作按钮左侧、靠右对齐），
+           去掉下方独立的 Toolbar 搜索行，省一行高度 */
+        center={
+          <>
+            <SearchInput
+              value={query}
+              onValueChange={setQuery}
+              placeholder="搜索工具名称或备注"
+              aria-label="搜索工具"
+            />
+            {filtering ? (
+              <span className="tool-canvas__count">{filtered.length} / {tools.length} 个工具</span>
+            ) : null}
+          </>
+        }
         actions={
           <>
             <Button
@@ -443,22 +458,6 @@ export function ToolCanvas() {
             >
               添加工具
             </Button>
-          </>
-        }
-      />
-
-      <Toolbar
-        left={
-          <>
-            <SearchInput
-              value={query}
-              onValueChange={setQuery}
-              placeholder="搜索工具名称或备注"
-              aria-label="搜索工具"
-            />
-            {filtering ? (
-              <span className="tool-canvas__count">{filtered.length} / {tools.length} 个工具</span>
-            ) : null}
           </>
         }
       />
