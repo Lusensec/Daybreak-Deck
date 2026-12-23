@@ -292,6 +292,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [browserDevtools, setBrowserDevtools] = useState<boolean | null>(null);
   // 「运行结束后折叠 Agent 思考与运行过程」：agent_collapse_process 缺省按 true 处理
   const [agentCollapseProcess, setAgentCollapseProcessState] = useState<boolean | null>(null);
+  // 「桌面操作（computer use）」总开关：computer_use_enabled 存桥接侧 config/settings.json，
+  // 缺省 false；开启后 Agent 的 computer: 工具（桌面截图/鼠标键盘）才可用，写动作仍逐次确认
+  const [computerUseEnabled, setComputerUseEnabled] = useState<boolean | null>(null);
   // 「默认浏览器首页」：内置浏览器固定「首页」标签打开的网址（browser_home_url）
   const [browserHomeUrl, setBrowserHomeUrl] = useState(BROWSER_HOME_URL);
   // v3.1.28「允许局域网设备访问」：开关 + 可访问地址（network.info）
@@ -722,10 +725,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (!open) return;
     sendCommand("settings.get", {})
       .then((r) => {
-        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; network_share?: boolean; command_env_paths?: string[]; proxy?: { protocol?: string; host?: string; port?: number; username?: string; password?: string; domains?: string[] } };
+        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; computer_use_enabled?: boolean; network_share?: boolean; command_env_paths?: string[]; proxy?: { protocol?: string; host?: string; port?: number; username?: string; password?: string; domains?: string[] } };
         setCloseToTray(Boolean(cfg.close_to_tray));
         setBrowserDevtools(Boolean(cfg.browser_devtools));
         setAgentCollapseProcessState(Boolean(cfg.agent_collapse_process ?? true));
+        setComputerUseEnabled(Boolean(cfg.computer_use_enabled));
         setBrowserHomeUrl(
           typeof cfg.browser_home_url === "string" && cfg.browser_home_url.trim()
             ? cfg.browser_home_url
@@ -747,6 +751,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         setCloseToTray(false);
         setBrowserDevtools(false);
         setAgentCollapseProcessState(true);
+        setComputerUseEnabled(false);
         setBrowserHomeUrl(BROWSER_HOME_URL);
         setNetworkShare(false);
         setCommandEnvPaths([]);
@@ -845,6 +850,18 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }, next
       ? "已开启：Agent 运行结束后自动折叠思考与运行过程"
       : "已关闭：Agent 运行结束后不再自动折叠过程");
+  }
+
+  /** 桌面操作总开关（computer_use_enabled 存桥接侧 config/settings.json，即时生效：
+   *  开启后 _build_tools 不再跳过 computer: 工具，Agent 勾选的桌面操作工具立即可用） */
+  async function setComputerUse(next: boolean) {
+    if (computerUseEnabled === next) return;
+    await run(async () => {
+      await sendCommand("settings.set", { computer_use_enabled: next });
+      setComputerUseEnabled(next);
+    }, next
+      ? "已开启桌面操作：Agent 可使用桌面截图 / 鼠标键盘工具（写动作手动模式下逐次确认）"
+      : "已关闭桌面操作：Agent 的桌面操作工具不可用");
   }
 
   /** 默认浏览器首页地址（browser_home_url 存桥接侧 config/settings.json，保存后首页标签立即切换） */
@@ -1796,6 +1813,27 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                       checked={agentCollapseProcess === true}
                       disabled={busy || agentCollapseProcess === null}
                       onChange={(e) => void setAgentCollapseProcess(e.target.checked)}
+                    />
+                    <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
+                  </label>
+                </div>
+              </section>
+
+              <section className="settings-card">
+                <div className="settings-card__title">桌面操作</div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">允许 Agent 操作桌面（computer use）</div>
+                    <div className="settings-row__desc">
+                      开启后，Agent 勾选的「桌面操作工具」（桌面截图 / 鼠标点击 / 键入文本 / 按键组合 / 滚动等）才真正可用；写动作在手动审批模式下仍逐次弹窗确认，破坏性组合键（如 Alt+F4）恒拦截。仅 Windows 桌面窗口形态生效，按需开启。
+                    </div>
+                  </div>
+                  <label className={"settings-switch" + (computerUseEnabled === true ? " is-on" : "")} title="允许 Agent 操作桌面">
+                    <input
+                      type="checkbox"
+                      checked={computerUseEnabled === true}
+                      disabled={busy || computerUseEnabled === null}
+                      onChange={(e) => void setComputerUse(e.target.checked)}
                     />
                     <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
                   </label>

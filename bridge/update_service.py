@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.19"
+APP_VERSION = "3.2.20"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.20":
+"""
+工作台设置新增「桌面操作」卡片（补 v3.2.19 总开关的 UI 入口）：
+1、新增「允许 Agent 操作桌面（computer use）」开关（对应桥接侧 computer_use_enabled，默认关闭）：开启后 Agent 勾选的「桌面操作工具」（桌面截图/鼠标点击/键入文本/按键组合/滚动等）即时可用，写动作在手动审批模式下仍逐次弹窗确认，破坏性组合键恒拦截
+2、此前该开关只能直接改 config/settings.json 生效，现可在「工作台设置」里一键切换（即时保存，无需重启）
+""",
     "v3.2.19":
 """
 新增桌面 Computer Use 工具组（一期最小闭环，默认关闭）：
