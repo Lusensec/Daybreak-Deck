@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.18"
+APP_VERSION = "3.2.19"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.19":
+"""
+新增桌面 Computer Use 工具组（一期最小闭环，默认关闭）：
+1、Agent 可操作外部应用与系统桌面（截图→模型决策→执行动作→回传新截图）：6 个工具 computer_screenshot / computer_click / computer_move / computer_type / computer_key / computer_scroll，坐标采用 0–999 归一化（Mariner 式），基于全虚拟桌面几何，多屏/负偏移屏可用（SendInput + MOUSEEVENTF_VIRTUALDESK）
+2、安全门控：写动作默认逐次手动审批；危险组合键（alt+f4、ctrl+shift+delete、ctrl+alt+del）在任何模式下硬拦截；归一化坐标越界、未知键名直接拒绝；只读模式保留截图、过滤 5 个写动作
+3、工作台设置新增「桌面操作」开关（computer_use_enabled，默认关闭）；Agent 工具配置页新增「桌面操作工具」勾选组与工具中文标签
+4、新增 29 个单元测试（坐标映射纯函数、危险键拦截、非 Windows 平台守卫、工具门控与只读过滤）
+""",
     "v3.2.18":
 """
 请求代理生效范围简化为「仅指定域名」：

@@ -226,6 +226,12 @@ function toolLabel(tool: string): string {
     browser_click: "点击网页元素",
     browser_input: "向网页输入内容",
     browser_js: "执行网页 JavaScript",
+    computer_screenshot: "桌面截图",
+    computer_click: "鼠标点击",
+    computer_move: "移动鼠标",
+    computer_type: "键入文本",
+    computer_key: "按键组合",
+    computer_scroll: "滚轮滚动",
   };
   return labels[key] || key;
 }
@@ -607,6 +613,15 @@ const BROWSER_TOOLS = [
   { name: "browser_pick", label: "选取元素", desc: "browser_pick 枚举视口内可点击元素（编号+坐标），选择器写不出时用它定位" },
   { name: "browser_upload_file", label: "上传文件", desc: "browser_upload_file 向 <input type=file>（可隐藏，不依赖上传按钮）注入本地文件" },
   { name: "browser_set_clipboard", label: "剪贴板注入", desc: "browser_set_clipboard 写入剪贴板（纯文本/富文本 HTML）并模拟 Ctrl+V 粘贴，通用注入富文本编辑器" },
+];
+
+const COMPUTER_TOOLS = [
+  { name: "computer_screenshot", label: "桌面截图", desc: "抓取全部显示器画面（视觉模型下可直接查看）" },
+  { name: "computer_click", label: "鼠标点击", desc: "在桌面点击指定位置（支持双击/右键，手动模式需确认）" },
+  { name: "computer_move", label: "移动鼠标", desc: "移动光标到指定位置" },
+  { name: "computer_type", label: "键入文本", desc: "向当前焦点输入文本（手动模式需确认）" },
+  { name: "computer_key", label: "按键组合", desc: "发送按键/组合键，如 ctrl+s（手动模式需确认）" },
+  { name: "computer_scroll", label: "滚轮滚动", desc: "在指定位置滚动（手动模式需确认）" },
 ];
 
 function errText(e: unknown): string {
@@ -3703,6 +3718,24 @@ export function AgentDetailPage() {
                 <div className="wf-agent-tools__title">浏览器工具</div>
                 {BROWSER_TOOLS.map((tool) => {
                   const token = `browser:${tool.name}`;
+                  return (
+                    <label className="wf-agent-tool" key={token} title={tool.desc}>
+                      <input
+                        type="checkbox"
+                        checked={selectedTools.has(token)}
+                        onChange={(e) => toggleTool(token, e.target.checked)}
+                      />
+                      <span className="wf-agent-tool__name">{tool.label}</span>
+                      <span className="wf-agent-tool__desc">{tool.desc}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="wf-agent-tools__group">
+                <div className="wf-agent-tools__title">桌面操作工具</div>
+                <div className="wf-field__hint">桌面操作需在工作台设置中开启；写动作默认逐次确认</div>
+                {COMPUTER_TOOLS.map((tool) => {
+                  const token = `computer:${tool.name}`;
                   return (
                     <label className="wf-agent-tool" key={token} title={tool.desc}>
                       <input

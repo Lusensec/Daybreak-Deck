@@ -57,6 +57,9 @@ _ATTACHMENT_MARK = "\n\n[附件："
 _READONLY_BLOCKED_TOOLS = frozenset({
     "builtin:run_command", "builtin:write_file", "builtin:save_memory",
     "browser:browser_click", "browser:browser_input", "browser:browser_js",
+    # 桌面操作：截图保留（只读），5 个写动作过滤
+    "computer:computer_click", "computer:computer_move", "computer:computer_type",
+    "computer:computer_key", "computer:computer_scroll",
 })
 
 # 工作记录落盘（work.detail）字段上限：思考全文 / 正文 / 工具参数 / 整个 work_meta
