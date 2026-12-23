@@ -572,6 +572,18 @@
   cursor: pointer;
 }
 .agent-group__del:hover { background: color-mix(in srgb, var(--color-danger) 15%, transparent); color: var(--color-danger); }
+/* 重命名按钮：与删除并排（右侧靠齐），中性 hover（非删除红） */
+.agent-group__rename {
+  padding: 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  margin-left: auto;
+}
+.agent-group__rename:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--text); }
+.agent-group__rename + .agent-group__del { margin-left: 2px; }
 .agent-group__body { display: flex; flex-direction: column; gap: 8px; padding: 4px 4px 0; }
 .agent-group__empty { padding: 10px 12px; font-size: 12px; color: var(--muted); }
 .agent-group__color {

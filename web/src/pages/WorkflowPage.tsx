@@ -1078,13 +1078,22 @@ export function WorkflowListPage() {
                   <span className="agent-group__name">{s.name}</span>
                   <span className="agent-group__badge">{s.workflows.length}</span>
                   {!s.isUngrouped && grp ? (
-                    <button
-                      className="agent-group__del"
-                      title="删除分组（成员移回未分组）"
-                      onClick={(e) => { e.stopPropagation(); void removeGroup(grp); }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    <>
+                      <button
+                        className="agent-group__rename"
+                        title="重命名分组"
+                        onClick={(e) => { e.stopPropagation(); setGroupEditor({ open: true, id: grp.id, name: grp.name, color: grp.color }); }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      <button
+                        className="agent-group__del"
+                        title="删除分组（成员移回未分组）"
+                        onClick={(e) => { e.stopPropagation(); void removeGroup(grp); }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </>
                   ) : null}
                 </div>
                 {!isCollapsed ? (

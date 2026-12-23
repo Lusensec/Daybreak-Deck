@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.16"
+APP_VERSION = "3.2.17"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.17":
+"""
+Agent/工作流分组支持重命名：
+1、Agent 列表页与 Workflow 页的分组头新增「重命名」按钮（铅笔图标，删除按钮旁），复用既有的新建/重命名分组弹窗与 agent.group.rename / workflow.group.rename 通道（此前这两条重命名通道前端无入口，只能删掉重建）
+""",
     "v3.2.16":
 """
 修复 Agent 操作内置浏览器时随机崩溃退出（0xc0000374 堆损坏）：
