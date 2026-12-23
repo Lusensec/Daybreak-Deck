@@ -1,7 +1,7 @@
 """内置浏览器扩展（Chrome/Edge 兼容 unpacked / CRX）注册表服务。
 
-扩展加载由 native_browser 在创建 WebView2 环境时调 LoadExtensionPath 完成
-（仅新建宿主时生效，已运行宿主需重启标签页）：
+扩展加载由 native_browser 在宿主就绪后经 WebView2 Profile.AddBrowserExtensionAsync
+注入（v3.2.21 起；此前引用的 LoadExtensionPath 在当前 SDK 中不存在）：
 
 - 注册表：config/browser_extensions.json（frozen → exe 旁；开发 → 仓库根），
   与 settings_service / browser_profile_service 同构（原子写、损坏即 seed）

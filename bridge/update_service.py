@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.20"
+APP_VERSION = "3.2.21"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.21":
+"""
+修复内置浏览器多标签空白页（配置代理后除第一个标签外，其余标签包括国内站点都打不开）：
+1、根因：WebView2 同进程内同一 user data folder 只允许一套一致的浏览器启动参数；旧实现每个标签各自新建 WebView2 环境，且 --proxy-pac-url 带随标签变化的 ?v= 时间戳，导致同目录从第二个标签起 CreateCoreWebView2ControllerAsync 抛 0x8007139F（ERROR_INVALID_STATE）初始化失败、页面纯白无错误页
+2、改为按 profile 目录共享一个 CoreWebView2Environment（宿主引用计数，最后一个标签关闭后丢弃缓存，之后按最新设置重建），同目录任意多标签复用同一环境；启动参数去掉 ?v= 时间戳，同配置保持稳定
+3、扩展加载改为 WebView2 运行时 Profile.AddBrowserExtensionAsync（旧代码引用的 LoadExtensionPath / CreateCoreWebView2EnvironmentWithOptions 在当前 SDK 中不存在，配置扩展反而导致宿主创建报错）
+""",
     "v3.2.20":
 """
 工作台设置新增「桌面操作」卡片（补 v3.2.19 总开关的 UI 入口）：

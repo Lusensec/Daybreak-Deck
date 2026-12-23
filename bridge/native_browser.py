@@ -18,9 +18,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
-import time
 from pathlib import Path
 from typing import Optional
 
@@ -219,13 +219,94 @@ def _browser_args() -> str:
 
     代理走进程级 --proxy-pac-url（可靠），由 PAC 按「走代理的域名」分流：
     仅命中 domains 的站点走代理，其余（含国内站点）直连。
-    CDP Network.setProxy 对 WebView2 无效，已弃用。"""
+    CDP Network.setProxy 对 WebView2 无效，已弃用。
+
+    注意：结果必须对同一配置保持稳定——WebView2 要求同 user data folder 下
+    各环境参数一致（见 _acquire_env）；多次配置变更由环境缓存的重建时机兜底，
+    PAC 响应带 Cache-Control: no-store，新浏览器进程每次都会重新拉取脚本。"""
     args = _EXTRA_BROWSER_ARGS
     pac = _pac_url()
     if pac:
-        # 随机 query 打散 Chromium 的 PAC 缓存，保证该进程首次拉取拿到最新脚本
-        args += f" --proxy-pac-url={pac}?v={int(time.time())}"
+        args += f" --proxy-pac-url={pac}"
     return args
+
+
+# ---- v3.2.21：按 profile 目录共享 WebView2 环境（修复多标签空白页）----
+# WebView2 同进程内同一 user data folder 只允许一套一致的 AdditionalBrowserArguments：
+# 第二个 WebView2 控件若用不同参数新建环境，CreateCoreWebView2ControllerAsync 会抛
+# 0x8007139F（ERROR_INVALID_STATE），初始化失败、页面一片空白。
+# 旧实现每个宿主各自建环境，而 --proxy-pac-url 曾带 per-host 时间戳 → 配置代理后
+# 同目录只有第一个标签能初始化成功。现改为同目录共享一个环境实例，宿主引用计数归零
+# 时丢弃缓存（关闭全部标签后再次打开会按最新设置重建环境与浏览器进程）。
+
+class _EnvRef:
+    """一个共享 WebView2 环境及当前使用它的宿主数量。"""
+
+    __slots__ = ("env", "hosts")
+
+    def __init__(self, env) -> None:
+        self.env = env
+        self.hosts = 0
+
+
+_ENVS: dict[str, _EnvRef] = {}
+
+
+def _env_key(profile_dir: str) -> str:
+    """环境缓存键：规范化后的 profile 目录（Windows 下大小写不敏感）。"""
+    try:
+        return os.path.normcase(os.path.abspath(str(profile_dir)))
+    except Exception:
+        return str(profile_dir)
+
+
+def _acquire_env(profile_dir: str) -> _EnvRef:
+    """取（必要时创建）profile 目录共享的 CoreWebView2Environment（必须在 UI 线程调用）。"""
+    key = _env_key(profile_dir)
+    ref = _ENVS.get(key)
+    if ref is not None:
+        ref.hosts += 1
+        return ref
+    try:
+        from Microsoft.Web.WebView2.Core import (
+            CoreWebView2Environment,
+            CoreWebView2EnvironmentOptions,
+        )
+    except Exception as e:
+        raise NativeBrowserError(
+            "BROWSER_ENV_UNAVAILABLE", f"WebView2 环境不可用：{e}") from e
+    opts = CoreWebView2EnvironmentOptions()
+    opts.AdditionalBrowserArguments = _browser_args()
+    # 允许运行时注入扩展（_Host._load_extensions 用 Profile.AddBrowserExtensionAsync）；
+    # 不调用添加扩展时该开关本身无副作用
+    try:
+        opts.AreBrowserExtensionsEnabled = True
+    except Exception:
+        pass
+    try:
+        task = CoreWebView2Environment.CreateAsync(None, profile_dir, opts)
+        if not task.Wait(20000):
+            raise NativeBrowserError("BROWSER_ENV_TIMEOUT", "WebView2 环境初始化超时")
+        env = task.Result
+    except NativeBrowserError:
+        raise
+    except Exception as e:
+        raise NativeBrowserError(
+            "BROWSER_ENV_FAILED", f"WebView2 环境创建失败：{e}") from e
+    ref = _EnvRef(env)
+    ref.hosts = 1
+    _ENVS[key] = ref
+    return ref
+
+
+def _release_env(key: str, ref: _EnvRef) -> None:
+    """宿主释放时归还环境引用；最后一个宿主释放后丢弃缓存。"""
+    try:
+        ref.hosts -= 1
+        if ref.hosts <= 0 and _ENVS.get(key) is ref:
+            _ENVS.pop(key, None)
+    except Exception:
+        pass
 
 
 def _norm_rect(rect: dict) -> tuple[float, float, float, float]:
@@ -272,30 +353,26 @@ class _Host:
         self.container.Show()
         self.container.Visible = False
         self.view.CoreWebView2InitializationCompleted += self._on_ready
-        # 扩展加载（Chrome/Edge 兼容 unpacked/CRX）：LoadExtensionPath 必须在环境
-        # 创建时传入（无法热加载）；按 tab_id 路由到「全局启用 ∩ profile 白名单」，
-        # Agent 专属标签恒不加载（工具选择器稳定性，见 browser_extension_service）
-        ext_dirs = []
+        # 扩展加载（Chrome/Edge 兼容 unpacked/CRX）：按 tab_id 路由到「全局启用 ∩
+        # profile 白名单」，Agent 专属标签恒不加载（工具选择器稳定性，见
+        # browser_extension_service）；实际注入在 _on_ready 里经 Profile API 完成
+        self._ext_dirs: list = []
         try:
             from . import browser_extension_service
-            ext_dirs = browser_extension_service.extension_dirs_for_tab(tab_id) or []
+            self._ext_dirs = browser_extension_service.extension_dirs_for_tab(tab_id) or []
         except Exception as e:
             print(f"[bridge] 扩展目录解析失败 tab={tab_id}：{e}")
-        if ext_dirs:
-            opts = ec.CoreWebView2EnvironmentOptions()
-            opts.AdditionalBrowserArguments = _browser_args()
-            for d in ext_dirs:
-                opts.LoadExtensionPath(d)
-            env = ec.CreateCoreWebView2EnvironmentWithOptions(None, profile_dir, opts)
-            env.WaitWithDefaultContext()
-            self.view.EnsureCoreWebView2Async(env, None)
-        else:
-            # 无扩展：保持原路径（CreationProperties），行为零变化
-            props = ec.CoreWebView2CreationProperties()
-            props.UserDataFolder = profile_dir
-            props.AdditionalBrowserArguments = _browser_args()
-            self.view.CreationProperties = props
-            self.view.EnsureCoreWebView2Async(None)
+        # v3.2.21：所有宿主复用按 profile 目录共享的同一个 CoreWebView2Environment，
+        # 避免「同 UDF 不同参数的第二套环境」初始化失败（0x8007139F → 空白页）
+        self._env_key = _env_key(profile_dir)
+        self._env_ref = None
+        ref = _acquire_env(profile_dir)
+        self._env_ref = ref
+        try:
+            self.view.EnsureCoreWebView2Async(ref.env, None)
+        except Exception:
+            self.dispose()
+            raise
 
     # ---- WebView2 生命周期 ----
     def _apply_ua_override(self) -> None:
@@ -326,6 +403,32 @@ class _Host:
             core.CallDevToolsProtocolMethodAsync("Network.setUserAgentOverride", params)
         except Exception as e:
             print(f"[bridge] UA 覆盖失败 tab={self.tab_id}: {e}")
+
+    def _load_extensions(self) -> None:
+        """把该标签绑定的扩展注入当前 profile（WebView2 BrowserExtension API）。
+
+        旧实现引用的 CoreWebView2EnvironmentOptions.LoadExtensionPath /
+        CreateCoreWebView2EnvironmentWithOptions 在当前 WebView2 SDK（1.0.3856）里
+        并不存在，配置扩展后反而会让宿主创建直接抛错；这里改为运行时
+        Profile.AddBrowserExtensionAsync（需环境开启 AreBrowserExtensionsEnabled）。
+        扩展按 profile 持久化（同目录标签共享可见）。
+        """
+        if not self._ext_dirs:
+            return
+        try:
+            profile = self.view.CoreWebView2.Profile
+        except Exception as e:
+            print(f"[bridge] 扩展加载跳过 tab={self.tab_id}：{e}")
+            return
+        for d in self._ext_dirs:
+            try:
+                task = profile.AddBrowserExtensionAsync(d)
+                if not task.Wait(10000):
+                    print(f"[bridge] 扩展加载超时 tab={self.tab_id} path={d}")
+                    continue
+                print(f"[bridge] 扩展已加载 tab={self.tab_id} path={d}")
+            except Exception as e:
+                print(f"[bridge] 扩展加载失败 tab={self.tab_id} path={d}：{e}")
 
     def _on_ready(self, _sender, args) -> None:
         try:
@@ -374,6 +477,8 @@ class _Host:
                 core.AddScriptToExecuteOnDocumentCreated(script)
             except Exception as e:
                 print(f"[bridge] 浏览器样式注入失败（忽略）：{e}")
+            # 扩展注入（必须在 profile 就绪后；失败只记录，不影响页面）
+            self._load_extensions()
             # 应用 profile 的 UA 覆盖（在 pending_url 导航前生效）
             self._apply_ua_override()
             if self._pending_url:
@@ -519,6 +624,10 @@ class _Host:
             self.container.Dispose()
         except Exception:
             pass
+        ref = getattr(self, "_env_ref", None)
+        if ref is not None:
+            self._env_ref = None
+            _release_env(getattr(self, "_env_key", ""), ref)
 
 
 def _form_hosts(form) -> list["_Host"]:
