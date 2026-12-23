@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.24"
+APP_VERSION = "3.2.25"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.25":
+"""
+Agent 列表页顶部收窄、统计信息同行右置：
+1、把「共 N 个 Agent · M 个分组」从标题下方独占一行的 description 折叠为标题「Agent」右侧的小字注记（新增 .wf-list__stat 样式：覆盖 h1 继承的大字号/粗体，用小字 + 次要色 + 基线对齐），主行高度由约 50px 降到约 32px，顶部整体更紧凑
+2、仅改 Agent 列表页（页内 title 节点 + 共享 CSS 新增一条规则），不动全局 PageHeader 组件，首页 / 工作流等其它页面版式不受影响
+""",
     "v3.2.24":
 """
 侧边栏收缩态两处体验问题修复：

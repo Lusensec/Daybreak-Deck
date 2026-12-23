@@ -1054,8 +1054,15 @@ export function AgentListPage() {
             { label: "Agent" },
           ]}
           icon={<Bot size={18} />}
-          title="Agent"
-          description={`共 ${agents.length} 个 Agent${groups.length ? ` · ${groups.length} 个分组` : ""}`}
+          /* 统计随标题同行右置：去掉原独占一行的 description，收窄顶部高度 */
+          title={
+            <>
+              Agent
+              <span className="wf-list__stat">
+                共 {agents.length} 个 Agent{groups.length ? ` · ${groups.length} 个分组` : ""}
+              </span>
+            </>
+          }
           center={
             <>
               <SearchInput

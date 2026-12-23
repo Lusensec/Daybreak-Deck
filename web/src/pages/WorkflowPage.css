@@ -448,6 +448,16 @@
   color: var(--color-text-tertiary);
   white-space: nowrap;
 }
+/* 列表页标题右侧的统计小字（与 h1 标题同行）：覆盖 h1 继承的大字号/粗体/展示字体，弱化为主标题的附属注记 */
+.wf-list__stat {
+  margin-left: var(--space-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+  vertical-align: baseline;
+}
 .wf-page--list .wf-list {
   padding: var(--space-2) var(--space-8) var(--space-8);
 }
