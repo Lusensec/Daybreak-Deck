@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.23"
+APP_VERSION = "3.2.24"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.24":
+"""
+侧边栏收缩态两处体验问题修复：
+1、顶部「展开导航栏」按钮与底部「工作台设置」按钮水平未对齐（一个偏右、一个偏左）：根因是收缩态只把 .side-nav__head 设成 justify-content:center，却没复位基类 .side-nav__head-actions 的 margin-left:auto（该规则本是展开态把按钮顶到右缘用的），auto margin 优先级更高，把顶部按钮顶到右缘；现已在收缩态下将其复位为 0，使 head / 图标列 / foot 三行统一居中
+2、收缩态点击「我的菜单」下的菜单栏要点两次才生效：根因是 onMenuClick 把点击当成对 expanded 的纯 toggle，而收缩态下导航子树不可见、纯 toggle 变空操作，首次点击被吞掉；现已让收缩态始终直接打开菜单（展开+跳转），展开态保留原有展开/收起 toggle 行为
+""",
     "v3.2.23":
 """
 修复手动审批时确认卡片（执行命令）一个接一个、已处理的滞留满屏不消失的问题：

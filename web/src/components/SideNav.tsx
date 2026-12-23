@@ -330,9 +330,12 @@ export function SideNav({ mobileOpen, onClose }: {
     navigate(`/tools/${encodeURIComponent(m.name)}/${encodeURIComponent(target)}`);
   }
 
-  /** 整行即开关：首次点（收缩态）→ 展开导航并跳转首个导航；再次点（展开态）→ 只收起导航 */
+  /** 整行即开关：导航子树收起时（expanded=false）点 → 展开并跳转首个导航；
+   *  导航子树已展开时（expanded=true）点 → 只收起。
+   *  收缩态（整栏折叠）下导航子树本就不可见，纯 toggle 是空操作、首次点击会被吞掉（要点两次），
+   *  故收缩态始终直接打开菜单，不做展开/收起 toggle。 */
   function onMenuClick(m: MenuInfo) {
-    if (expanded[m.name]) {
+    if (!collapsed && expanded[m.name]) {
       setExpanded((prev) => ({ ...prev, [m.name]: false }));
       return;
     }

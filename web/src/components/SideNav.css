@@ -50,6 +50,12 @@
   padding: 0;
   gap: 0;
 }
+/* 收缩态：复位基类 .side-nav__head-actions 的 margin-left:auto（展开态用于把按钮顶到右缘），
+   否则 auto margin 优先级高于 justify-content:center，顶部「展开」按钮会被顶到右缘而非居中，
+   与对称 padding 的底部「设置」按钮错位。复位后三行（head / 图标列 / foot）统一居中。 */
+.side-nav[data-collapsed="1"] .side-nav__head-actions {
+  margin-left: 0;
+}
 .side-nav__icon-btn {
   display: inline-flex;
   align-items: center;
