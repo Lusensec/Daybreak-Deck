@@ -38,6 +38,9 @@ import {
 import { useBrowserStore, normalizeUrl } from "../features/browser/store";
 import { ProfileManager, type BrowserProfile } from "../features/browser/ProfileManager";
 import { useLiveAgentRun } from "../features/agent/liveAgentRun";
+import {
+  setAgentSessionSnapshot, clearAgentSessionSnapshot,
+} from "../features/agent/sessionSnapshot";
 import { detachToFloat } from "../features/floating/floatClient";
 import { useDetachStore } from "../features/floating/detachStore";
 import {
@@ -1278,8 +1281,9 @@ export function AgentDetailPage() {
   // 已脱离占位（AgentDetailGate），档案编辑与对话在本窗正常生效，无双写冲突
   const isFloatWindow = query.get("float") === "1";
 
-  // 会话默认 main：节点调试也进主会话（与直接聊天、节点运行共用同一上下文）
-  const [sessionId, setSessionId] = useState("main");
+  // 会话默认 main：节点调试也进主会话（与直接聊天、节点运行共用同一上下文）；
+  // 浮窗（?float=1）经 float.create 透传的 ?session= 跟随主窗口活跃会话，首帧即显示主窗口正在看的对话
+  const [sessionId, setSessionId] = useState(() => (isFloatWindow ? (query.get("session") ?? "main") : "main"));
   const [historyOpen, setHistoryOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   // 对话区左上角标题跟随当前会话名（历史列表同源）；空则回落「对话 / 节点调试对话」
@@ -1637,6 +1641,8 @@ export function AgentDetailPage() {
       width: 640,
       height: 480,
       target: id,
+      // 当前活跃会话随窗透传（?session=）：无快照时（流式中）浮窗也落在与主窗口相同的会话
+      session: sessionId,
       // 把主窗口已加载的会话快照交给新浮窗（独立 JS 实例），浮窗首帧直接复用，
       // 不再重复拉一次 agent.session 的前 10 条；无快照时浮窗回退常规加载。
       handoff: canHandoff
@@ -2314,6 +2320,20 @@ export function AgentDetailPage() {
   const loadAgent = useCallback(async () => {
     setLoading(true);
     setError("");
+    // A3：浮窗里把 handoff 快照取数与 agent.get / agent.usage 并行发起（互不依赖），
+    // 命中时尽早结束骨架，新浮窗的「正在载入对话」观感趋近于零
+    const handoffPromise: Promise<Record<string, unknown> | null> = isFloatWindow
+      ? (async () => {
+        try {
+          const hr = await sendCommand("float.handoff", { key: agentFloatKey }, 3000);
+          const h = (hr as { handoff?: unknown } | null)?.handoff;
+          if (h && typeof h === "object" && Array.isArray((h as { messages?: unknown }).messages)) {
+            return h as Record<string, unknown>;
+          }
+        } catch { /* 桥接未就绪 / 快照已取出或 TTL 过期 → 走常规加载 */ }
+        return null;
+      })()
+      : Promise.resolve(null);
     try {
       const r = await sendCommand("agent.get", { id });
       const agentDoc = normalizeDoc(r.agent);
@@ -2332,28 +2352,25 @@ export function AgentDetailPage() {
       setReferences(Array.isArray(u.references)
         ? (u.references as AgentReference[]).filter((x) => x && x.workflow_id)
         : []);
-      // 浮窗快路径：主窗口脱离时透传的会话快照（float.handoff 弹出即失效）。命中且会话一致时
-      // 直接复用，跳过冗余的 agent.session 首屏拉取（独立 JS 实例无需再拉同一份最近 10 条）。
+      // 浮窗快路径（A2）：浮窗 sessionId 已按 ?session= 初始化为主窗口活跃会话，
+      // handoff 快照会话命中即直接复用，跳过冗余的 agent.session 首屏拉取（独立 JS 实例
+      // 无需再拉同一份最近 10 条），且非 main 会话不再被静默丢弃、两窗会话天然一致
       if (isFloatWindow) {
-        let handoff: {
-          session_id?: string; messages?: ChatMessage[];
-          total?: number; fetched?: number; title?: string;
-        } | null = null;
-        try {
-          const hr = await sendCommand("float.handoff", { key: agentFloatKey }, 3000);
-          const h = (hr as { handoff?: unknown } | null)?.handoff;
-          if (h && typeof h === "object" && Array.isArray((h as { messages?: unknown }).messages)) {
-            handoff = h as { session_id?: string; messages?: ChatMessage[]; total?: number; fetched?: number; title?: string; };
+        const raw = await handoffPromise;
+        if (raw) {
+          const handoff = raw as {
+            session_id?: string; messages?: ChatMessage[];
+            total?: number; fetched?: number; title?: string;
+          };
+          if ((handoff.session_id ?? "main") === sessionId) {
+            const msgs = handoff.messages ?? [];
+            forceScrollRef.current = true;
+            setSessionTitle(typeof handoff.title === "string" ? handoff.title : "");
+            setHistTotal(typeof handoff.total === "number" ? handoff.total : msgs.length);
+            setHistFetched(typeof handoff.fetched === "number" ? handoff.fetched : msgs.length);
+            setMessages(msgs);
+            return; // finally 收尾 setLoading(false)
           }
-        } catch { handoff = null; }
-        if (handoff && (handoff.session_id ?? "main") === sessionId) {
-          const msgs = handoff.messages ?? [];
-          forceScrollRef.current = true;
-          setSessionTitle(typeof handoff.title === "string" ? handoff.title : "");
-          setHistTotal(typeof handoff.total === "number" ? handoff.total : msgs.length);
-          setHistFetched(typeof handoff.fetched === "number" ? handoff.fetched : msgs.length);
-          setMessages(msgs);
-          return; // finally 收尾 setLoading(false)
         }
       }
       // 首屏只取最近 HISTORY_PAGE_SIZE 条（后端分页），传输量从全量降到一窗，
@@ -2424,12 +2441,33 @@ export function AgentDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [id, sessionId]);
+  }, [id, sessionId, isFloatWindow, agentFloatKey]);
 
   useEffect(() => { void loadAgent(); }, [loadAgent]);
   // 供常驻事件处理器调用最新版 loadAgent（避免把不稳定的回调塞进 effect 依赖）
   const loadAgentRef = useRef(loadAgent);
   loadAgentRef.current = loadAgent;
+
+  // A1：会话快照缓存——对话空闲时按 agentId 写入，标签栏拖出 Agent（DetachableTab）等
+  // 任意脱离入口据此附加 handoff/session；一旦出现进行中流式立即清掉，
+  // 避免把"流式前"的旧消息搬进新浮窗（流式中一律让浮窗走常规加载 + liveRun 续接）
+  const agentStreaming = useLiveRun((s) =>
+    Object.values(s.runs).some((r) => r.agent_id === id && r.streaming && !r.ended));
+  useEffect(() => {
+    if (!id) return;
+    if (loading || !doc || sending || stopping || agentStreaming) {
+      clearAgentSessionSnapshot(id);
+      return;
+    }
+    setAgentSessionSnapshot({
+      agent_id: id,
+      session_id: sessionId,
+      messages: messages as unknown as Record<string, unknown>[],
+      total: histTotal,
+      fetched: histFetched,
+      title: sessionTitle,
+    });
+  }, [id, doc, loading, sending, stopping, agentStreaming, sessionId, messages, histTotal, histFetched, sessionTitle]);
 
   // 从别的菜单返回时接回"进行中的对话"：AppShell 已把切走期间的事件持续聚合进应用级快照
   // （features/agent/liveRun），这里直接读快照还原完整正文/思考/工具时间线，并订阅后续变化；

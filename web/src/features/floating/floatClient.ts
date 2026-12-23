@@ -24,6 +24,8 @@ export interface FloatSpec {
   url?: string;
   /** kind=workflow|agent 时的目标实体 ID */
   target?: string;
+  /** kind=agent 时主窗口当前活跃会话 id（浮窗经 ?session= 跟随，无快照时冷加载也落在同一会话） */
+  session?: string;
   /** 松手处相对主窗口视口的 CSS 坐标 */
   x: number;
   y: number;
@@ -50,6 +52,7 @@ export async function detachToFloat(spec: FloatSpec): Promise<boolean> {
         height: spec.height ?? FLOAT_H,
         url: spec.url ?? "",
         target: spec.target ?? "",
+        session: spec.session ?? "",
         handoff: spec.handoff ?? null,
       },
       30000,

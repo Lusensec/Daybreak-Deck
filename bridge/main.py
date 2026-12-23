@@ -2028,7 +2028,7 @@ def _register_builtin_commands() -> None:
             str(p.get("key", "")), str(p.get("label", "")), str(p.get("kind", "menu")),
             str(p.get("menu", "")), str(p.get("nav", "首页")),
             p.get("x"), p.get("y"), p.get("width", 760), p.get("height", 480),
-            str(p.get("url", "")), str(p.get("target", "")), p.get("handoff"),
+            str(p.get("url", "")), str(p.get("target", "")), str(p.get("session", "")), p.get("handoff"),
         )
 
     async def _float_close(p, _ws):

@@ -162,7 +162,7 @@ def _dispose_browser(key: str) -> None:
 
 
 def _build_url(key: str, kind: str, label: str, menu: str, nav: str,
-               url: str = "", target: str = "") -> str:
+               url: str = "", target: str = "", session: str = "") -> str:
     port = _PORT_GETTER() if _PORT_GETTER else None
     if not port:
         raise FloatError("FLOAT_NO_PORT", "桥接服务未就绪，无法创建浮动窗口")
@@ -179,6 +179,8 @@ def _build_url(key: str, kind: str, label: str, menu: str, nav: str,
              "menu": menu, "nav": nav or "首页"}
     if target:
         query["target"] = target
+    if session:
+        query["session"] = session
     if kind == "browser" and url:
         query["url"] = url
     return f"http://127.0.0.1:{port}{path}?{urlencode(query)}"
@@ -244,11 +246,13 @@ def _win_rect(win) -> dict:
 
 def create(key: str, label: str, kind: str, menu: str, nav: str,
            x: Any = None, y: Any = None, width: Any = 760, height: Any = 480,
-           url: str = "", target: str = "", handoff: Any = None) -> dict:
+           url: str = "", target: str = "", session: str = "",
+           handoff: Any = None) -> dict:
     """创建（或重建）一个原生浮动窗口。x/y 为拖拽松手处相对主窗口视口的 CSS 坐标。
 
     kind=browser 时会把目标网页地址带进 URL，由 FloatShell 在窗口内再嵌一个原生 WebView2。
-    kind=workflow|agent 时用 target 指定实体 ID，FloatShell 直接渲染对应页面（Agent 页只读）。
+    kind=workflow|agent 时用 target 指定实体 ID，FloatShell 直接渲染对应页面（Agent 页只读）；
+    kind=agent 时 session 为源窗活跃会话 id，经 ?session= 透传让浮窗跟随同一会话。
     """
     key = str(key or "").strip()
     if not key:
@@ -260,6 +264,7 @@ def create(key: str, label: str, kind: str, menu: str, nav: str,
     menu = str(menu or key)
     nav = str(nav or "首页")
     target = str(target or "")
+    session = str(session or "")
     _require_windowed()  # 仅校验主窗口就绪（浮窗为普通顶层窗口，不再绑定 owner）
     w, h = _norm_size(width, height)
 
@@ -274,7 +279,7 @@ def create(key: str, label: str, kind: str, menu: str, nav: str,
     else:
         sx, sy = 0.0, 0.0
     sx, sy = _clamp_pos(sx, sy, w, h)
-    url = _build_url(key, kind, label, menu, nav, str(url or ""), target)
+    url = _build_url(key, kind, label, menu, nav, str(url or ""), target, session)
 
     import webview as _webview
 

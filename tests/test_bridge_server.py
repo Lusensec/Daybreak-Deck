@@ -119,7 +119,7 @@ def test_http_rpc_internal_message_never_empty(server: str):
 def server(tmp_path: Path):
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)
-    (dist / "index.html").write_text("<html>shell</html>", encoding="utf-8")
+    (dist / "index.html").write_text("<html><head></head><body>shell</body></html>", encoding="utf-8")
     (dist / "assets" / "app-abc123.js").write_text("console.log(1)", encoding="utf-8")
 
     bus = BridgeBus()
@@ -222,6 +222,21 @@ def test_static_blocks_path_traversal(server: str):
     with pytest.raises(urllib.error.HTTPError) as ei:
         urllib.request.urlopen(f"{server}/../bridge/main.py", timeout=5)
     assert ei.value.code in (400, 404)
+
+
+def test_float_index_html_injects_drag_bootstrap(server: str):
+    """?float=1 的 SPA 路由在 index.html 注入「拖动 bootstrap」；主窗与 hash 资源不注入。"""
+    with urllib.request.urlopen(f"{server}/agents/a1?float=1&key=agent%3A%3Aa1", timeout=5) as r:
+        body = r.read()
+        # 内联拖动脚本注入在 </head> 前（不依赖 React，首帧即可拖标题栏）
+        assert b"float-shell__head" in body and b"float.move" in body
+        assert body.index(b"float.move") < body.index(b"</head>")
+    # 主窗口（无 float 参数）不注入
+    with urllib.request.urlopen(f"{server}/", timeout=5) as r:
+        assert b"float-shell__head" not in r.read()
+    # 带扩展名的 hash 资源不受影响
+    with urllib.request.urlopen(f"{server}/assets/app-abc123.js", timeout=5) as r:
+        assert b"float-shell__head" not in r.read()
 
 
 def test_local_file_serves_media_with_range(server: str, tmp_path: Path):

@@ -3,6 +3,8 @@ import { useDetachDrag } from "./useDetachDrag";
 import { detachToFloat } from "./floatClient";
 import { useDetachStore } from "./detachStore";
 import { useToast } from "../../components/toast";
+import { useLiveRun } from "../agent/liveRun";
+import { getAgentSessionSnapshot, hasLiveRunForAgent } from "../agent/sessionSnapshot";
 
 /**
  * 可拖出为子窗口的标签（工作流 / Agent 共用）。
@@ -33,6 +35,24 @@ export function DetachableTab({
     barRef,
     reorderable: false,
     detach: (x, y) => {
+      // A1：Agent 脱离时查「空闲会话快照缓存」附加 handoff + session（与对话头部按钮路径同源），
+      // 新浮窗首帧复用、不再冷加载对话；流式进行中只透传 session（冷加载 + liveRun 续接）
+      let handoff: unknown = null;
+      let session = "";
+      if (kind === "agent") {
+        const snap = getAgentSessionSnapshot(targetId);
+        if (snap) session = snap.session_id;
+        const live = useLiveRun.getState();
+        if (snap && !hasLiveRunForAgent(live.runs, targetId)) {
+          handoff = {
+            session_id: snap.session_id,
+            messages: snap.messages,
+            total: snap.total,
+            fetched: snap.fetched,
+            title: snap.title,
+          };
+        }
+      }
       void detachToFloat({
         key,
         label: name || (kind === "workflow" ? "未命名工作流" : "未命名 Agent"),
@@ -40,6 +60,8 @@ export function DetachableTab({
         menu: "",
         nav: "",
         target: targetId,
+        session,
+        handoff,
         x,
         y,
       }).then((ok) => {

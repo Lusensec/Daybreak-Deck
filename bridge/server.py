@@ -59,6 +59,114 @@ E_NOT_FOUND = "NOT_FOUND"
 E_BUSY = "BRIDGE_BUSY"
 E_TIMEOUT = "COMMAND_TIMEOUT"
 
+# 浮动子窗口「拖动 bootstrap」内联脚本：float_service 创建的独立窗口加载的 SPA 在
+# React 启动完成前（JS 冷启动 / 懒加载 chunk / 桥接 SSE 握手期）标题栏没有任何拖动
+# 能力（FloatShell 的拖动逻辑挂在 React 组件上，float.move 还要等桥接上线），表现为
+# 「加载中拖不动子窗口」。这里在 ?float=1 的 index.html 里注入一段不依赖 React 的
+# 临时拖动条：顶部 38px（--top-row-h）透明热区，原生 fetch 走 /api/token + /api/rpc
+# 发 float.drag_begin / float.move（逻辑与 FloatShell.onHeadPointerDown 同源：
+# 同步兜底偏移首帧即动，后台校准覆盖），React 渲染出 .float-shell__head 后自动移除
+# 交还既有前端拖动。注入失败不影响窗口本身（退化为加载完成后可拖）。
+_FLOAT_DRAG_BOOTSTRAP = b"""<script>
+(function () {
+  try {
+    var q = new URLSearchParams(location.search);
+    if (q.get("float") !== "1" || !q.get("key")) return; // float windows only
+    var key = q.get("key");
+    var strip = null;
+    var token = "";
+    var HEAD_H = 38;
+    function rpc(type, payload) {
+      var c = new AbortController();
+      var to = setTimeout(function () { c.abort(); }, 5000);
+      return fetch("/api/rpc", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+        body: JSON.stringify({ v: 1, id: "fb" + Date.now() + Math.random().toString(36).slice(2, 8), type: type, payload: payload || {} }),
+        signal: c.signal,
+      })
+        .then(function (r) { return r.json(); })
+        .catch(function () { return null; })
+        .finally(function () { clearTimeout(to); });
+    }
+    function ensureToken(cb) {
+      if (token) { cb(); return; }
+      fetch("/api/token", { cache: "no-store" })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { token = (j && j.token) || ""; cb(); })
+        .catch(function () { cb(); });
+    }
+    function onDown(e) {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (e.target !== strip) return;
+      var sx = e.screenX, sy = e.screenY, cx = e.clientX, cy = e.clientY;
+      var offX = cx, offY = cy; // sync fallback offset (win origin ~= screenX-clientX); float.drag_begin calibrates later
+      var latest = { x: sx, y: sy };
+      var started = false, inFlight = 0, pending = null;
+      try { strip.setPointerCapture(e.pointerId); } catch (_) { /* legacy */ }
+      function flush() {
+        if (!started || inFlight > 0) return;
+        var p = pending; pending = null;
+        if (!p) return;
+        inFlight += 1;
+        rpc("float.move", { key: key, x: Math.round(p.x - offX), y: Math.round(p.y - offY) })
+          .then(function () { inFlight -= 1; if (pending) flush(); });
+      }
+      var onMove = function (ev) {
+        latest = { x: ev.screenX, y: ev.screenY };
+        if (!started) {
+          if (Math.hypot(latest.x - sx, latest.y - sy) < 3) return;
+          started = true;
+          ensureToken(function () {
+            rpc("float.drag_begin", { key: key, sx: sx, sy: sy, ratio: cx / Math.max(1, window.innerWidth), title_h: cy })
+              .then(function (m) {
+                var rect = (m && m.payload) ? (m.payload.rect || m.payload) : null;
+                var rx = Number(rect && rect.x), ry = Number(rect && rect.y);
+                if (Number.isFinite(rx)) offX = sx - rx;
+                if (Number.isFinite(ry)) offY = sy - ry;
+                flush();
+              });
+            flush();
+          });
+          return;
+        }
+        pending = { x: latest.x, y: latest.y };
+        requestAnimationFrame(flush);
+      };
+      var onUp = function (ev) {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        try { strip.releasePointerCapture(ev.pointerId); } catch (_) { /* ignore */ }
+        if (started) {
+          pending = { x: ev.screenX, y: ev.screenY };
+          flush(); // final frame: window lands exactly where the cursor was released
+        }
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    }
+    function mount() {
+      // React head rendered -> hand back to FloatShell's drag logic, drop the temp strip
+      if (document.querySelector(".float-shell__head")) {
+        if (strip) { strip.remove(); strip = null; }
+        return;
+      }
+      if (!strip && document.body) {
+        strip = document.createElement("div");
+        strip.style.cssText = "position:fixed;top:0;left:0;right:0;height:" + HEAD_H + "px;z-index:2147483647;cursor:move;touch-action:none;";
+        strip.addEventListener("pointerdown", onDown);
+        document.body.appendChild(strip);
+      }
+      setTimeout(mount, 60);
+    }
+    mount();
+  } catch (_) { /* bootstrap failed -> fall back to frontend drag after load */ }
+})();
+</script>
+"""
+
 # 高频/长事务窗口几何命令：不参与串行锁（顶栏拖拽 60fps 连发，排队会让拖动变卡；
 # 浮动窗口创建/拖动会阻塞到用户松手，绝不能占住全局写锁）
 UNTETHERED_COMMANDS = frozenset({
@@ -416,7 +524,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ---- GET ----
     def do_GET(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        # 浮窗请求带 ?float=1：index.html 注入「拖动 bootstrap」内联脚本（见 _FLOAT_DRAG_BOOTSTRAP），
+        # React 启动前标题栏即可拖动
+        is_float = "float=1" in parsed.query
         if path == "/api/events":
             self._serve_events()
             return
@@ -449,7 +561,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/"):
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
             return
-        self._serve_static(path)
+        self._serve_static(path, is_float=is_float)
 
     def _serve_pac(self) -> None:
         """内置浏览器 PAC 脚本（--proxy-pac-url 取用）：仅「走代理的域名」命中项走代理，其余直连。
@@ -632,7 +744,7 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             return  # 头已发出，客户端断开时只能结束本次响应
 
-    def _serve_static(self, path: str) -> None:
+    def _serve_static(self, path: str, is_float: bool = False) -> None:
         dist = self.dist
         if dist is None:
             self._send_json({"ok": False, "message": "web/dist not found"}, status=404)
@@ -665,6 +777,14 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json({"ok": False, "message": "read error"}, status=500)
             return
+        # 浮窗 index.html 注入拖动 bootstrap（仅 SPA 兜底/根路径的 index.html；hash 资源不受影响）
+        if is_float and target.name == "index.html":
+            if b"</head>" in body:
+                body = body.replace(b"</head>", _FLOAT_DRAG_BOOTSTRAP + b"</head>", 1)
+            elif b"</body>" in body:
+                body = body.replace(b"</body>", _FLOAT_DRAG_BOOTSTRAP + b"</body>", 1)
+            else:
+                body = body + _FLOAT_DRAG_BOOTSTRAP
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))

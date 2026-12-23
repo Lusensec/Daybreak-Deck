@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.28"
+APP_VERSION = "3.2.29"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.29":
+"""
+Agent 详情页载入骨架居中 + 浮窗「重新加载对话 / 加载中拖不动」修复：
+1、Agent 详情页对话区「正在载入对话…」骨架占位改为对话区内垂直+水平居中（与欢迎空态同观感），提示行水平居中
+2、浮窗脱离全路径附加干净 handoff（此前标签栏拖出 Agent 标签不带快照，浮窗必然冷加载对话）：AgentDetailPage 空闲时写会话快照缓存（features/agent/sessionSnapshot.ts，出现流式即清），标签栏拖出 Agent 时查缓存附加 handoff + session；流式中只透传 session（冷加载 + liveRun 续接，不搬半成品）
+3、浮窗跟随主窗口活跃会话：float.create 经 ?session= 透传主窗口当前会话（float_service._build_url + main.py），浮窗 AgentDetailPage 的 sessionId 按此初始化——非 main 会话不再静默丢弃 handoff 快照（旧逻辑会冷加载且显示成 main 会话），两窗对话天然一致
+4、浮窗 handoff 快照取数与 agent.get / agent.usage 并行发起（A3），命中时提前结束骨架，新浮窗「正在载入对话」观感趋近于零
+5、浮窗加载中也可拖动子窗口：server.py 下发 ?float=1 的 index.html 时注入内联「拖动 bootstrap」脚本（不依赖 React）：顶部 38px 热区经原生 fetch（/api/token + /api/rpc）发 float.drag_begin / float.move（与 FloatShell 拖动同源：同步兜底偏移首帧即动、后台校准），.float-shell__head 渲染完成后自动移除交还既有前端拖动；附 float session 透传与 bootstrap 注入单测
+""",
     "v3.2.28":
 """
 工具画布页（/tools/:menu[:/nav]）搜索框位置对齐 Agent / 工作流列表页：

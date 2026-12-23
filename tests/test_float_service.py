@@ -261,6 +261,19 @@ def test_take_handoff_missing_returns_none(monkeypatch):
     assert fs.take_handoff("Ghost") is None
 
 
+def test_create_agent_url_carries_session(monkeypatch, fake_webview):
+    """A2：kind=agent 且带 session 时，?session= 透传进浮窗 URL（浮窗跟随主窗口活跃会话）。"""
+    _enable(monkeypatch)
+    fs.create("agent::a1", "A", "agent", "", "", 10, 10, 760, 480,
+              target="a1", session="sess-9")
+    cap = fake_webview[0]
+    assert "/agents/a1?" in cap["url"]
+    assert "session=sess-9" in cap["url"]
+    # 非 agent 场景不带 session 参数（前端只在 kind=agent 传）
+    fs.create("agent::a2", "B", "agent", "", "", 10, 10, 760, 480, target="a2")
+    assert "session=" not in fake_webview[1]["url"]
+
+
 def test_create_stores_and_take_handoff(monkeypatch, fake_webview):
     """主窗口脱离时暂存快照，新浮窗首帧 take_handoff 取走（弹出即失效）。"""
     _enable(monkeypatch)
