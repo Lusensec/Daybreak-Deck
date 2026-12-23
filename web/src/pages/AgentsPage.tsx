@@ -1441,9 +1441,8 @@ export function AgentDetailPage() {
   const plusWrapRef = useRef<HTMLDivElement | null>(null);
   // 胶囊下拉的当前页：根页（模型 / 推理等级 两行）→ 模型列表 / 推理等级列表
   const [menuView, setMenuView] = useState<"root" | "model" | "effort">("root");
-  // Agent 标签切换时路由按 id 重新挂载（见 App.tsx 的 AgentDetailRoute），此处的同步逻辑
-  // 用于同一实例内的数据刷新（如会话切换后重新载入档案）
-  const approvalTimersRef = useRef<number[]>([]);
+  // 已处理审批的聚合行是否展开（默认收起，只显示单行摘要）
+  const [approvalsExpanded, setApprovalsExpanded] = useState(false);
   const [attachments, setAttachments] = useState<AgentUploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [attachError, setAttachError] = useState("");
@@ -2024,7 +2023,6 @@ export function AgentDetailPage() {
     if (streamRafRef.current !== null) cancelAnimationFrame(streamRafRef.current);
     if (outlineRafRef.current !== null) cancelAnimationFrame(outlineRafRef.current);
     if (outlineCloseTimerRef.current !== null) window.clearTimeout(outlineCloseTimerRef.current);
-    approvalTimersRef.current.forEach((timer) => window.clearTimeout(timer));
   }, []);
 
   // 首次切自动执行的确认气泡：点击外部 / Esc 关闭
@@ -2157,15 +2155,14 @@ export function AgentDetailPage() {
   }
 
   function markApprovalResolved(pendingId: string, approved: boolean) {
+    // 仅把状态从 pending 翻成 approved/rejected，不再做单卡 2.6s 自动移除：
+    // 已处理项统一折叠进输入框上方的聚合行（approvalsExpanded 展开看明细）。
+    // 旧实现既做 2.6s 移除、又被 liveRun 快照回放整体覆盖，卡片会「移除后复活」并满屏滞留
     setApprovals((cur) => cur.map((a) => (
       a.pending_id === pendingId
         ? { ...a, status: approved ? "approved" : "rejected" }
         : a
     )));
-    const timer = window.setTimeout(() => {
-      setApprovals((cur) => cur.filter((a) => a.pending_id !== pendingId));
-    }, 2600);
-    approvalTimersRef.current.push(timer);
   }
 
   async function resolveApproval(item: ApprovalRequest, approved: boolean) {
@@ -2184,6 +2181,11 @@ export function AgentDetailPage() {
       setResolvingApproval("");
     }
   }
+
+  // 审批列表清空（运行结束 / 切换 Agent）时收起聚合行，避免残留展开态
+  useEffect(() => {
+    if (approvals.length === 0) setApprovalsExpanded(false);
+  }, [approvals.length]);
 
   const currentChatMode = CHAT_MODES.find((m) => m.value === chatMode) ?? CHAT_MODES[0];
   const selectedChatModel = chatModels.find((m) => m.id === chatModel);
@@ -2452,6 +2454,7 @@ export function AgentDetailPage() {
         if (!isWf) setSending(false);
         setStopping(false);
         setChatError("");
+        setApprovals([]);
         void Promise.resolve(loadAgentRef.current())
           .finally(() => useLiveRun.getState().remove(rid));
         return;
@@ -4602,48 +4605,105 @@ export function AgentDetailPage() {
               </div>
             ) : null}
             {attachError ? <div className="agents-chat__attach-error">{attachError}</div> : null}
-            {approvals.map((item) => (
-              <div className={"agents-approval" + (item.status !== "pending" ? ` is-${item.status}` : "")}
-                key={item.pending_id}>
-                <div className="agents-approval__head">
-                  <span className="agents-approval__icon"><ShieldCheck size={15} /></span>
-                  <div className="agents-approval__title">
-                    <strong>{toolLabel(item.tool)}</strong>
-                    <span>Agent 请求执行此操作，是否允许？</span>
-                  </div>
-                  {item.status === "pending" ? (
-                    <span className="agents-approval__wait">等待确认</span>
-                  ) : (
-                    <span className="agents-approval__result">
-                      {item.status === "approved" ? "已允许" : "已拒绝"}
-                    </span>
-                  )}
-                </div>
-                <pre className="agents-approval__detail" title={approvalSummary(item.tool, item.args)}>
-                  {approvalSummary(item.tool, item.args)}
-                </pre>
-                {item.status === "pending" ? (
-                  <div className="agents-approval__actions">
-                    <button
-                      type="button"
-                      className="agents-approval__btn agents-approval__btn--deny"
-                      disabled={Boolean(resolvingApproval)}
-                      onClick={() => void resolveApproval(item, false)}
-                    >拒绝</button>
-                    <button
-                      type="button"
-                      className="agents-approval__btn agents-approval__btn--allow"
-                      disabled={Boolean(resolvingApproval)}
-                      onClick={() => void resolveApproval(item, true)}
-                    >
-                      {resolvingApproval === item.pending_id
-                        ? <Loader2 size={12} className="spin" /> : <Check size={12} />}
-                      允许执行
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            ))}
+            {(() => {
+              const pending = approvals.filter((a) => a.status === "pending");
+              const resolved = approvals.filter((a) => a.status !== "pending");
+              const approvedCount = resolved.filter((a) => a.status === "approved").length;
+              const rejectedCount = resolved.length - approvedCount;
+              const lastResolved = resolved.length > 0 ? resolved[resolved.length - 1] : null;
+              const summaryParts: string[] = [];
+              if (approvedCount > 0) summaryParts.push(`允许 ${approvedCount}`);
+              if (rejectedCount > 0) summaryParts.push(`拒绝 ${rejectedCount}`);
+              const summaryDetail = summaryParts.length > 0 ? `（${summaryParts.join("，")}）` : "";
+              return (
+                <>
+                  {/* 已处理审批折叠为单行聚合（默认收起），展开可逐条查看；避免满屏滞留 */}
+                  {resolved.length > 0 ? (
+                    <div className="agents-approval agents-approval--resolved">
+                      <button
+                        type="button"
+                        className="agents-approval-resolved__head"
+                        aria-expanded={approvalsExpanded}
+                        onClick={() => setApprovalsExpanded((v) => !v)}
+                      >
+                        <span className="agents-approval-resolved__icon">
+                          {rejectedCount > 0 ? <XCircle size={14} /> : <CheckCircle2 size={14} />}
+                        </span>
+                        <span className="agents-approval-resolved__text">
+                          已处理 {resolved.length} 条命令{summaryDetail}
+                        </span>
+                        {lastResolved ? (
+                          <span
+                            className="agents-approval-resolved__last"
+                            title={approvalSummary(lastResolved.tool, lastResolved.args)}
+                          >最近：{toolLabel(lastResolved.tool)}</span>
+                        ) : null}
+                        <ChevronDown
+                          size={13}
+                          className={"agents-approval-resolved__chevron" + (approvalsExpanded ? " is-open" : "")}
+                        />
+                      </button>
+                      {approvalsExpanded ? (
+                        <div className="agents-approval-resolved__list">
+                          {resolved.map((item) => (
+                            <div
+                              key={item.pending_id}
+                              className={
+                                "agents-approval-resolved__row"
+                                + (item.status === "approved" ? " is-approved" : " is-rejected")
+                              }
+                            >
+                              <span className="agents-approval-resolved__row-status">
+                                {item.status === "approved" ? <CheckCircle2 size={12} /> : <XCircle size={12} />}
+                              </span>
+                              <span className="agents-approval-resolved__row-tool">{toolLabel(item.tool)}</span>
+                              <code
+                                className="agents-approval-resolved__row-detail"
+                                title={approvalSummary(item.tool, item.args)}
+                              >{approvalSummary(item.tool, item.args)}</code>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {/* 待确认审批保持全尺寸（带按钮），按到达顺序排列 */}
+                  {pending.map((item) => (
+                    <div className="agents-approval" key={item.pending_id}>
+                      <div className="agents-approval__head">
+                        <span className="agents-approval__icon"><ShieldCheck size={15} /></span>
+                        <div className="agents-approval__title">
+                          <strong>{toolLabel(item.tool)}</strong>
+                          <span>Agent 请求执行此操作，是否允许？</span>
+                        </div>
+                        <span className="agents-approval__wait">等待确认</span>
+                      </div>
+                      <pre className="agents-approval__detail" title={approvalSummary(item.tool, item.args)}>
+                        {approvalSummary(item.tool, item.args)}
+                      </pre>
+                      <div className="agents-approval__actions">
+                        <button
+                          type="button"
+                          className="agents-approval__btn agents-approval__btn--deny"
+                          disabled={Boolean(resolvingApproval)}
+                          onClick={() => void resolveApproval(item, false)}
+                        >拒绝</button>
+                        <button
+                          type="button"
+                          className="agents-approval__btn agents-approval__btn--allow"
+                          disabled={Boolean(resolvingApproval)}
+                          onClick={() => void resolveApproval(item, true)}
+                        >
+                          {resolvingApproval === item.pending_id
+                            ? <Loader2 size={12} className="spin" /> : <Check size={12} />}
+                          允许执行
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </>
+              );
+            })()}
             {pickedFiles.length > 0 ? (
               <div className="agents-chat__ctx">
                 {pickedFiles.map((fp) => (

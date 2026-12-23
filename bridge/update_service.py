@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.22"
+APP_VERSION = "3.2.23"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.23":
+"""
+修复手动审批时确认卡片（执行命令）一个接一个、已处理的滞留满屏不消失的问题：
+1、根因：审批状态有两套记账——本地 state 做了「点允许后 2.6s 自动移除单卡」，而应用级 liveRun 快照把整轮审批全量累积；每个 live 事件都会用快照整体覆盖本地 state，导致刚移除的「已允许」卡片被反复复活并永久滞留
+2、方案 1：去掉单卡 2.6s 自动移除，本地 approvals 与快照保持一致（已处理项不再单独消失）；运行结束（agent.chat.done/error/cancelled）与切换 Agent 时统一清空
+3、方案 2：把「已处理」审批折叠为输入框上方单行聚合（✓ 已处理 N 条命令（允许 X，拒绝 Y）+ 最近一条，点击展开逐条查看），只有「待确认」保持全尺寸带按钮、按到达顺序排列
+""",
     "v3.2.22":
 """
 Agent 输入框体验优化：
