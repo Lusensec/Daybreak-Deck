@@ -36,6 +36,37 @@ type Props = {
 
 const CHIP_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>';
 
+/** 零宽空格：胶囊后的"可编辑落点"缓冲（M2）——不序列化、不计长度，
+ *  用户删掉空格后光标不会顶死 contenteditable=false 胶囊边界，避免 IME 组合挂接失败吞首字 */
+const ZWSP = "\u200B";
+
+/** DOM 文本 → 序列化长度（跳过 U+200B） */
+function domLen(data: string): number {
+  let n = 0;
+  for (let i = 0; i < data.length; i++) if (data.charCodeAt(i) !== 0x200b) n++;
+  return n;
+}
+
+/** DOM 文本内的 DOM 偏移 → 序列化长度（该位置之前的非 U+200B 字符数） */
+function domOffsetToCount(data: string, offset: number): number {
+  let n = 0;
+  const end = Math.min(offset, data.length);
+  for (let i = 0; i < end; i++) if (data.charCodeAt(i) !== 0x200b) n++;
+  return n;
+}
+
+/** 序列化长度 → DOM 文本内的 DOM 偏移（第 target 个非 U+200B 字符处） */
+function countToDomOffset(data: string, target: number): number {
+  let n = 0;
+  for (let i = 0; i < data.length; i++) {
+    if (data.charCodeAt(i) !== 0x200b) {
+      n++;
+      if (n >= target) return i;
+    }
+  }
+  return data.length;
+}
+
 /** 胶囊在纯文本里的序列化形式，必须与消息正文保持一致 */
 function chipText(el: Element): string {
   return `【技能：${el.getAttribute("data-skill-name") || ""}】`;
@@ -43,7 +74,8 @@ function chipText(el: Element): string {
 
 function serializeNode(node: Node, out: string[]): void {
   if (node.nodeType === Node.TEXT_NODE) {
-    out.push((node as Text).data);
+    // 去掉胶囊后的 U+200B 落点缓冲：序列化文本（= 消息正文）不含它
+    out.push(((node as Text).data).replace(/\u200B/g, ""));
     return;
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -84,7 +116,8 @@ function offsetAtPoint(root: HTMLElement, container: Node, offset: number): numb
     if (hit) return;
     if (node === container) {
       if (node.nodeType === Node.TEXT_NODE) {
-        count += Math.min(offset, (node as Text).data.length);
+        // DOM 偏移 → 序列化长度（该位置前的非 U+200B 字符数）
+        count += domOffsetToCount((node as Text).data, offset);
       } else if (node.nodeType === Node.ELEMENT_NODE) {
         for (const child of Array.from(node.childNodes).slice(0, offset)) {
           walk(child);
@@ -95,7 +128,7 @@ function offsetAtPoint(root: HTMLElement, container: Node, offset: number): numb
       return;
     }
     if (node.nodeType === Node.TEXT_NODE) {
-      count += (node as Text).data.length;
+      count += domLen((node as Text).data);
       return;
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
@@ -136,9 +169,10 @@ function pointAtOffset(root: HTMLElement, target: number): TextPoint {
   let result: TextPoint | null = null;
   const walk = (node: Node): boolean => {
     if (node.nodeType === Node.TEXT_NODE) {
-      const len = (node as Text).data.length;
+      const data = (node as Text).data;
+      const len = domLen(data);
       if (target <= acc + len) {
-        result = { node, offset: Math.max(0, target - acc) };
+        result = { node, offset: countToDomOffset(data, target - acc) };
         return true;
       }
       acc += len;
@@ -210,12 +244,14 @@ function buildChip(skill: ComposerSkill): HTMLElement {
   return chip;
 }
 
-/** 在给定 Range 处插入「技能胶囊 + 空格」，光标落在空格之后 */
+/** 在给定 Range 处插入「技能胶囊 + 落点缓冲」，光标落在缓冲之后 */
 function insertChipIntoRange(range: Range, skill: ComposerSkill): void {
   range.deleteContents();
   const chip = buildChip(skill);
-  const space = document.createTextNode(" ");
-  // 用 DocumentFragment 保证顺序：胶囊在前、空格在后（光标停在空格之后）
+  // 「U+200B + 空格」落点缓冲：可见的空格照常可删，删掉后零宽空格仍在，
+  // 光标不会顶死 contenteditable=false 胶囊边界（规避 IME 组合挂接失败吞拼音首字）
+  const space = document.createTextNode(ZWSP + " ");
+  // 用 DocumentFragment 保证顺序：胶囊在前、落点在后（光标停在落点之后）
   const frag = document.createDocumentFragment();
   frag.appendChild(chip);
   frag.appendChild(space);
@@ -331,24 +367,33 @@ export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichC
     insertSkill: (skill, start, end) => {
       const el = editorRef.current;
       if (!el) return;
-      insertChipIntoRange(rangeFromOffsets(el, start, end), skill);
-      emit();
+      el.focus();
+      // 「聚焦 + 选区重写 + DOM 突变」不同帧：IME 输入上下文是异步挂接的，
+      // 同 tick 三连击会让紧接着的第一键绕过输入法（拼音首字被吞成英文）
+      requestAnimationFrame(() => {
+        insertChipIntoRange(rangeFromOffsets(el, start, end), skill);
+        emit();
+      });
     },
     insertSkillAtCaret: (skill) => {
       const el = editorRef.current;
-      const sel = window.getSelection();
-      if (!el || !sel) return;
+      if (!el) return;
       el.focus();
-      // 光标不在编辑器内（如刚点过 + 菜单）时，落到内容末尾
-      if (!sel.rangeCount || !el.contains(sel.anchorNode)) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      insertChipIntoRange(sel.getRangeAt(0), skill);
-      emit();
+      // 同上：focus 立即做，光标安置与胶囊插入推迟到下一帧（IME 上下文挂接完成后再动 DOM）
+      requestAnimationFrame(() => {
+        const sel = window.getSelection();
+        // 光标不在编辑器内（如刚点过 + 菜单）时，落到内容末尾
+        if (!sel || !sel.rangeCount || !el.contains(sel.anchorNode)) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          range.collapse(false);
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        }
+        if (!sel?.rangeCount) return;
+        insertChipIntoRange(sel.getRangeAt(0), skill);
+        emit();
+      });
     },
     insertLineBreak: () => {
       const el = editorRef.current;
@@ -366,17 +411,20 @@ export const RichComposer = forwardRef<RichComposerHandle, Props>(function RichC
       const el = editorRef.current;
       if (!el) return;
       el.focus();
-      // 光标不在编辑器内（如刚点过外部按钮）时，落到内容末尾
-      const sel = window.getSelection();
-      if (!sel || !sel.rangeCount || !el.contains(sel.anchorNode)) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        range.collapse(false);
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-      }
-      insertPlainText(text);
-      emit();
+      // 同 insertSkillAtCaret：DOM 插入推迟到下一帧，避免与聚焦同 tick 扰动 IME
+      requestAnimationFrame(() => {
+        // 光标不在编辑器内（如刚点过外部按钮）时，落到内容末尾
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount || !el.contains(sel.anchorNode)) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          range.collapse(false);
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+        }
+        insertPlainText(text);
+        emit();
+      });
     },
     getText: () => (editorRef.current ? serialize(editorRef.current) : ""),
     getSkills: () => (editorRef.current ? readSkills(editorRef.current) : []),

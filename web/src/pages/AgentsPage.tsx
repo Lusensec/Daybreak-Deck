@@ -5277,6 +5277,9 @@ export function AgentDetailPage() {
                     title="更多操作"
                     aria-haspopup="menu"
                     aria-expanded={plusOpen}
+                    // 不抢输入框焦点：mousedown 不放行会把焦点（与 IME 会话）从编辑器偷走，
+                    // 点完「+」再打拼音的第一个字符易被吞；click 仍正常触发
+                    onMouseDown={(e) => e.preventDefault()}
                     onClick={() => {
                       setModelOpen(false);
                       setPlusOpen((v) => !v);
@@ -5310,7 +5313,12 @@ export function AgentDetailPage() {
                           </button>
                         ) : null}
                       </div>
-                      <div className="agents-chat__plus-scroll">
+                      <div
+                        className="agents-chat__plus-scroll"
+                        // 菜单行点击不抢输入框焦点（技能/知识/MCP 行全是 button，click 不受影响）：
+                        // 选中技能后立即打拼音时，焦点/IME 会话不断，避免第一个拼音被吞
+                        onMouseDown={(e) => e.preventDefault()}
+                      >
                         {plusActions.length > 0 ? (
                           <div className="agents-chat__plus-section">
                             <div className="agents-chat__plus-section-title">功能</div>

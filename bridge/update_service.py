@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.31"
+APP_VERSION = "3.2.32"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.32":
+"""
+Agent 对话区选中 Skill 后立即打拼音，第一个拼音字符被吞成英文（拼不对）修复：
+1、不抢焦点：「+」按钮与「+」菜单行（技能/知识/MCP 等）onMouseDown preventDefault（mention 菜单此前已有同类守卫）——点击菜单不再把焦点与 IME 会话从输入框偷走，组合态天然不断
+2、插入操作拆帧：RichComposer 的 insertSkill / insertSkillAtCaret / insertText 改为「当前帧 focus、下一帧（rAF）才做光标安置 + DOM 插入 + emit」——避免聚焦/选区重写/DOM 突变同 tick 三连击，WebView2 IME 输入上下文（异步挂接）有整帧缓冲，紧随的第一键不再绕过输入法
+3、胶囊边界缓冲：技能胶囊后落点由单个空格改为「U+200B 零宽空格 + 空格」——用户删掉空格后光标落在零宽空格（可编辑缓冲）上，不再顶死 contenteditable=false 胶囊边界（Chromium/WebView2 在不可编辑元素边界的 composition 挂接缺陷）；序列化与偏移算法（serialize / offsetAtPoint / pointAtOffset）同步适配 U+200B 不计长度、不进消息正文
+""",
     "v3.2.31":
 """
 Agent 反问（ask_user）：模型可在执行中暂停并向用户反问，给出选项供点选或自由输入：
