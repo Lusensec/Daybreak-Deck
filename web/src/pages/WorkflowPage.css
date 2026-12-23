@@ -435,13 +435,13 @@
 
 
 /* ---- 列表页（PageHeader 版式） ---- */
-.wf-page--list { gap: var(--space-5); }
+.wf-page--list { gap: var(--space-4); }
 .wf-list__head {
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
+  gap: var(--space-4);
   flex: 0 0 auto;
-  padding: var(--space-7) var(--space-8) 0;
+  padding: var(--space-4) var(--space-8) 0;
 }
 .wf-list__count {
   font-size: var(--text-2xs);

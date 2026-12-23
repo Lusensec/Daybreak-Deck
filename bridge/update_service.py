@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.26"
+APP_VERSION = "3.2.27"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.27":
+"""
+Agent / 工作流列表页顶部留白收窄：
+1、.wf-list__head 顶部 padding 由 space-7(20px) 降到 space-4(8px)，标签栏到标题区之间空隙由约 32px 降到约 16px
+2、.wf-page--list 的块间 gap 由 space-5(12px) 降到 space-4(8px)（标签栏↔头、头↔卡片两处各收窄 4px）
+3、两页共用同一套列表版式，Agent 列表页与工作流列表页一并收紧；未动全局 PageHeader，首页 / 工具画布等其它页面不受影响
+""",
     "v3.2.26":
 """
 侧边栏收缩态底部「工作台设置」齿轮图标未居中（偏左约 12px）修复：
