@@ -332,6 +332,15 @@
   padding: var(--space-2);
   border-top: 1px solid var(--color-border);
 }
+/* 收缩态：底部设置行显式改为居中的 flex 行。
+   块级 foot 内的按钮不会像列表项（flex 列的子项）那样撑满 39px，而是收缩成 16px 并左对齐
+   （实测齿轮中心落在 x≈12，比 24px 栏中心偏左 12px）；改为 flex + 居中后，按钮按自身
+   flex:1 1 auto 填满 39px、再由 justify-content:center 居中图标，齿轮中心回到 x≈23.5，
+   与中间图标列、顶部按钮严格对齐。 */
+.side-nav[data-collapsed="1"] .side-nav__foot {
+  display: flex;
+  justify-content: center;
+}
 
 /* ---- 右边缘拖拽手柄：命中区 12px，落在侧栏内部（overflow:hidden 不裁切） ---- */
 .side-nav__resizer {

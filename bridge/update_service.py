@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.25"
+APP_VERSION = "3.2.26"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.26":
+"""
+侧边栏收缩态底部「工作台设置」齿轮图标未居中（偏左约 12px）修复：
+1、根因：收缩态下底部设置按钮（.side-nav__item，块级 foot 内的 display:flex 按钮）不像中间列表项（flex 列的子项）那样撑满 39px 内容宽度，而是收缩成 16px（图标宽）并左对齐，齿轮中心落在 x≈12、比 48px 栏中心（24px）偏左 12px（已用无头 Chromium 实测确认）
+2、修复：收缩态把 .side-nav__foot 显式改为 flex 居中行（display:flex + justify-content:center），按钮按自身 flex:1 1 auto 填满 39px、再由 justify-content:center 居中图标，齿轮中心回到 x≈23.5，与中间图标列、顶部按钮严格对齐
+""",
     "v3.2.25":
 """
 Agent 列表页顶部收窄、统计信息同行右置：
