@@ -23,13 +23,43 @@ export interface ToolRow {
 export type TimelineItem =
   | { kind: "thinking"; key: string; round: number; text: string; finished: boolean }
   | { kind: "text"; key: string; round: number; content: string }
-  | { kind: "tool"; key: string; tool: ToolRow };
+  | { kind: "tool"; key: string; tool: ToolRow }
+  | {
+      /** 历史回看：agent.ask_user 的问答折叠块（流式进行中不实时产出，见 AgentsPage 注释） */
+      kind: "question";
+      key: string;
+      round: number;
+      prompt: string;
+      options?: string[];
+      multi?: boolean;
+      status?: "answered" | "timeout" | "cancelled" | "running";
+      answer?: string;
+      chosen_option?: string;
+      durationMs?: number;
+    };
 
 interface LiveApproval {
   pending_id: string;
   tool: string;
   args: Record<string, unknown>;
   status: "pending" | "approved" | "rejected";
+}
+
+/** Agent 反问（builtin:ask_user）聚合项：pending 待作答，resolved 为 answered/timeout/cancelled */
+export interface LiveQuestion {
+  pending_id: string;
+  request_id: string;
+  tool_call_id?: string;
+  question: {
+    prompt: string;
+    options: string[];
+    multi: boolean;
+    allow_input: boolean;
+  };
+  status: "pending" | "answered" | "timeout" | "cancelled";
+  answer?: string;
+  chosen_option?: string;
+  ts?: string;
 }
 
 /**
@@ -63,6 +93,8 @@ export interface LiveRunSnapshot {
   ended: boolean;
   error?: string;
   approvals: LiveApproval[];
+  /** Agent 反问（ask_user）聚合：pending 待作答 / answered / timeout / cancelled */
+  questions: LiveQuestion[];
 }
 
 interface LiveRunState {
@@ -135,6 +167,7 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
       streaming: true,
       ended: false,
       approvals: [],
+      questions: [],
     };
     return { runs };
   }),
@@ -286,6 +319,51 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
         run.status = approved ? "已允许，正在执行工具…" : "已拒绝，正在继续处理…";
         break;
       }
+      case "agent.chat.ask_user_request": {
+        // 镜像 approvals：按 pending_id 去重 upsert 一条 pending 反问
+        const pendingId = String(p.pending_id ?? "");
+        if (!pendingId) return;
+        const qRaw = p.question && typeof p.question === "object" ? p.question : {};
+        const q = qRaw as Record<string, unknown>;
+        run.questions = [
+          ...run.questions.filter((x) => x.pending_id !== pendingId),
+          {
+            pending_id: pendingId,
+            request_id: rid,
+            tool_call_id: p.tool_call_id ? String(p.tool_call_id) : undefined,
+            question: {
+              prompt: String(q.prompt ?? ""),
+              options: Array.isArray(q.options)
+                ? q.options.map((o) => String(o)).filter(Boolean)
+                : [],
+              multi: Boolean(q.multi),
+              allow_input: q.allow_input !== false,
+            },
+            status: "pending",
+            ts: p.ts ? String(p.ts) : undefined,
+          },
+        ];
+        run.status = "等待你回答 Agent 的反问…";
+        break;
+      }
+      case "agent.chat.ask_user_resolved": {
+        // 镜像 approvals 的 resolved：对应条目翻状态（answered/timeout/cancelled）
+        const pendingId = String(p.pending_id ?? "");
+        const status = p.status === "answered" || p.status === "timeout"
+          || p.status === "cancelled"
+          ? p.status : "cancelled";
+        run.questions = run.questions.map((x) => (
+          x.pending_id === pendingId
+            ? {
+                ...x,
+                status,
+                answer: p.answer ? String(p.answer) : x.answer,
+                chosen_option: p.chosen_option ? String(p.chosen_option) : x.chosen_option,
+              }
+            : x
+        ));
+        break;
+      }
       case "agent.chat.error": {
         run.status = String(p.message ?? p.code ?? "生成失败");
         run.error = run.status;
@@ -355,6 +433,7 @@ export function useLiveRunBootstrap() {
       "agent.chat.start",
       "agent.chat.delta", "agent.chat.reasoning", "agent.chat.step",
       "agent.chat.approval_request", "agent.chat.approval_resolved",
+      "agent.chat.ask_user_request", "agent.chat.ask_user_resolved",
       "agent.chat.error", "agent.chat.done", "agent.chat.cancelled",
     ];
     const unsubs = types.map((t) => subscribeEvent(t, (p) => {

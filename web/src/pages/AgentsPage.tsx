@@ -7,7 +7,8 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   Activity, ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown,
   ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, FileText, Folder, FolderOpen,
-  Globe, History, Layers, Loader2, PanelRight, Paperclip, Pencil, Plus, RefreshCw, Search, Settings,
+  Globe, History, Layers, Loader2, MessageCircle, PanelRight, Paperclip, Pencil, Plus, RefreshCw,
+  Search, Settings,
   ShieldCheck, Sparkles, Square, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
 import { BridgeCommandError, sendCommand, subscribeEvent, uploadAgentFile, genId, apiUrl, bridgeToken, type AgentUploadFile } from "../services/ws";
@@ -44,7 +45,7 @@ import {
 import { detachToFloat } from "../features/floating/floatClient";
 import { useDetachStore } from "../features/floating/detachStore";
 import {
-  useLiveRun, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
+  useLiveRun, type LiveQuestion, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
 } from "../features/agent/liveRun";
 import { Button, EmptyState, PageHeader, SearchInput, Skeleton } from "../ui";
 import "./WorkflowPage.css";
@@ -117,9 +118,9 @@ interface WorkMeta {
   tools?: string[];
   duration_ms?: number;
   usage?: Record<string, unknown>;
-  /** 历史消息回看：运行过程明细（思考 / 工具 / 中间文本），后端落盘字段名固定 */
+  /** 历史消息回看：运行过程明细（思考 / 工具 / 中间文本 / Agent 反问），后端落盘字段名固定 */
   detail?: Array<{
-    kind: "thinking" | "tool" | "text";
+    kind: "thinking" | "tool" | "text" | "question";
     round?: number;
     text?: string;
     name?: string;
@@ -130,6 +131,12 @@ interface WorkMeta {
     duration_ms?: number;
     error?: string;
     content?: string;
+    /** kind="question"（agent.ask_user）：问题 / 选项 / 用户答案 */
+    prompt?: string;
+    options?: string[];
+    multi?: boolean;
+    answer?: string;
+    chosen_option?: string;
   }>;
 }
 
@@ -373,7 +380,80 @@ function ToolBlock({ item, open, onToggle }: {
 }
 
 /**
- * 「运行过程」容器：正文置顶后折叠收纳 思考块 / 工具行 / 中间文本块。
+ * 反问（agent.ask_user）历史回看折叠块：默认折叠显示「反问：prompt（N 选项）」，
+ * 展开显示选项列表 + 用户答案 + 状态图标（answered=Check / timeout=Clock / cancelled=XCircle）。
+ * 流式进行中不实时渲染（本次范围只做 pending 卡片 + 历史回看，见 spec 注释）。
+ */
+function QuestionBlock({ item, open, onToggle }: {
+  item: Extract<TimelineItem, { kind: "question" }>;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const status = item.status ?? "running";
+  const statusIcon =
+    status === "answered" ? <Check size={12} /> :
+    status === "timeout" ? <Clock size={12} /> :
+    status === "cancelled" ? <XCircle size={12} /> :
+    <Loader2 size={12} className="spin" />;
+  const statusLabel =
+    status === "answered" ? "已作答" :
+    status === "timeout" ? "超时未答" :
+    status === "cancelled" ? "已取消" : "进行中…";
+  const options = item.options?.filter(Boolean) ?? [];
+  const answerText = (item.answer ?? "").trim();
+  const subText = options.length > 0
+    ? `反问：${item.prompt}（${options.length} 选项）`
+    : `反问：${item.prompt}`;
+  return (
+    <div className={
+      "agents-question-row"
+      + (open ? " is-open" : "")
+      + (status === "answered" ? " is-answered" : "")
+      + (status === "timeout" ? " is-timeout" : "")
+      + (status === "cancelled" ? " is-cancelled" : "")
+    }>
+      <button type="button" className="agents-question-row__head" onClick={onToggle}>
+        <MessageCircle size={12} className="agents-question-row__icon" />
+        <span className="agents-question-row__sub">{subText}</span>
+        <span className="agents-question-row__status">{statusLabel}</span>
+        <ChevronRight size={12} className={"agents-collapse" + (open ? " is-open" : "")} />
+      </button>
+      {open ? (
+        <div className="agents-question-row__body">
+          {options.length > 0 ? (
+            <div className="agents-question-row__options">
+              {options.map((opt) => (
+                <span
+                  key={opt}
+                  className={
+                    "agents-question-row__chip"
+                    + (item.chosen_option === opt ? " is-chosen" : "")
+                  }
+                >
+                  {item.chosen_option === opt ? <Check size={10} /> : null}
+                  <span className="agents-question-row__chip-label">{opt}</span>
+                </span>
+              ))}
+            </div>
+          ) : null}
+          {answerText ? (
+            <div className="agents-question-row__field">
+              <span className="agents-question-row__field-label">回答</span>
+              <pre className="agents-question-row__pre">{answerText}</pre>
+            </div>
+          ) : null}
+          <div className="agents-question-row__meta">
+            <span className="agents-question-row__meta-status">{statusIcon} {statusLabel}</span>
+            {item.durationMs !== undefined ? <span>{formatDuration(item.durationMs)}</span> : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * 「运行过程」容器：正文置顶后折叠收纳 思考块 / 工具行 / 中间文本块 / 反问折叠块。
  * 替代完成后独立的 WorkMetaBlock 摘要行；历史消息与流式收尾共用。
  */
 function ProcessBlock({ msg, onToggle }: {
@@ -428,6 +508,16 @@ function ProcessBlock({ msg, onToggle }: {
             if (item.kind === "tool") {
               return (
                 <ToolBlock
+                  key={item.key}
+                  item={item}
+                  open={Boolean(msg.expanded?.[item.key])}
+                  onToggle={() => onToggle(msg.id, item.key)}
+                />
+              );
+            }
+            if (item.kind === "question") {
+              return (
+                <QuestionBlock
                   key={item.key}
                   item={item}
                   open={Boolean(msg.expanded?.[item.key])}
@@ -545,8 +635,12 @@ function AssistantMessageContent({ msg, onToggle }: {
                 );
               }
               // 流式中的正文块全部正常渲染（末尾块与 msg.content 同步由 bubble 内容统一渲染）
-              if (!item.content) return null;
-              return <Markdown skillChips key={item.key} className="chat-md">{item.content}</Markdown>;
+              // 反问折叠块（kind==="question"）仅在历史回看产出，流式期间不实时渲染（本次范围只做 pending 卡片）
+              if (item.kind === "text" && !item.content) return null;
+              if (item.kind === "text") {
+                return <Markdown skillChips key={item.key} className="chat-md">{item.content}</Markdown>;
+              }
+              return null;
             })}
           </div>
         ) : null}
@@ -1434,6 +1528,9 @@ export function AgentDetailPage() {
   const [modeConfirmOpen, setModeConfirmOpen] = useState(false);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [resolvingApproval, setResolvingApproval] = useState("");
+  // ---- Agent 反问（ask_user）聚合：与 approvals 同策略（发送清空 / 快照还原 / done 收尾过滤）----
+  const [questions, setQuestions] = useState<LiveQuestion[]>([]);
+  const [resolvingQuestion, setResolvingQuestion] = useState("");
   const modeWrapRef = useRef<HTMLDivElement | null>(null);
   // ---- 模型 + 思考等级合并下拉（持久化到 Agent 档案 JSON，重启可恢复）----
   const [chatModels, setChatModels] = useState<ChatModelEntry[]>([]);
@@ -1454,6 +1551,11 @@ export function AgentDetailPage() {
   const [menuView, setMenuView] = useState<"root" | "model" | "effort">("root");
   // 已处理审批的聚合行是否展开（默认收起，只显示单行摘要）
   const [approvalsExpanded, setApprovalsExpanded] = useState(false);
+  // 已处理反问的聚合行是否展开（默认收起）
+  const [questionsExpanded, setQuestionsExpanded] = useState(false);
+  // 多选题已勾选项（按 pending_id 分组）+ 自由输入文本
+  const [questionPicked, setQuestionPicked] = useState<Record<string, Set<string>>>({});
+  const [questionInputs, setQuestionInputs] = useState<Record<string, string>>({});
   const [attachments, setAttachments] = useState<AgentUploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
   const [attachError, setAttachError] = useState("");
@@ -2195,7 +2297,55 @@ export function AgentDetailPage() {
     }
   }
 
-  // 审批列表清空（运行结束 / 切换 Agent）时收起聚合行，避免残留展开态
+  // ---- Agent 反问（ask_user）作答：提交文本 = 已勾选选项（换行分隔）+ 自由输入（追加末行）----
+  /** 多选题：切换某选项的勾选状态 */
+  function toggleQuestionPicked(pendingId: string, opt: string) {
+    setQuestionPicked((cur) => {
+      const curSet = cur[pendingId] ?? new Set<string>();
+      const next = new Set(curSet);
+      if (next.has(opt)) next.delete(opt);
+      else next.add(opt);
+      return { ...cur, [pendingId]: next };
+    });
+  }
+
+  /** 组合提交：勾选选项（换行分隔）+ 自由输入（追加末行；都没勾选时就是输入文本） */
+  async function submitQuestionCombo(
+    item: LiveQuestion,
+    picked: string[],
+    freeText: string,
+  ) {
+    const base = picked.length > 0 ? picked.join("\n") : "";
+    const trimmed = freeText.trim();
+    const answer = base ? (trimmed ? `${base}\n${trimmed}` : base) : trimmed;
+    if (!answer) return; // 无勾选也无输入：不可提交（避免空 answer 打后端）
+    // 组合提交只带 answer；纯选项点选（单选即提交）由 resolveQuestion 带 chosen_option
+    void resolveQuestion(item, answer);
+  }
+
+  async function resolveQuestion(item: LiveQuestion, answer: string, chosenOption?: string) {
+    if (resolvingQuestion || item.status !== "pending") return;
+    setResolvingQuestion(item.pending_id);
+    try {
+      await sendCommand("agent.ask_user.resolve", {
+        pending_id: item.pending_id,
+        answer,
+        ...(chosenOption ? { chosen_option: chosenOption } : {}),
+      }, 10000);
+      // 提交成功后本地翻状态（防双点：提交中置灰；resolved 事件到达再补 answer）
+      setQuestions((cur) => cur.map((q) => (
+        q.pending_id === item.pending_id
+          ? { ...q, status: "answered", answer, chosen_option: chosenOption }
+          : q
+      )));
+    } catch (e) {
+      setChatError(errText(e));
+    } finally {
+      setResolvingQuestion("");
+    }
+  }
+
+  // 审批 / 反问列表清空（运行结束 / 切换 Agent）时收起聚合行，避免残留展开态
   useEffect(() => {
     if (approvals.length === 0) setApprovalsExpanded(false);
   }, [approvals.length]);
@@ -2266,7 +2416,7 @@ export function AgentDetailPage() {
             (d): d is NonNullable<WorkMeta["detail"]>[number] =>
               d !== null
               && typeof d === "object"
-              && ["thinking", "tool", "text"].includes(String(d.kind)),
+              && ["thinking", "tool", "text", "question"].includes(String(d.kind)),
           )
         : undefined;
       if (detail && detail.length > 0) {
@@ -2305,6 +2455,23 @@ export function AgentDetailPage() {
                 durationMs: d.duration_ms,
                 error: d.error || undefined,
               },
+            });
+          } else if (d.kind === "question") {
+            // 反问明细：历史回看产出的问答折叠块（选项 / 用户答案 / 状态）
+            const qStatus = d.status === "answered" || d.status === "timeout"
+              || d.status === "cancelled"
+              ? d.status : "running";
+            timeline.push({
+              kind: "question", key, round,
+              prompt: d.prompt ?? "",
+              options: Array.isArray(d.options)
+                ? d.options.map((o) => String(o)).filter(Boolean)
+                : undefined,
+              multi: d.multi,
+              status: qStatus,
+              answer: d.answer,
+              chosen_option: d.chosen_option,
+              durationMs: d.duration_ms,
             });
           } else {
             timeline.push({ kind: "text", key, round, content: d.content ?? "" });
@@ -2483,11 +2650,13 @@ export function AgentDetailPage() {
         ? wf : undefined;
       const r = pageRun ?? wfOk;
       if (!r) {
-        // 当前 Agent 没有运行时快照：清掉可能残留的发送/停止/审批状态，
+        // 当前 Agent 没有运行时快照：清掉可能残留的发送/停止/审批/反问状态，
         // 否则另一个 Agent 的运行会让本页误显示「正在调用工具并生成回复…」
         setSending(false);
         setStopping(false);
         setApprovals([]);
+        setQuestions([]);
+        setQuestionsExpanded(false);
         return;
       }
       const isWf = r.source === "workflow";
@@ -2500,6 +2669,8 @@ export function AgentDetailPage() {
         setStopping(false);
         setChatError("");
         setApprovals([]);
+        setQuestions([]);
+        setQuestionsExpanded(false);
         void Promise.resolve(loadAgentRef.current())
           .finally(() => useLiveRun.getState().remove(rid));
         return;
@@ -2513,6 +2684,22 @@ export function AgentDetailPage() {
           tool: a.tool,
           args: a.args,
           status: a.status,
+        })));
+        // 还原反问聚合（liveRun 快照按 pending_id 去重 upsert，此处整体覆盖即可）
+        setQuestions(r.questions.map((q) => ({
+          pending_id: q.pending_id,
+          request_id: rid,
+          tool_call_id: q.tool_call_id,
+          question: {
+            prompt: q.question.prompt,
+            options: q.question.options,
+            multi: q.question.multi,
+            allow_input: q.question.allow_input,
+          },
+          status: q.status,
+          answer: q.answer,
+          chosen_option: q.chosen_option,
+          ts: q.ts,
         })));
       }
       const uid = `user-${rid}`;
@@ -2977,6 +3164,8 @@ export function AgentDetailPage() {
     if (sendingLockRef.current) return;
     sendingLockRef.current = true;
     setApprovals([]);
+    setQuestions([]);
+    setQuestionsExpanded(false);
     const sentAttachments = attachments;
     // 技能胶囊已在输入框里，发送时把其 id 走请求级 skills 通道（后端仅本轮并入挂载集）；
     // 正文里的「【技能：名称】」由 RichComposer 序列化而来，随消息进入对话
@@ -3240,6 +3429,48 @@ export function AgentDetailPage() {
         streamStatusRef.current = approved ? "已允许，正在执行工具…" : "已拒绝，正在继续处理…";
         scheduleFlush();
       }),
+      // Agent 反问（ask_user）：镜像 approvals 的事件订阅（仅接本次发送）
+      subscribeEvent("agent.chat.ask_user_request", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const pendingId = String(p.pending_id ?? "");
+        if (!pendingId) return;
+        const qRaw = p.question && typeof p.question === "object" ? p.question : {};
+        const q = qRaw as Record<string, unknown>;
+        setQuestions((cur) => [...cur.filter((x) => x.pending_id !== pendingId), {
+          pending_id: pendingId,
+          request_id: requestId,
+          tool_call_id: p.tool_call_id ? String(p.tool_call_id) : undefined,
+          question: {
+            prompt: String(q.prompt ?? ""),
+            options: Array.isArray(q.options)
+              ? q.options.map((o) => String(o)).filter(Boolean)
+              : [],
+            multi: Boolean(q.multi),
+            allow_input: q.allow_input !== false,
+          },
+          status: "pending",
+          ts: p.ts ? String(p.ts) : undefined,
+        }]);
+        streamStatusRef.current = "等待你回答 Agent 的反问…";
+        scheduleFlush();
+      }),
+      subscribeEvent("agent.chat.ask_user_resolved", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const pendingId = String(p.pending_id ?? "");
+        const qStatus = p.status === "answered" || p.status === "timeout"
+          ? p.status : "cancelled";
+        // 补翻状态与答案（本地提交时已先行翻为 answered，此处以事件为准合并）
+        setQuestions((cur) => cur.map((x) => (
+          x.pending_id === pendingId
+            ? {
+                ...x,
+                status: qStatus,
+                answer: p.answer ? String(p.answer) : x.answer,
+                chosen_option: p.chosen_option ? String(p.chosen_option) : x.chosen_option,
+              }
+            : x
+        )));
+      }),
       subscribeEvent("agent.chat.error", (p) => {
         if (String(p.request_id ?? "") !== requestId) return;
         streamStatusRef.current = String(p.message ?? p.code ?? "生成失败");
@@ -3357,9 +3588,12 @@ export function AgentDetailPage() {
       }
     } finally {
       unsubs.forEach((fn) => fn());
-      // 请求异常/取消时后端会清理等待中的审批，前端同步移除失效卡片
+      // 请求异常/取消时后端会清理等待中的审批与反问，前端同步移除失效卡片
       setApprovals((cur) => cur.filter((a) => (
         a.request_id !== requestId || a.status !== "pending"
+      )));
+      setQuestions((cur) => cur.filter((q) => (
+        q.request_id !== requestId || q.status !== "pending"
       )));
       streamMsgIdRef.current = "";
       streamBufferRef.current = "";
@@ -4660,6 +4894,18 @@ export function AgentDetailPage() {
               if (approvedCount > 0) summaryParts.push(`允许 ${approvedCount}`);
               if (rejectedCount > 0) summaryParts.push(`拒绝 ${rejectedCount}`);
               const summaryDetail = summaryParts.length > 0 ? `（${summaryParts.join("，")}）` : "";
+              // ---- Agent 反问（ask_user）聚合：pending 全尺寸卡 + 已解决折叠行（镜像 approvals 策略）----
+              const qPending = questions.filter((x) => x.status === "pending");
+              const qResolvedRaw = questions.filter((x) => x.status !== "pending");
+              const qAnsweredCount = qResolvedRaw.filter((x) => x.status === "answered").length;
+              const qTimeoutCount = qResolvedRaw.filter((x) => x.status === "timeout").length;
+              const qCancelledCount = qResolvedRaw.filter((x) => x.status === "cancelled").length;
+              const qSummaryParts: string[] = [];
+              if (qAnsweredCount > 0) qSummaryParts.push(`作答 ${qAnsweredCount}`);
+              if (qTimeoutCount > 0) qSummaryParts.push(`超时 ${qTimeoutCount}`);
+              if (qCancelledCount > 0) qSummaryParts.push(`取消 ${qCancelledCount}`);
+              const qSummaryDetail = qSummaryParts.length > 0
+                ? `（${qSummaryParts.join("，")}）` : "";
               return (
                 <>
                   {/* 已处理审批折叠为单行聚合（默认收起），展开可逐条查看；避免满屏滞留 */}
@@ -4746,6 +4992,143 @@ export function AgentDetailPage() {
                       </div>
                     </div>
                   ))}
+                  {/* 已处理反问折叠为单行聚合（默认收起），展开可逐条查看；镜像审批卡聚合行 */}
+                  {qResolvedRaw.length > 0 ? (
+                    <div className="agents-question agents-question--resolved">
+                      <button
+                        type="button"
+                        className="agents-question-resolved__head"
+                        aria-expanded={questionsExpanded}
+                        onClick={() => setQuestionsExpanded((v) => !v)}
+                      >
+                        <span className="agents-question-resolved__icon">
+                          {qTimeoutCount > 0 ? <Clock size={14} />
+                            : qCancelledCount > 0 ? <XCircle size={14} />
+                            : <CheckCircle2 size={14} />}
+                        </span>
+                        <span className="agents-question-resolved__text">
+                          已处理 {qResolvedRaw.length} 条反问{qSummaryDetail}
+                        </span>
+                        <ChevronDown
+                          size={13}
+                          className={"agents-question-resolved__chevron" + (questionsExpanded ? " is-open" : "")}
+                        />
+                      </button>
+                      {questionsExpanded ? (
+                        <div className="agents-question-resolved__list">
+                          {qResolvedRaw.map((item) => {
+                            const statusLabel = item.status === "answered"
+                              ? `答：${(item.answer ?? "").trim() || "（空）"}`
+                              : item.status === "timeout" ? "超时未答" : "已取消";
+                            return (
+                              <div
+                                key={item.pending_id}
+                                className={
+                                  "agents-question-resolved__row"
+                                  + (item.status === "answered" ? " is-answered" : "")
+                                  + (item.status === "timeout" ? " is-timeout" : "")
+                                  + (item.status === "cancelled" ? " is-cancelled" : "")
+                                }
+                              >
+                                <span className="agents-question-resolved__row-status">
+                                  {item.status === "answered" ? <Check size={12} />
+                                    : item.status === "timeout" ? <Clock size={12} />
+                                    : <XCircle size={12} />}
+                                </span>
+                                <span
+                                  className="agents-question-resolved__row-q"
+                                  title={item.question.prompt}
+                                >{item.question.prompt}</span>
+                                <code className="agents-question-resolved__row-detail">{statusLabel}</code>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {/* 待作答反问保持全尺寸（选项 chips + 自由输入），按到达顺序排列 */}
+                  {qPending.map((item) => {
+                    const q = item.question;
+                    const options = q.options.filter(Boolean);
+                    const busy = resolvingQuestion === item.pending_id;
+                    const single = !q.multi;
+                    const picked = questionPicked[item.pending_id] ?? new Set<string>();
+                    const freeInput = questionInputs[item.pending_id] ?? "";
+                    return (
+                      <div key={item.pending_id} className="agents-question">
+                        <div className="agents-question__head">
+                          <span className="agents-question__icon"><MessageCircle size={15} /></span>
+                          <div className="agents-question__title">
+                            <strong>Agent 反问：{q.prompt}</strong>
+                            <span>{q.multi ? "可多选，自由输入会追加到末行" : "点选选项即提交"}</span>
+                          </div>
+                          <span className="agents-question__wait">等待作答</span>
+                        </div>
+                        {options.length > 0 ? (
+                          <div className="agents-question__chips">
+                            {options.map((opt) => {
+                              const checked = picked.has(opt);
+                              return (
+                                <button
+                                  key={opt}
+                                  type="button"
+                                  disabled={busy}
+                                  className={
+                                    "agents-question__chip"
+                                    + (single ? " agents-question__chip--single" : "")
+                                    + (checked ? " is-checked" : "")
+                                  }
+                                  title={single
+                                    ? `点击立即提交「${opt}」`
+                                    : (checked ? "已选，点击取消" : "点击选中")}
+                                  onClick={() => {
+                                    if (single) {
+                                      // 单选：点击 chip 立即提交（answer = chosen_option = 该选项）
+                                      void resolveQuestion(item, opt, opt);
+                                    } else {
+                                      toggleQuestionPicked(item.pending_id, opt);
+                                    }
+                                  }}
+                                >
+                                  {checked ? <Check size={10} /> : null}
+                                  <span className="agents-question__chip-label">{opt}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                        {q.allow_input ? (
+                          <div className="agents-question__input-row">
+                            <input
+                              className="wf-input agents-question__input"
+                              placeholder={single ? "或直接输入后回车提交" : "补充说明（回车提交）"}
+                              disabled={busy}
+                              value={freeInput}
+                              onChange={(e) => setQuestionInputs((cur) => ({
+                                ...cur, [item.pending_id]: e.target.value,
+                              }))}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" && !busy) {
+                                  e.preventDefault();
+                                  void submitQuestionCombo(item, [...picked], freeInput);
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="wf-btn wf-btn--sm agents-question__submit"
+                              disabled={busy}
+                              onClick={() => void submitQuestionCombo(item, [...picked], freeInput)}
+                            >
+                              {busy ? <Loader2 size={11} className="spin" /> : <Check size={11} />}
+                              提交
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
                 </>
               );
             })()}

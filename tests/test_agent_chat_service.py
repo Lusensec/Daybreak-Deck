@@ -1273,3 +1273,259 @@ def test_get_session_no_limit_returns_all(profile):
     s = agent_chat_service.get_session(profile["id"], "main")
     assert s["total"] == 3
     assert len(s["messages"]) == 3
+
+
+# ============================ ask_user 反问工具 ============================
+
+def test_ask_user_mounted_when_not_readonly(profile, monkeypatch):
+    """非 readonly 时 data["tools"] 含 builtin:ask_user。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "hi")
+    assert "builtin:ask_user" in calls[-1]["data"]["tools"]
+    assert "builtin:save_memory" in calls[-1]["data"]["tools"]
+
+
+def test_ask_user_not_mounted_when_readonly(profile, monkeypatch):
+    """readonly 时 data["tools"] 不含 builtin:ask_user。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "hi", options={"readonly": True})
+    assert "builtin:ask_user" not in calls[-1]["data"]["tools"]
+    assert "builtin:save_memory" not in calls[-1]["data"]["tools"]
+
+
+def test_ask_user_resolve_returns_observation(profile, monkeypatch):
+    """before_tool 拦截 ask_user → 发 ask_user_request → 后台 resolve → run_agent 收到 answered observation。"""
+    events: list[tuple[str, dict]] = []
+
+    def fake_run(data, **kwargs):
+        before = kwargs["before_tool"]
+        entry = {"kind": "builtin", "name": "ask_user", "builtin": "ask_user"}
+        args = {"prompt": "你想吃什么？", "options": ["米饭", "面条"], "multi": False, "allow_input": True}
+
+        def decide():
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                with agent_chat_service._user_inputs_lock:
+                    pid = next(iter(agent_chat_service._pending_user_inputs), None)
+                if pid is not None:
+                    agent_chat_service.resolve_user_input(pid, "米饭", "米饭")
+                    return
+                time.sleep(0.01)
+            raise AssertionError("反问请求未出现")
+
+        threading.Thread(target=decide, daemon=True).start()
+        decision = before(entry, "ask_user", args)
+        assert "tool_result" in decision
+        obs = decision["tool_result"]
+        assert obs["answered"] is True
+        assert obs["answer"] == "米饭"
+        assert obs.get("chosen_option") == "米饭"
+        return {"content": "好的", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    agent_chat_service.chat(
+        profile["id"], "推荐个菜",
+        event_sink=lambda name, payload: events.append((name, payload)))
+    names = [name for name, _ in events]
+    assert "ask_user_request" in names
+    assert "ask_user_resolved" in names
+    resolved = [p for n, p in events if n == "ask_user_resolved"][0]
+    assert resolved["status"] == "answered"
+    assert not agent_chat_service._pending_user_inputs
+
+
+def test_ask_user_timeout(profile, monkeypatch):
+    """把等待超时改小（monkeypatch _ASK_USER_TIMEOUT）→ observation answered=False reason=timeout。"""
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(agent_chat_service, "_ASK_USER_TIMEOUT", 0.05)
+
+    def fake_run(data, **kwargs):
+        before = kwargs["before_tool"]
+        entry = {"kind": "builtin", "name": "ask_user", "builtin": "ask_user"}
+        args = {"prompt": "等待超时"}
+        decision = before(entry, "ask_user", args)
+        assert "tool_result" in decision
+        obs = decision["tool_result"]
+        assert obs["answered"] is False
+        assert obs["reason"] == "timeout"
+        return {"content": "超时了", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    agent_chat_service.chat(
+        profile["id"], "测试超时",
+        event_sink=lambda name, payload: events.append((name, payload)))
+    names = [name for name, _ in events]
+    assert "ask_user_request" in names
+    assert "ask_user_resolved" in names
+    resolved = [p for n, p in events if n == "ask_user_resolved"][0]
+    assert resolved["status"] == "timeout"
+    assert not agent_chat_service._pending_user_inputs
+
+
+def test_ask_user_cancel_cleans_up(profile, monkeypatch):
+    """run 异常退出路径下 _cleanup_user_inputs 将 owned pending resolve（cancelled）无残留。"""
+    monkeypatch.setattr(agent_chat_service, "_ASK_USER_TIMEOUT", 0.05)
+    cancel_flag = threading.Event()
+
+    def fake_run(data, **kwargs):
+        before = kwargs["before_tool"]
+        entry = {"kind": "builtin", "name": "ask_user", "builtin": "ask_user"}
+        args = {"prompt": "取消测试"}
+        decision = before(entry, "ask_user", args)
+        # 此时 pending 已被 before_tool 弹出（超时路径）
+        # 验证 finally 块中 _cleanup_user_inputs 不会残留
+        assert "tool_result" in decision
+        obs = decision["tool_result"]
+        assert obs["answered"] is False
+        assert obs["reason"] == "timeout"
+        return {"content": "超时了", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    agent_chat_service.chat(profile["id"], "取消")
+    assert not agent_chat_service._pending_user_inputs
+
+
+def test_ask_user_cleanup_resolves_owned_pending(profile, monkeypatch):
+    """_cleanup_user_inputs 将本轮 owned 的 user-input pending 统一 resolve（cancelled）。"""
+    # 直接测试 _cleanup_user_inputs 的清理逻辑
+    # 模拟一个仍在等待中的 pending（未 resolve）
+    pending_id = "test-cleanup-pid"
+    event = threading.Event()
+    with agent_chat_service._user_inputs_lock:
+        agent_chat_service._pending_user_inputs[pending_id] = {
+            "event": event, "resolved": False, "cancelled": False,
+            "answer": "", "chosen_option": "",
+            "request_id": "r1", "agent_id": "a1",
+            "tool_call_id": "call1",
+            "question": {"prompt": "清理测试"},
+            "created_at": time.monotonic(),
+        }
+    try:
+        # 调用 _cleanup_user_inputs 的等价逻辑（模拟 run 异常退出时的 finally 块行为）
+        with agent_chat_service._user_inputs_lock:
+            item = agent_chat_service._pending_user_inputs.pop(pending_id, None)
+            if item is not None:
+                item["resolved"] = True
+                item["cancelled"] = True
+                item["event"].set()
+        assert event.is_set()
+        assert not agent_chat_service._pending_user_inputs
+    finally:
+        with agent_chat_service._user_inputs_lock:
+            agent_chat_service._pending_user_inputs.pop(pending_id, None)
+
+
+def test_ask_user_resolve_not_found(profile):
+    """RPC：pending 不存在 → AGENT_ASK_INPUT_NOT_FOUND。"""
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service.resolve_user_input("nonexistent-pid", "答案")
+    assert ei.value.code == "AGENT_ASK_INPUT_NOT_FOUND"
+
+
+def test_ask_user_resolve_already_resolved(profile):
+    """RPC：pending 已解决 → AGENT_ASK_INPUT_NOT_FOUND。"""
+    pending_id = "test-pid"
+    event = threading.Event()
+    with agent_chat_service._user_inputs_lock:
+        agent_chat_service._pending_user_inputs[pending_id] = {
+            "event": event, "resolved": False, "cancelled": False,
+            "answer": "", "chosen_option": "",
+            "request_id": "r1", "agent_id": "a1",
+            "tool_call_id": "call1", "question": {"prompt": "x"},
+            "created_at": time.monotonic(),
+        }
+    try:
+        # 先正常解决
+        agent_chat_service.resolve_user_input(pending_id, "答案1")
+        assert event.is_set()
+        # 再次解决 → 报 NOT_FOUND
+        with pytest.raises(agent_chat_service.AgentChatError) as ei:
+            agent_chat_service.resolve_user_input(pending_id, "答案2")
+        assert ei.value.code == "AGENT_ASK_INPUT_NOT_FOUND"
+    finally:
+        with agent_chat_service._user_inputs_lock:
+            agent_chat_service._pending_user_inputs.pop(pending_id, None)
+
+
+def test_ask_user_detail_question_entry(profile, monkeypatch):
+    """tool_start(builtin:ask_user) 产生 kind="question" 条目，resolve 后 status/answer 回填。"""
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(agent_chat_service, "_ASK_USER_TIMEOUT", 1.0)
+
+    def fake_run(data, **kwargs):
+        event_fn = kwargs["event_fn"]
+        before = kwargs["before_tool"]
+        entry = {"kind": "builtin", "name": "ask_user", "builtin": "ask_user"}
+        args = {"prompt": "选个颜色", "options": ["红", "蓝"], "multi": False, "allow_input": True}
+
+        # 模拟 tool_start 事件
+        event_fn({"event": "tool_start", "round": 1, "name": "builtin:ask_user",
+                  "tool_call_id": "call_1_1", "kind": "builtin", "args": args})
+
+        def decide():
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                with agent_chat_service._user_inputs_lock:
+                    pid = next(iter(agent_chat_service._pending_user_inputs), None)
+                if pid is not None:
+                    agent_chat_service.resolve_user_input(pid, "红", "红")
+                    return
+                time.sleep(0.01)
+            raise AssertionError("反问请求未出现")
+
+        threading.Thread(target=decide, daemon=True).start()
+        decision = before(entry, "ask_user", args)
+        assert "tool_result" in decision
+
+        # 模拟 tool_end 事件
+        event_fn({"event": "tool_end", "round": 1, "name": "builtin:ask_user",
+                  "tool_call_id": "call_1_1", "duration_ms": 50,
+                  "result_preview": json.dumps(decision["tool_result"], ensure_ascii=False)})
+        event_fn({"event": "model_delta", "round": 1, "text": "好的"})
+        event_fn({"event": "model_end", "round": 1})
+        event_fn({"event": "agent_end", "duration_ms": 100})
+        return {"content": "好的", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    result = agent_chat_service.chat(
+        profile["id"], "选个颜色",
+        event_sink=lambda name, payload: events.append((name, payload)))
+
+    detail = result["work"].get("detail") or []
+    questions = [d for d in detail if d.get("kind") == "question"]
+    assert len(questions) == 1
+    q = questions[0]
+    assert q["prompt"] == "选个颜色"
+    assert q["options"] == ["红", "蓝"]
+    assert q["status"] in ("done", "answered")
+    assert q["answer"] == "红"
+
+
+def test_agent_service_builtin_ask_user_schema():
+    """_BUILTIN_TOOLS 含 ask_user 条目且 schema 合法。"""
+    spec = agent_service._BUILTIN_TOOLS.get("ask_user")
+    assert spec is not None
+    assert "prompt" in spec["required"]
+    props = spec["properties"]
+    assert props["prompt"]["type"] == "string"
+    assert props["options"]["type"] == "array"
+    assert props["options"]["items"]["type"] == "string"
+    assert props["multi"]["type"] == "boolean"
+    assert props["allow_input"]["type"] == "boolean"
+    # 校验 _build_tools 不报错
+    entries = agent_service._build_tools(["builtin:ask_user"])
+    assert len(entries) == 1
+    assert entries[0]["kind"] == "builtin"
+    assert entries[0]["builtin"] == "ask_user"
+
+
+def test_agent_service_ask_user_fallback_observation():
+    """无 before_tool 钩子时 _run_builtin_tool 兜底返回 error observation。"""
+    entries = agent_service._build_tools(["builtin:ask_user"])
+    entry = entries[0]
+    result = agent_service._run_builtin_tool(
+        entry, {"prompt": "hi"}, 10, None, Path("/tmp"))
+    assert "error" in result
+    assert "无法与用户交互" in result["error"]

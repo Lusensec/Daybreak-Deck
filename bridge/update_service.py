@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.30"
+APP_VERSION = "3.2.31"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,16 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.31":
+"""
+Agent 反问（ask_user）：模型可在执行中暂停并向用户反问，给出选项供点选或自由输入：
+1、新增内置工具 builtin:ask_user（prompt/options/multi/allow_input，JSON schema 与既有工具同构）；全局 Agent 对话非 readonly 恒可用、不进审批列表（反问本身即用户交互），工作流节点等非交互上下文不挂载（兜底 observation 提示"当前上下文无法与用户交互"）
+2、反问阻塞通道：before_tool 钩子拦截（新增 tool_result 键支持自定义 observation、跳过正常执行）→ 发 agent.chat.ask_user_request → 阻塞等待（上限 600s，_ASK_USER_TIMEOUT 可测注入）→ 用户作答以 {"answered": true, ...} 回填，循环自然续跑；超时/取消自动 resolve 注入"用户未作答/运行已停止"，run 退出统一清理 _pending_user_inputs，防死循环挂起
+3、新增 RPC agent.ask_user.resolve（pending_id/answer/chosen_option；不存在或已解决返回 AGENT_ASK_INPUT_NOT_FOUND），注册进 UNTETHERED_COMMANDS 免全局写锁排队
+4、work.detail 新增 kind="question" 明细（问题/选项/状态/答案/耗时），历史回看过程块渲染问答折叠块（QuestionBlock，默认折叠）
+5、前端：liveRun 加 questions 聚合（ask_user_request/resolved 事件 + AppShell 订阅），AgentDetailPage 输入框上方聚合行渲染反问卡片（单选 chip 点选即提交、多选勾选+提交、自由输入追加末行、已解决折叠、运行结束清空），浮窗经全局 SSE + liveRun 聚合可作答
+6、新增 11 条单测（挂载/作答/超时/取消清理/readonly 排除/detail 回填/RPC not-found/兜底 observation），全量 911 passed
+""",
     "v3.2.30":
 """
 工作流列表页统计信息同行右置（对齐 Agent 列表页版式）：

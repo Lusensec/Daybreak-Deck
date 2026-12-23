@@ -818,8 +818,21 @@ def _register_builtin_commands() -> None:
         except agent_chat_service.AgentChatError as e:
             raise BridgeError(e.code, e.message) from None
 
+    async def _agent_ask_user_resolve(p, _ws) -> dict:
+        # 提交反问答案：唤醒正在阻塞等待的 ask_user 工具调用
+        try:
+            return await asyncio.to_thread(
+                agent_chat_service.resolve_user_input,
+                str(p.get("pending_id", "")),
+                str(p.get("answer", "")),
+                str(p.get("chosen_option", "")),
+            )
+        except agent_chat_service.AgentChatError as e:
+            raise BridgeError(e.code, e.message) from None
+
     _bus.register("agent.chat.approve", _agent_chat_approve)
     _bus.register("agent.chat.cancel", _agent_chat_cancel)
+    _bus.register("agent.ask_user.resolve", _agent_ask_user_resolve)
 
     # ---- Agent 浏览器 Profile 绑定（单字段增量保存，走 agent_profile_service.save_agent）----
     async def _agent_save_browser_profile(p, _ws) -> dict:

@@ -101,6 +101,14 @@ _pending_approvals: dict[str, dict] = {}
 _APPROVAL_WAIT_SECONDS = 600.0
 
 
+# 反问（ask_user）通道：pending_id -> {request_id, agent_id, tool_call_id, question,
+#   event, resolved, answer, chosen_option, created_at}；进程内即可，RPC 与 Agent 工作线程共享
+_user_inputs_lock = threading.Lock()
+_pending_user_inputs: dict[str, dict] = {}
+# 反问等待超时上限（秒）；测试时可 monkeypatch 此常量缩短等待
+_ASK_USER_TIMEOUT = 600.0
+
+
 # 进行中对话登记表：request_id -> {"cancel_event", "agent_id", "session_id"}；
 # 前端「停止」按钮经 agent.chat.cancel 置位事件，run_agent 在轮间/工具中轮询退出
 _inflight_lock = threading.Lock()
@@ -140,6 +148,14 @@ def cancel(request_id: str, agent_id: str = "") -> dict:
                 approval["resolved"] = True
                 approval["approved"] = False
                 approval["event"].set()
+    # 正在阻塞等待用户反问时同步取消该请求，避免 Agent 卡在反问等到超时
+    with _user_inputs_lock:
+        for pending_id, item in list(_pending_user_inputs.items()):
+            if (item.get("request_id") == rid
+                    and not item.get("resolved")):
+                item["resolved"] = True
+                item["cancelled"] = True
+                item["event"].set()
     return {"ok": True, "request_id": rid}
 
 
@@ -158,6 +174,25 @@ def resolve_approval(pending_id: str, approved: bool, request_id: str = "") -> d
         item["approved"] = bool(approved)
         item["event"].set()
     return {"ok": True, "pending_id": pid, "approved": bool(approved)}
+
+
+def resolve_user_input(pending_id: str, answer: str,
+                      chosen_option: str = "") -> dict:
+    """用户在前端提交反问答案；唤醒正在等待的 ask_user 工具调用。
+
+    pending 不存在或已解决 → AGENT_ASK_INPUT_NOT_FOUND。"""
+    pid = str(pending_id or "").strip()
+    with _user_inputs_lock:
+        item = _pending_user_inputs.get(pid)
+        if item is None or item.get("resolved"):
+            raise AgentChatError(
+                "AGENT_ASK_INPUT_NOT_FOUND",
+                "反问请求不存在或已处理")
+        item["resolved"] = True
+        item["answer"] = str(answer or "")
+        item["chosen_option"] = str(chosen_option or "")
+        item["event"].set()
+    return {"ok": True, "pending_id": pid}
 
 _ATTACHMENT_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
 _ATTACHMENT_TEXT_EXTS = frozenset({".txt", ".md", ".json", ".csv", ".yaml", ".yml", ".log"})
@@ -783,8 +818,10 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     }
     # save_memory 工具：全局 Agent 恒可用（不走工具白名单），只读模式停用；
     # 手动审批模式下它在 _APPROVAL_REQUIRED_TOOLS 里，写入前逐次确认
+    # ask_user 工具：全局 Agent 恒可用（非 readonly 时），不进审批列表（反问本身即用户交互）
     if not opts["readonly"]:
         data["tools"].append("builtin:save_memory")
+        data["tools"].append("builtin:ask_user")
         data["memory_agent_id"] = aid
     timeout = float(profile.get("timeout") or _DEFAULT_TIMEOUT)
     rid = str(request_id or uuid.uuid4().hex)
@@ -807,6 +844,10 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     detail_tools: dict[str, list[int]] = {}      # 工具名 -> detail 中 running 条目下标
     # 本轮创建的审批 id：异常/超时退出时统一清理，避免残留 pending
     owned_approvals: set[str] = set()
+    # 本轮创建的反问 id：异常/取消退出时统一清理，避免残留 pending
+    owned_user_inputs: set[str] = set()
+    # 反问 detail 条目跟踪：tool_call_id -> detail 中 question 条目引用
+    question_details: dict[str, dict] = {}
 
     def _emit(event_name: str, **fields) -> None:
         if event_sink is None:
@@ -823,6 +864,71 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             full_name = f"builtin:{entry.get('builtin') or name}"
         elif entry.get("kind") == "browser":
             full_name = f"browser:{entry.get('browser') or name}"
+
+        # ---- ask_user 拦截：反问工具不进审批列表，阻塞等待用户作答 ----
+        if full_name == "builtin:ask_user":
+            question = {
+                "prompt": str(args.get("prompt") or ""),
+                "options": [str(o) for o in (args.get("options") or [])],
+                "multi": bool(args.get("multi", False)),
+                "allow_input": bool(args.get("allow_input", True)),
+            }
+            pending_id = uuid.uuid4().hex
+            event = threading.Event()
+            with _user_inputs_lock:
+                _pending_user_inputs[pending_id] = {
+                    "event": event, "resolved": False, "cancelled": False,
+                    "answer": "", "chosen_option": "",
+                    "request_id": rid, "agent_id": aid,
+                    "tool_call_id": str(entry.get("name") or name),
+                    "question": question,
+                    "created_at": time.monotonic(),
+                }
+            owned_user_inputs.add(pending_id)
+            _emit("ask_user_request", pending_id=pending_id,
+                  tool_call_id=str(entry.get("name") or name),
+                  question=question, status="pending")
+            # 阻塞等待用户作答（超时上限 _ASK_USER_TIMEOUT；测试可 monkeypatch 缩短）；
+            # 等待期间同时监听该 run 的 cancel_event——cancel 触发时 cancel() 会
+            # 置位本 pending 的 event 并标记 cancelled，此处唤醒后走取消路径
+            event.wait(_ASK_USER_TIMEOUT)
+            with _user_inputs_lock:
+                item = _pending_user_inputs.pop(pending_id, None)
+            owned_user_inputs.discard(pending_id)
+            if item is None:
+                # 被外部清理（如 _cleanup_user_inputs）先行弹出，按取消处理
+                _emit("ask_user_resolved", pending_id=pending_id,
+                      tool_call_id=str(entry.get("name") or name),
+                      status="cancelled")
+                return {"tool_result": {"answered": False, "reason": "cancelled",
+                                        "note": "运行已停止"}}
+            if item.get("cancelled"):
+                _emit("ask_user_resolved", pending_id=pending_id,
+                      tool_call_id=str(entry.get("name") or name),
+                      status="cancelled")
+                return {"tool_result": {"answered": False, "reason": "cancelled",
+                                        "note": "运行已停止"}}
+            if not event.is_set():
+                # 等待超时且用户未作答
+                _emit("ask_user_resolved", pending_id=pending_id,
+                      tool_call_id=str(entry.get("name") or name),
+                      status="timeout")
+                return {"tool_result": {"answered": False, "reason": "timeout",
+                                        "note": "用户未作答，请基于已有信息继续或结束"}}
+            # 正常作答：组装 observation
+            answer_text = item.get("answer", "")
+            chosen = item.get("chosen_option", "")
+            obs: dict = {"answered": True}
+            if answer_text:
+                obs["answer"] = answer_text
+            if chosen:
+                obs["chosen_option"] = chosen
+            _emit("ask_user_resolved", pending_id=pending_id,
+                  tool_call_id=str(entry.get("name") or name),
+                  status="answered", answer=answer_text or None,
+                  chosen_option=chosen or None)
+            return {"tool_result": obs}
+
         if opts["mode"] != "manual" or full_name not in _APPROVAL_REQUIRED_TOOLS:
             return {"approved": True}
         pending_id = uuid.uuid4().hex
@@ -868,6 +974,17 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                     item["approved"] = False
                     item["event"].set()
         owned_approvals.clear()
+
+    def _cleanup_user_inputs() -> None:
+        """清理本轮 owned 的反问 pending：run 异常/取消退出时统一 resolve（cancelled）。"""
+        with _user_inputs_lock:
+            for pending_id in list(owned_user_inputs):
+                item = _pending_user_inputs.pop(pending_id, None)
+                if item is not None and not item.get("resolved"):
+                    item["resolved"] = True
+                    item["cancelled"] = True
+                    item["event"].set()
+        owned_user_inputs.clear()
 
     def _flush_deltas(force: bool = False) -> None:
         now = time.monotonic()
@@ -973,45 +1090,84 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                 tool_name = str(record.get("name") or "")
                 if tool_name:
                     tool_names.append(tool_name)
-                    # 追加 running 条目并记录 args；按名称维护 running 下标供 tool_end 回填
-                    entry = {
-                        "kind": "tool", "name": tool_name, "status": "running",
-                        "args": _tool_args_str(record.get("args")),
-                    }
-                    detail.append(entry)
-                    detail_tools.setdefault(tool_name, []).append(len(detail) - 1)
+                    # ask_user：生成 question 明细条目（不进 detail_tools 的普通工具渲染集合）
+                    if tool_name == "builtin:ask_user" or tool_name == "ask_user":
+                        args = record.get("args") or {}
+                        if not isinstance(args, dict):
+                            args = {}
+                        round_no = int(record.get("round") or 1)
+                        q_entry = {
+                            "kind": "question", "round": round_no,
+                            "tool_call_id": str(record.get("tool_call_id") or ""),
+                            "prompt": str(args.get("prompt") or ""),
+                            "options": [str(o) for o in (args.get("options") or [])],
+                            "multi": bool(args.get("multi", False)),
+                            "status": "running",
+                        }
+                        detail.append(q_entry)
+                        question_details[str(record.get("tool_call_id") or tool_name)] = q_entry
+                    else:
+                        # 追加 running 条目并记录 args；按名称维护 running 下标供 tool_end 回填
+                        entry = {
+                            "kind": "tool", "name": tool_name, "status": "running",
+                            "args": _tool_args_str(record.get("args")),
+                        }
+                        detail.append(entry)
+                        detail_tools.setdefault(tool_name, []).append(len(detail) - 1)
             elif name == "tool_end":
                 tool_name = str(record.get("name") or "")
-                idxs = detail_tools.get(tool_name)
-                target = None
-                if idxs:
-                    # 取该名称最后一个 running 条目回填（同名多次调用时对应最近一次）
-                    for idx in reversed(idxs):
-                        candidate = detail[idx]
-                        if (isinstance(candidate, dict)
-                                and candidate.get("kind") == "tool"
-                                and candidate.get("name") == tool_name
-                                and candidate.get("status") == "running"):
-                            target = candidate
-                            break
+                # ask_user 工具：回填 question 明细条目（不进 detail_tools 的普通工具渲染集合）
+                if tool_name in ("builtin:ask_user", "ask_user"):
+                    tc_id = str(record.get("tool_call_id") or "")
+                    q_entry = question_details.get(tc_id)
+                    if q_entry is not None:
+                        duration_ms = record.get("duration_ms")
+                        q_entry["status"] = "done"
+                        if duration_ms is not None:
+                            q_entry["duration_ms"] = duration_ms
+                        result_preview = record.get("result_preview")
+                        if result_preview:
+                            try:
+                                parsed = json.loads(result_preview)
+                                if isinstance(parsed, dict):
+                                    q_entry["answer"] = str(parsed.get("answer") or "")
+                                    if parsed.get("chosen_option"):
+                                        q_entry["chosen_option"] = str(parsed["chosen_option"])
+                                    if parsed.get("reason"):
+                                        q_entry["status"] = str(parsed["reason"])
+                            except (json.JSONDecodeError, ValueError):
+                                pass
+                else:
+                    idxs = detail_tools.get(tool_name)
+                    target = None
+                    if idxs:
+                        # 取该名称最后一个 running 条目回填（同名多次调用时对应最近一次）
+                        for idx in reversed(idxs):
+                            candidate = detail[idx]
+                            if (isinstance(candidate, dict)
+                                    and candidate.get("kind") == "tool"
+                                    and candidate.get("name") == tool_name
+                                    and candidate.get("status") == "running"):
+                                target = candidate
+                                break
+                        if target is not None:
+                            idxs.remove(detail.index(target))
                     if target is not None:
-                        idxs.remove(detail.index(target))
-                if target is not None:
-                    status = ("denied" if record.get("denied")
-                              else "error" if record.get("error") else "done")
-                    target["status"] = status
-                    result_preview = record.get("result_preview")
-                    if result_preview is not None:
-                        target["result_preview"] = str(result_preview)
-                    result_chars = record.get("result_chars")
-                    if result_chars is not None:
-                        target["result_chars"] = result_chars
-                    duration_ms = record.get("duration_ms")
-                    if duration_ms is not None:
-                        target["duration_ms"] = duration_ms
-                    error_text = record.get("error")
-                    if error_text:
-                        target["error"] = error_text
+                        status = ("denied" if record.get("denied")
+                                  else "error" if record.get("error") else "done")
+                        target["status"] = status
+                        result_preview = record.get("result_preview")
+                        if result_preview is not None:
+                            target["result_preview"] = str(result_preview)
+                        result_chars = record.get("result_chars")
+                        if result_chars is not None:
+                            target["result_chars"] = result_chars
+                        duration_ms = record.get("duration_ms")
+                        if duration_ms is not None:
+                            target["duration_ms"] = duration_ms
+                        error_text = record.get("error")
+                        if error_text:
+                            target["error"] = error_text
             elif name == "agent_end":
                 agent_end_info["duration_ms"] = record.get("duration_ms")
                 agent_end_info["usage"] = record.get("usage")
@@ -1019,7 +1175,7 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                     if k in {
                         "round", "model", "duration_ms", "content_chars", "tool_calls",
                         "usage", "name", "kind", "args", "error", "code", "message",
-                        "result_chars", "result_preview", "denied",
+                        "result_chars", "result_preview", "denied", "tool_call_id",
                     }}
             _emit("step", event=name, **safe)
             # 增量落盘：tool_start 强制写盘（running 条目 + 其后可能长时间停在审批等待），
@@ -1165,6 +1321,7 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         with _inflight_lock:
             _inflight.pop(rid, None)
         _cleanup_approvals()
+        _cleanup_user_inputs()
 
     reply = str(result.get("content") or "").strip()
     if not reply:

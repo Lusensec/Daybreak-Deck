@@ -2191,7 +2191,346 @@ body.agents-resizing {
   color: var(--accent);
 }
 
-/* ---- 危险工具审批卡片（输入框上方） ---- */
+/* ---- Agent 反问（ask_user）卡片：输入框上方聚合行，视觉语言复用 .agents-approval* ---- */
+.agents-question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--entry-bg));
+  animation: agents-mode-in 0.15s ease-out;
+}
+
+.agents-question__head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.agents-question__head .agents-question__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  color: var(--accent);
+}
+
+.agents-question__head .agents-question__title {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agents-question__head .agents-question__title strong {
+  font-size: 12.5px;
+  font-weight: 650;
+  word-break: break-word;
+}
+
+.agents-question__head .agents-question__title span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.agents-question__head .agents-question__wait {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: 10.5px;
+}
+
+/* 选项 chips：单选点击即提交；多选可勾选 + 自由输入组合提交 */
+.agents-question__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agents-question__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.agents-question__chip:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.agents-question__chip.is-checked {
+  border-color: var(--accent-strong);
+  background: color-mix(in srgb, var(--accent) 12%, var(--entry-bg));
+}
+
+.agents-question__chip.is-checked .agents-question__chip-label {
+  font-weight: 600;
+}
+
+/* 单选 chip：加粗 hover 提示「点击立即提交」 */
+.agents-question__chip--single {
+  font-weight: 550;
+}
+
+.agents-question__chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 自由输入行：单行 input + 提交按钮（wf-input / wf-btn 既有 token） */
+.agents-question__input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agents-question__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.agents-question__submit {
+  flex: 0 0 auto;
+}
+
+/* ---- 已处理反问聚合行：镜像 .agents-approval--resolved 折叠行 ---- */
+.agents-question--resolved {
+  gap: 0;
+  padding: 8px 10px;
+  border-color: var(--border);
+  background: var(--entry-bg);
+  animation: none;
+}
+
+.agents-question-resolved__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agents-question-resolved__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--ok, #34d399);
+}
+
+.agents-question-resolved__head:hover .agents-question-resolved__icon,
+.agents-question-resolved__head:hover .agents-question-resolved__chevron {
+  color: var(--accent);
+}
+
+.agents-question-resolved__text {
+  flex: 0 1 auto;
+  font-weight: 550;
+}
+
+.agents-question-resolved__chevron {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+
+.agents-question-resolved__chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.agents-question-resolved__list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 7px;
+}
+
+.agents-question-resolved__row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.agents-question-resolved__row-status {
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.agents-question-resolved__row.is-answered .agents-question-resolved__row-status {
+  color: var(--ok, #34d399);
+}
+
+.agents-question-resolved__row.is-timeout .agents-question-resolved__row-status {
+  color: var(--warn, #f59e0b);
+}
+
+.agents-question-resolved__row.is-cancelled .agents-question-resolved__row-status {
+  color: var(--danger, #f87171);
+}
+
+.agents-question-resolved__row-q {
+  flex: 0 1 auto;
+  max-width: 40%;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents-question-resolved__row-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 过程块内的问答折叠行（历史回看，视觉语言复用 .agents-tool / .agents-thinking 行） */
+.agents-question-row {
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.agents-question-row__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agents-question-row__head:hover {
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.agents-question-row__icon {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.agents-question-row__sub {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents-question-row__status {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.agents-question-row.is-answered .agents-question-row__status {
+  color: var(--ok, #34d399);
+}
+
+.agents-question-row.is-timeout .agents-question-row__status {
+  color: var(--warn, #f59e0b);
+}
+
+.agents-question-row.is-cancelled .agents-question-row__status {
+  color: var(--danger, #f87171);
+}
+
+.agents-question-row__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 9px 8px;
+}
+
+.agents-question-row__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.agents-question-row__options .agents-question-row__chip {
+  cursor: default;
+  font-size: 11px;
+  padding: 3px 9px;
+}
+
+.agents-question-row__field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agents-question-row__field-label {
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.agents-question-row__pre {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  color: var(--text);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.agents-question-row__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+/* 审批卡片 */
 .agents-approval {
   display: flex;
   flex-direction: column;

@@ -367,6 +367,24 @@ _BUILTIN_TOOLS = {
         },
         "required": ["scope", "text"],
     },
+    "ask_user": {
+        "description": "向用户反问以获取缺失的关键信息。"
+                       "当目标不明确、参数缺失或存在多个可行分支需要用户决策时调用，"
+                       "不要凭猜测继续。仅在执行中确实需要用户决策时使用，"
+                       "不要用于普通对话或信息确认。",
+        "properties": {
+            "prompt": {"type": "string",
+                       "description": "要向用户反问的问题（一句话说明为什么需要该信息）"},
+            "options": {"type": "array",
+                        "items": {"type": "string"},
+                        "description": "候选答案 2-6 个，简短；不给则用户仅能自由输入"},
+            "multi": {"type": "boolean", "default": False,
+                      "description": "是否允许用户多选（默认 false=单选）"},
+            "allow_input": {"type": "boolean", "default": True,
+                             "description": "是否允许自由输入（默认 true）"},
+        },
+        "required": ["prompt"],
+    },
 }
 
 
@@ -1785,6 +1803,11 @@ def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, r
                                      proxy_spec=_global_proxy_spec())
     if name == "save_memory":
         return _builtin_save_memory(args, data)
+    if name == "ask_user":
+        # 反问工具：正常路径由 agent_chat_service 的 before_tool 钩子拦截处理；
+        # 若走到此分支（如工作流节点直用 run_agent 的无钩子路径），
+        # 返回错误 observation 提示当前上下文无法与用户交互，防止崩溃
+        return {"error": "当前上下文无法与用户交互（仅全局 Agent 对话支持反问）"}
     raise RuntimeError(f"未知内置工具：{name}")
 
 
@@ -2944,17 +2967,38 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 tool_started = time.monotonic()
                 _emit("tool_start", round=round_no, name=name,
                       kind=entry.get("kind", ""),
+                      tool_call_id=call_id,
                       args=workflow_service._mask_secrets(args))
                 # 执行前审批钩子：返回 {"approved": False, "reason": ...} 时不执行，
                 # 将拒绝原因作为 tool observation 回传给模型继续处理。
+                # 若钩子返回 dict 含 "tool_result" 键，则直接以该值为 tool observation
+                # （跳过正常执行），用于反问（ask_user）等需回填自定义结果的场景。
                 if before_tool is not None:
                     decision = before_tool(entry, name, args)
+                    if isinstance(decision, dict) and "tool_result" in decision:
+                        # 自定义 observation：跳过执行，直接回填结果
+                        duration_ms = int((time.monotonic() - tool_started) * 1000)
+                        observation = _serialize(decision["tool_result"])
+                        _emit("tool_end", round=round_no, name=name,
+                              tool_call_id=call_id,
+                              duration_ms=duration_ms,
+                              result_chars=len(observation),
+                              result_preview=observation[:2000])
+                        steps.append({
+                            "type": "tool", "name": name, "arguments": args,
+                            "result": observation,
+                            "duration_ms": duration_ms,
+                        })
+                        messages.append({"role": "tool", "tool_call_id": call_id,
+                                         "content": observation})
+                        continue
                     if not isinstance(decision, dict) or decision.get("approved") is False:
                         reason = str((decision or {}).get("reason")
                                      or "用户拒绝执行该操作") if isinstance(decision, dict) \
                             else "工具审批未通过"
                         duration_ms = int((time.monotonic() - tool_started) * 1000)
                         _emit("tool_end", round=round_no, name=name,
+                              tool_call_id=call_id,
                               duration_ms=duration_ms, denied=True)
                         observation = _serialize({
                             "error": "TOOL_APPROVAL_DENIED", "message": reason,
@@ -2991,6 +3035,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                             tab_id, {**ctx, "step_no": round_no})
                 except AgentError as e:
                     _emit("tool_end", round=round_no, name=name,
+                          tool_call_id=call_id,
                           duration_ms=int((time.monotonic() - tool_started) * 1000),
                           error=e.message or e.code)
                     raise
@@ -2998,12 +3043,14 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     code = getattr(e, "code", "")
                     if code == "NODE_CANCELLED":
                         _emit("tool_end", round=round_no, name=name,
+                              tool_call_id=call_id,
                               duration_ms=int((time.monotonic() - tool_started) * 1000),
                               error=getattr(e, "message", "") or "Agent 节点已取消")
                         raise AgentError("NODE_CANCELLED",
                                          getattr(e, "message", "") or "Agent 节点已取消") from None
                     error_text = str(getattr(e, "message", "") or e) or "工具执行失败"
                     _emit("tool_end", round=round_no, name=name,
+                          tool_call_id=call_id,
                           duration_ms=int((time.monotonic() - tool_started) * 1000),
                           error=error_text)
                     steps.append({
@@ -3039,6 +3086,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 observation = _serialize(result)
                 tool_duration = int((time.monotonic() - tool_started) * 1000)
                 _emit("tool_end", round=round_no, name=name,
+                      tool_call_id=call_id,
                       duration_ms=tool_duration, result_chars=len(observation),
                       result_preview=observation[:2000])
                 steps.append({
