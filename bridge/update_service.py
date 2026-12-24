@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.40"
+APP_VERSION = "3.2.41"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,11 +289,19 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.41":
+"""
+「连线选节点」幽灵虚线真正渲染（根因定位：最小复现定位，非猜测）：
+1、根因：React Flow v13 创建边要求**目标节点存在可解析的 target handle**，幽灵终点节点此前没有任何 handle → 控制台告警 "Couldn't create edge for target handle id: null" 并**静默跳过**该边，所以虚线一直不出现（仅补 measured 尺寸不够，那是必要条件之一）
+2、修复（按 6 组对照复现的最小可行组合）：幽灵节点加 声明式 handle 布局（handles: [{id:"in", type:"target", position:"left"}]，不渲染任何 DOM 圆点）+ 显式 measured {1,1} + 幽灵边加 targetHandle:"in" 三者齐备，v13 即可创建并渲染该边
+3、复现与验证：在 web/repro-ghost-edge 用同款受控模式搭 6 组对照（基线/仅measured/DOM Handle/声明式 Handle 等），DOM 断言确认「声明式 handles + measured + targetHandle」组合 path 有效后清理复现目录；tsc/build 通过，全量 pytest 913 passed
+""",
     "v3.2.40":
 """
 工作流画布两个交互缺陷修复（根因定位 + 最小修复）：
 1、幽灵虚线不渲染：React Flow v13 的边路径计算依赖节点 measured 尺寸，幽灵终点节点的变化被 onNodesChange 过滤（设计如此：不写回状态），导致其永远测不出尺寸、指向它的幽灵边被静默跳过；现给幽灵节点显式 measured: {width:1, height:1}，RF 直接采用无需测量回传，「连线选节点」菜单打开期间虚线正常常驻
 2、连线锚点悬停"先偏移再放大"：React Flow v13 改用 CSS 类的 transform: translate(±50%) 定位锚点（v12 是 inline top/left），3.2.38 的 hover 写 transform: scale(1.35) 顶掉了定位 translate → 悬停瞬间圆点先跳位；现改为 hover 扩尺寸 9px→12px（定位是百分比 translate 居中，盒子变大时圆心恒贴节点边缘，原地长大），transform 完全不动
+（注：本版的幽灵虚线修复不完整——仅补 measured 尺寸不足以让 v13 创建"目标无 handle"的边，v3.2.41 已按最小复现定位的根因修复）
 """,
     "v3.2.39":
 """

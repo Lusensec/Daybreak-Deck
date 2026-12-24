@@ -1688,9 +1688,12 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       connectable: false,
       className: "wf-ghost-terminus",
       /* 显式尺寸：幽灵节点的变化被 onNodesChange 过滤（不写回状态），React Flow 测不出
-         它的 DOM 尺寸 → 指向它的边无法计算终点坐标而被静默跳过；
-         声明 measured 后 RF 直接采用，无需 dimensions 回传 */
+         它的 DOM 尺寸；声明 measured 后 RF 直接采用（复现实测：无尺寸时边也创建失败） */
       measured: { width: 1, height: 1 },
+      /* 声明式 target handle（不渲染 DOM 圆点）：React Flow v13 创建边要求目标节点存在
+         可解析的 target handle，否则告警 "Couldn't create edge for target handle id: null"
+         并静默跳过该边——这是幽灵虚线此前不渲染的根因（复现：web/repro-ghost-edge） */
+      handles: [{ id: "in", type: "target", position: "left" }],
     } as unknown as FlowNode;
   }, [picker]);
 
@@ -1706,6 +1709,8 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       source: picker.connect.source,
       sourceHandle: picker.connect.sourceHandle ?? undefined,
       target: GHOST_TERMINUS,
+      /* 与幽灵节点声明的 target handle id 对应（v13 边创建必需，缺失则静默跳过该边） */
+      targetHandle: "in",
       className: "wf-edge--ghost",
       selectable: false,
       focusable: false,
