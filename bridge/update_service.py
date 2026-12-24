@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.50"
+APP_VERSION = "3.2.51"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,10 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.51":
+"""
+画布 Agent 新增 get_canvas_page 只读工具（outline/text/html/elements 四视图 + selector 定点提取）与画布浏览器页面状态注入，配置 browser_click / browser_extract 节点参数时可直接在画布浏览器当前页面查找选择器
+""",
     "v3.2.50":
 """
 IF 回跳链：同目标串联任意 N 个 IF 回跳同一节点（do-while 多级出口门）：

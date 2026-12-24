@@ -11,8 +11,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bridge import global_variable_service as gvs  # noqa: E402
+from bridge import browser_automation as ba  # noqa: E402
 from bridge import knowledge_service  # noqa: E402
 from bridge import menu_service  # noqa: E402
+from bridge import native_browser  # noqa: E402
 from bridge import skill_service  # noqa: E402
 from bridge import upload_service  # noqa: E402
 from bridge import workflow_agent_service as agent  # noqa: E402
@@ -591,3 +593,247 @@ def test_chat_cancel_persists_partial(iso_root, monkeypatch):
     assert "cancelled" in events
     with agent._inflight_lock:
         assert "req-cancel" not in agent._inflight
+
+
+# ---------------------------------------------------------------- 画布浏览器页面只读工具 get_canvas_page
+
+
+def _canvas_session(iso_root, monkeypatch, has_session: bool = True) -> dict:
+    """构造含 workflow_id 的最小会话；默认 mock 画布浏览器会话存在。"""
+    wf = ws.create_workflow("画布浏览器页面")
+    session = _session(wf)
+    monkeypatch.setattr(native_browser, "has_session", lambda tab: has_session)
+    return session
+
+
+def test_get_canvas_page_no_session(iso_root, monkeypatch):
+    """会话不存在：结构化 CANVAS_PAGE_NO_SESSION，不抛异常。"""
+    session = _canvas_session(iso_root, monkeypatch, has_session=False)
+    out = agent._op_get_canvas_page(session["workflow_id"], {})
+    assert out["ok"] is False
+    assert out["error"] == "CANVAS_PAGE_NO_SESSION"
+    assert "画布浏览器未打开" in out["message"]
+
+
+def test_get_canvas_page_default_outline(iso_root, monkeypatch):
+    """会话存在 + 默认 outline：mock eval_js 返回行列表。"""
+    session = _canvas_session(iso_root, monkeypatch)
+    monkeypatch.setattr(
+        ba, "get_page_info",
+        lambda tab: {"url": "https://example.com/p", "title": "示例页"})
+    monkeypatch.setattr(
+        ba, "eval_js",
+        lambda tab, script, timeout=30: [
+            '1 div #main "欢迎"',
+            '  2 span .title "你好"',
+        ])
+    out = agent._op_get_canvas_page(session["workflow_id"], {})
+    assert out["ok"] is True
+    assert out["url"] == "https://example.com/p"
+    assert out["title"] == "示例页"
+    assert out["view"] == "outline"
+    assert out["outline"] == ['1 div #main "欢迎"', '  2 span .title "你好"']
+    assert "shadow DOM" in out["note"]
+    assert "虚拟列表" in out["note"]
+
+
+def test_get_canvas_page_text_truncates_to_4000_by_default(iso_root, monkeypatch):
+    session = _canvas_session(iso_root, monkeypatch)
+    monkeypatch.setattr(
+        ba, "get_page_info", lambda tab: {"url": "u", "title": "t"})
+    long = "a" * 5000
+    monkeypatch.setattr(ba, "eval_js", lambda tab, script, timeout=30: long)
+    out = agent._op_get_canvas_page(session["workflow_id"], {"view": "text"})
+    assert out["ok"] is True
+    assert out["text"] == "a" * 4000 + "…"
+    assert out["truncated"] is True
+
+
+def test_get_canvas_page_text_with_selector_uses_extract(iso_root, monkeypatch):
+    session = _canvas_session(iso_root, monkeypatch)
+    calls: dict = {}
+
+    def fake_extract(tab, selector, mode="text", attr="", timeout=30, **_kw):
+        calls.update({"tab": tab, "selector": selector, "mode": mode})
+        return {"value": "选定文本"}
+
+    monkeypatch.setattr(ba, "get_page_info", lambda tab: {"url": "u", "title": "t"})
+    monkeypatch.setattr(ba, "extract", fake_extract)
+    out = agent._op_get_canvas_page(
+        session["workflow_id"], {"view": "text", "selector": "#hero"})
+    assert out["ok"] is True
+    assert out["text"] == "选定文本"
+    assert out["truncated"] is False
+    assert calls["selector"] == "#hero"
+    assert calls["mode"] == "text"
+    assert calls["tab"] == f"wf::{session['workflow_id']}"
+
+
+def test_get_canvas_page_html_default_truncates_to_8000(iso_root, monkeypatch):
+    session = _canvas_session(iso_root, monkeypatch)
+    monkeypatch.setattr(
+        ba, "get_page_info", lambda tab: {"url": "u", "title": "t"})
+    long = "<" + "x" * 9000 + ">"
+    monkeypatch.setattr(ba, "eval_js", lambda tab, script, timeout=30: long)
+    out = agent._op_get_canvas_page(session["workflow_id"], {"view": "html"})
+    assert out["ok"] is True
+    assert out["html"] == long[:8000] + "…"
+    assert out["truncated"] is True
+
+
+def test_get_canvas_page_html_with_selector_uses_extract(iso_root, monkeypatch):
+    session = _canvas_session(iso_root, monkeypatch)
+    seen: dict = {}
+
+    def fake_extract(tab, selector, mode="text", attr="", timeout=30, **_kw):
+        seen.update({"selector": selector, "mode": mode})
+        return {"value": "<i>片段</i>"}
+
+    monkeypatch.setattr(ba, "get_page_info", lambda tab: {"url": "u", "title": "t"})
+    monkeypatch.setattr(ba, "extract", fake_extract)
+    out = agent._op_get_canvas_page(
+        session["workflow_id"], {"view": "html", "selector": ".box"})
+    assert out["ok"] is True
+    assert out["html"] == "<i>片段</i>"
+    assert seen == {"selector": ".box", "mode": "html"}
+
+
+def test_get_canvas_page_elements_passes_query(iso_root, monkeypatch):
+    session = _canvas_session(iso_root, monkeypatch)
+    seen: dict = {}
+
+    def fake_pick(tab, query="", limit=50, **_kw):
+        seen.update({"tab": tab, "query": query, "limit": limit})
+        return [{"i": 1, "tag": "button", "text": "登录", "cls": "btn",
+                 "x": 10, "y": 20, "w": 40, "h": 22}]
+
+    monkeypatch.setattr(ba, "get_page_info", lambda tab: {"url": "u", "title": "t"})
+    monkeypatch.setattr(ba, "pick_elements", fake_pick)
+    out = agent._op_get_canvas_page(
+        session["workflow_id"], {"view": "elements", "query": "登录"})
+    assert out["ok"] is True
+    assert out["view"] == "elements"
+    assert out["elements"][0]["text"] == "登录"
+    assert "i 为编号" in out["note"]
+    assert seen["query"] == "登录"
+    assert seen["limit"] == 50
+    assert seen["tab"] == f"wf::{session['workflow_id']}"
+
+
+def test_get_canvas_page_max_chars_honored(iso_root, monkeypatch):
+    session = _canvas_session(iso_root, monkeypatch)
+    monkeypatch.setattr(
+        ba, "get_page_info", lambda tab: {"url": "u", "title": "t"})
+    long = "z" * 300
+    monkeypatch.setattr(ba, "eval_js", lambda tab, script, timeout=30: long)
+    out = agent._op_get_canvas_page(
+        session["workflow_id"], {"view": "text", "max_chars": 100})
+    assert out["text"] == "z" * 100 + "…"
+    assert out["truncated"] is True
+    out2 = agent._op_get_canvas_page(
+        session["workflow_id"], {"view": "html", "max_chars": 50})
+    assert out2["html"] == "z" * 50 + "…"
+
+
+def test_get_canvas_page_get_page_info_error(iso_root, monkeypatch):
+    """get_page_info 抛 BrowserAutomationError → 结构化错误，不向上抛。"""
+    session = _canvas_session(iso_root, monkeypatch)
+
+    def boom(tab):
+        raise ba.BrowserAutomationError("BROWSER_UI_TIMEOUT", "UI 线程超时")
+
+    monkeypatch.setattr(ba, "get_page_info", boom)
+    out = agent._op_get_canvas_page(session["workflow_id"], {})
+    assert out["ok"] is False
+    assert out["error"] == "BROWSER_UI_TIMEOUT"
+    assert out["message"] == "UI 线程超时"
+
+
+def test_get_canvas_page_eval_js_error_returns_structured(iso_root, monkeypatch):
+    """outline 视图 eval_js 抛错 → 结构化错误，不抛异常。"""
+    session = _canvas_session(iso_root, monkeypatch)
+    monkeypatch.setattr(ba, "get_page_info", lambda tab: {"url": "u", "title": "t"})
+
+    def bad_eval(tab, script, timeout=30):
+        raise ba.BrowserAutomationError("JS_ERROR", "脚本异常")
+
+    monkeypatch.setattr(ba, "eval_js", bad_eval)
+    out = agent._op_get_canvas_page(session["workflow_id"], {"view": "outline"})
+    assert out["ok"] is False
+    assert out["error"] == "JS_ERROR"
+    assert out["message"] == "脚本异常"
+
+
+def test_get_canvas_page_bad_view(iso_root, monkeypatch):
+    session = _canvas_session(iso_root, monkeypatch)
+    out = agent._op_get_canvas_page(session["workflow_id"], {"view": "bogus"})
+    assert out["ok"] is False
+    assert out["error"] == "BAD_VIEW"
+
+
+def test_read_mode_build_tools_and_execute_allows_get_canvas_page(iso_root, monkeypatch):
+    """mode=read：_build_tools 含 get_canvas_page，_execute_tool 对其放行。"""
+    wf = ws.create_workflow("只读工具清单")
+    session = _session(wf)
+    session["options"] = {"mode": "read", "skills": [], "knowledge_bases": [],
+                          "reasoning_effort": ""}
+    tools = agent._build_tools(session["options"], None)
+    names = _tool_names(tools)
+    assert "get_canvas_page" in names
+    # 写工具与 finish_proposal 仍不暴露
+    for forbidden in ("add_node", "update_node", "finish_proposal"):
+        assert forbidden not in names
+
+    monkeypatch.setattr(native_browser, "has_session", lambda tab: False)
+    # 不报 TOOL_READ_ONLY，而是正常的会话缺失结构化结果
+    out = agent._execute_tool("get_canvas_page", {}, session)
+    assert out["error"] == "CANVAS_PAGE_NO_SESSION"
+
+
+def test_manual_and_auto_modes_include_get_canvas_page(iso_root, monkeypatch):
+    wf = ws.create_workflow("工具清单各模式")
+    session = _session(wf)
+    for mode in ("manual", "auto"):
+        opts = {"mode": mode, "skills": [], "knowledge_bases": [],
+                "reasoning_effort": ""}
+        names = _tool_names(agent._build_tools(opts, None))
+        assert "get_canvas_page" in names, mode
+        # 服务端兜底：只读拦截只发生在 read 模式
+        monkeypatch.setattr(native_browser, "has_session", lambda tab: False)
+        out = agent._execute_tool("get_canvas_page", {}, session)
+        assert out["error"] == "CANVAS_PAGE_NO_SESSION", mode
+
+
+def test_system_prompt_canvas_browser_open(iso_root, monkeypatch):
+    """会话存在：system prompt 注入「画布浏览器当前页面」。"""
+    wf = ws.create_workflow("系统提示打开态")
+    monkeypatch.setattr(
+        native_browser, "has_session",
+        lambda tab: tab == f"wf::{wf['id']}")
+    monkeypatch.setattr(
+        ba, "get_page_info",
+        lambda tab: {"url": "https://chat.example.com", "title": "Chat"})
+    prompt = agent._system_prompt(
+        wf, wf["name"], workflow_id=wf["id"])
+    assert "画布浏览器当前页面：Chat https://chat.example.com" in prompt
+
+
+def test_system_prompt_canvas_browser_closed(iso_root, monkeypatch):
+    """会话不存在：system prompt 注入「画布浏览器未打开」。"""
+    wf = ws.create_workflow("系统提示未打开")
+    monkeypatch.setattr(native_browser, "has_session", lambda tab: False)
+    prompt = agent._system_prompt(wf, wf["name"], workflow_id=wf["id"])
+    assert "画布浏览器未打开" in prompt
+
+
+def test_system_prompt_canvas_browser_read_failure_degrades(iso_root, monkeypatch):
+    """get_page_info 异常时降级为未打开文案，不阻断 prompt 构建。"""
+    wf = ws.create_workflow("系统提示读失败")
+    monkeypatch.setattr(native_browser, "has_session", lambda tab: True)
+
+    def boom(tab):
+        raise ba.BrowserAutomationError("BROWSER_UI_TIMEOUT", "超时")
+
+    monkeypatch.setattr(ba, "get_page_info", boom)
+    prompt = agent._system_prompt(wf, wf["name"], workflow_id=wf["id"])
+    assert "画布浏览器未打开" in prompt

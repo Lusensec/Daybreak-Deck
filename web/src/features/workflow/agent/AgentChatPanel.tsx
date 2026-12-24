@@ -114,6 +114,7 @@ const AGENT_TOOL_LABELS: Record<string, string> = {
   auto_layout: "自动布局",
   validate_draft: "校验草稿",
   finish_proposal: "生成修改建议",
+  get_canvas_page: "查看画布浏览器页面",
 };
 
 function toolLabelOf(name: string): string {

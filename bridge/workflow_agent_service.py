@@ -17,6 +17,8 @@ import uuid
 
 from . import (knowledge_service, llm_service, node_schema, skill_service,
                upload_service, workflow_chat_service, workflow_service)
+# 画布浏览器页面只读：browser_automation 依赖 native_browser（pythonnet/WebView2），
+# 仅在实际调用时延迟导入，避免非 Windows 环境或无 UI 线程时影响服务导入
 
 _MAX_STEPS = 12
 _MAX_NODES = 200
@@ -30,6 +32,9 @@ _TOTAL_TIMEOUT = 180.0
 _CALL_TIMEOUT = 90.0
 _MAX_ATTACHMENTS = 4
 _MAX_SKILL_CONTENT = 12000
+# get_canvas_page 各视图的截断上限（html 视图默认更宽，便于定位整段源码）
+_CANVAS_PAGE_MAX_CHARS = 4000
+_CANVAS_PAGE_HTML_MAX_CHARS = 8000
 
 # 画布 Agent 附件白名单：图片 / 文本 / PDF / Office；音频、视频、可执行文件一律拒绝
 _ATTACHMENT_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
@@ -556,6 +561,193 @@ def _op_validate(draft: dict, _args: dict) -> dict:
     return {"ok": not errors, "errors": errors}
 
 
+# 画布浏览器 DOM 大纲 JS：遍历 body 生成压缩行列表，深度/节点/文本片段均有限制
+# 返回行形如 "<缩进><编号> <tag #id .cls data-*=\"…\"> \"文本片段40字\""
+# 注意：本脚本经 ExecuteScriptAsync 在页面主框架执行，字符串内的 \\s 是 Python
+# 原始字符串中的两个反斜杠 + s，JS 引擎解析为正则 /\\s+/ 的空白类
+_CANVAS_PAGE_OUTLINE_JS = r"""
+(() => {
+  const out = [];
+  const SKIP = new Set(['script','style','noscript','template','svg','canvas','video','audio','source','track','map']);
+  const MAX_DEPTH = 12;
+  const MAX_NODES = 300;
+  function visible(el) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+    return true;
+  }
+  function classesOf(el) {
+    const raw = String(el.className && el.className.baseVal !== undefined ? el.className.baseVal : (el.className || ''));
+    const arr = raw.split(/\s+/).filter(Boolean);
+    // 过滤 hash 型（如 .a3b4c5d）/纯数字类名，取前 2 个
+    const good = arr.filter(c => {
+      if (c === '') return false;
+      if (/^[0-9]+$/.test(c)) return false;
+      if (/^[a-f0-9]{6,}$/.test(c)) return false;
+      if (/^css-[a-f0-9]+$/i.test(c)) return false;
+      if (/^[a-z0-9]{8,}$/.test(c) && c !== c.toUpperCase()) return false;
+      return true;
+    });
+    return good.slice(0, 2);
+  }
+  function selectorHint(el) {
+    const parts = [];
+    const id = el.id ? String(el.id).trim() : '';
+    if (id && !/^[0-9a-f]{8,}$/i.test(id)) parts.push('#' + id);
+    else {
+      const cls = classesOf(el);
+      if (cls.length) parts.push('.' + cls.join('.'));
+    }
+    if (parts.length === 0) {
+      const ds = el.getAttribute('data-role') || el.getAttribute('data-testid')
+              || el.getAttribute('data-test') || el.getAttribute('data-qa')
+              || el.getAttribute('data-component') || el.getAttribute('data-id')
+              || el.getAttribute('data-name');
+      if (ds) parts.push('[data-*="' + ds + '"]');
+    }
+    return parts.join('');
+  }
+  function textOf(el) {
+    const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    return t.length > 40 ? t.slice(0, 40) + '…' : t;
+  }
+  function walk(el, depth) {
+    if (out.length >= MAX_NODES) return;
+    if (depth > MAX_DEPTH) return;
+    const tag = (el.tagName || '').toLowerCase();
+    if (!tag || tag === 'html') {
+      return;
+    }
+    if (tag === 'body' || SKIP.has(tag)) {
+      // body 与 script/style 等不入表，但子节点仍继续递归
+      for (const child of el.children) walk(child, depth);
+      return;
+    }
+    if (!visible(el)) {
+      // 不可见元素不输出，但其子节点仍可能可见，继续递归
+      for (const child of el.children) walk(child, depth + 1);
+      return;
+    }
+    const hint = selectorHint(el);
+    const text = textOf(el);
+    const line = '  '.repeat(depth) + (out.length + 1) + ' ' + tag + (hint ? ' ' + hint : '') + (text ? ' "' + text + '"' : '');
+    out.push(line);
+    for (const child of el.children) walk(child, depth + 1);
+  }
+  const body = document.body;
+  if (!body) return [];
+  for (const child of body.children) walk(child, 0);
+  return out;
+})()
+"""
+
+
+def _op_get_canvas_page(workflow_id: str, args: dict) -> dict:
+    """只读查看画布浏览器（预览面板）当前页面；不修改页面或画布草稿。
+
+    会话键 `wf::<workflow_id>` 与工作流浏览器节点同源；
+    浏览器异常统一转结构化 dict，不向 LLM 循环抛异常。
+    """
+    from . import browser_automation, native_browser
+
+    tab = f"wf::{workflow_id}"
+    if not native_browser.has_session(tab):
+        return {
+            "ok": False,
+            "error": "CANVAS_PAGE_NO_SESSION",
+            "message": "画布浏览器未打开：请先在画布工具栏点「显示浏览器预览」并访问目标页面",
+        }
+    view = str(args.get("view") or "outline").strip()
+    if view not in ("outline", "text", "html", "elements"):
+        return {
+            "ok": False,
+            "error": "BAD_VIEW",
+            "message": f"view 非法：{view!r}，可选 outline / text / html / elements",
+        }
+    selector = str(args.get("selector") or "").strip()
+    max_chars = args.get("max_chars")
+    try:
+        info = browser_automation.get_page_info(tab)
+    except browser_automation.BrowserAutomationError as e:
+        return {"ok": False, "error": e.code, "message": e.message}
+    base = {
+        "ok": True,
+        "url": str(info.get("url") or ""),
+        "title": str(info.get("title") or ""),
+        "view": view,
+    }
+    try:
+        if view == "outline":
+            rows = browser_automation.eval_js(
+                tab, _CANVAS_PAGE_OUTLINE_JS, timeout=30)
+            if not isinstance(rows, list):
+                rows = []
+            return {
+                **base,
+                "outline": rows,
+                "note": (
+                    "大纲不含 shadow DOM 与跨源 iframe；虚拟列表仅含已渲染元素；"
+                    "优先用 #id / [data-*=…] / 有意义 class 写选择器"
+                ),
+            }
+        if view == "text":
+            if selector:
+                raw = str(browser_automation.extract(
+                    tab, selector, "text", timeout=15).get("value") or "")
+            else:
+                raw = str(browser_automation.eval_js(
+                    tab, "document.body ? document.body.innerText : ''",
+                    timeout=15) or "")
+            limit = int(max_chars) if max_chars else _CANVAS_PAGE_MAX_CHARS
+            truncated = len(raw) > limit
+            return {**base, "text": (raw[:limit] + "…") if truncated else raw,
+                    "truncated": truncated}
+        if view == "html":
+            if selector:
+                raw = str(browser_automation.extract(
+                    tab, selector, "html", timeout=15).get("value") or "")
+            else:
+                raw = str(browser_automation.eval_js(
+                    tab, "document.documentElement.outerHTML",
+                    timeout=30) or "")
+            limit = int(max_chars) if max_chars else _CANVAS_PAGE_HTML_MAX_CHARS
+            truncated = len(raw) > limit
+            return {**base, "html": (raw[:limit] + "…") if truncated else raw,
+                    "truncated": truncated}
+        # view == "elements"
+        query = str(args.get("query") or "").strip()
+        items = browser_automation.pick_elements(tab, query, limit=50)
+        return {
+            **base,
+            "elements": items,
+            "note": (
+                "i 为编号，x/y 为元素中心视口坐标；用 query 过滤可缩小范围；"
+                "写选择器请优先参考 outline 视图"
+            ),
+        }
+    except browser_automation.BrowserAutomationError as e:
+        return {"ok": False, "error": e.code, "message": e.message}
+
+
+def _canvas_browser_status_line(workflow_id: str) -> str:
+    """画布浏览器状态提示行；每轮现读，读取失败一律降级为「未打开」文案。"""
+    from . import browser_automation, native_browser
+
+    tab = f"wf::{workflow_id}"
+    try:
+        if native_browser.has_session(tab):
+            info = browser_automation.get_page_info(tab)
+            title = str(info.get("title") or "")
+            url = str(info.get("url") or "")
+            return f"画布浏览器当前页面：{title} {url}".rstrip()
+    except Exception:  # noqa: BLE001 —— 状态注入绝不影响对话主流程
+        pass
+    return ("画布浏览器未打开。若用户提及画布浏览器中的页面，"
+            "可调用 get_canvas_page 查看（未打开时会提示先打开预览面板）。")
+
+
 def _edge_key(edge: dict) -> tuple[str, str, str]:
     return (
         str(edge.get("source") or ""),
@@ -771,6 +963,43 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "get_canvas_page",
+            "description": (
+                "只读查看画布浏览器（预览面板）里当前打开的页面，不会修改页面或画布草稿。"
+                "配置 browser_click / browser_extract 节点参数时，用它到画布浏览器当前页面里"
+                "查找选择器；找不到元素时换 view=elements 或 outline 查看。"
+                "若用户提及画布浏览器中的页面而你看不到，可调用它了解现状。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "view": {
+                        "type": "string",
+                        "enum": ["outline", "text", "html", "elements"],
+                        "description": (
+                            "outline=压缩 DOM 大纲（默认，用于找选择器）；text=正文文本；"
+                            "html=源码截断；elements=视口内可点击元素清单（配 query 过滤）。"
+                        ),
+                    },
+                    "selector": {
+                        "type": "string",
+                        "description": "CSS 选择器；配合 text/html 视图做定点提取（该元素的文本/内部 HTML）。",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "elements 视图的关键词过滤（文本/alt/aria-label/标题/类名，不区分大小写）。",
+                    },
+                    "max_chars": {
+                        "type": "number",
+                        "description": "结果截断上限，默认 4000（html 视图默认 8000）。",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "finish_proposal",
             "description": "提交修改建议给用户确认。只有在草稿已经满足需求时调用。",
             "parameters": {
@@ -800,7 +1029,9 @@ _SKILL_LOAD_TOOL = {
 
 
 # 只读模式保留的基础工具；写工具与 finish_proposal 一律不暴露、也不允许执行
-_READ_ONLY_TOOL_NAMES = frozenset({"get_workflow", "get_node_schema", "validate_draft"})
+_READ_ONLY_TOOL_NAMES = frozenset({
+    "get_workflow", "get_node_schema", "validate_draft", "get_canvas_page",
+})
 _WRITE_TOOL_NAMES = frozenset({
     "add_node", "update_node", "delete_node", "connect_nodes", "disconnect_nodes",
     "set_variables", "auto_layout",
@@ -852,6 +1083,8 @@ def _execute_tool(name: str, args: dict, session: dict) -> dict:
         return _op_auto_layout(draft, args)
     if name == "validate_draft":
         return _op_validate(draft, args)
+    if name == "get_canvas_page":
+        return _op_get_canvas_page(str(session.get("workflow_id") or ""), args)
     if name == "finish_proposal":
         return _finish_proposal(session, args)
     if name == "skill_load":
@@ -949,10 +1182,13 @@ def _options_prompt(skill_items: list, knowledge_items: list) -> str:
 
 def _system_prompt(draft: dict, workflow_name: str, options: dict | None = None,
                    skill_items: list | None = None,
-                   knowledge_items: list | None = None) -> str:
+                   knowledge_items: list | None = None,
+                   workflow_id: str = "") -> str:
     context = workflow_chat_service.build_context(draft, str(draft.get("id") or ""))
     extra = _options_prompt(skill_items or [], knowledge_items or [])
     mode = str((options or {}).get("mode") or "manual")
+    # 画布浏览器状态每轮现读（不缓存进 session）；读取失败降级为「未打开」文案
+    canvas_line = _canvas_browser_status_line(str(workflow_id or ""))
     if mode == "read":
         head = (
             "你是破晓工作台的画布 Agent，当前处于【只读模式】。"
@@ -994,7 +1230,10 @@ def _system_prompt(draft: dict, workflow_name: str, options: dict | None = None,
             "6. 回复用中文，先说明改了什么，再说明需要用户确认或补充什么，保持简洁。\n\n"
         )
     prompt = head + context
-    return f"{prompt}\n\n{extra}" if extra else prompt
+    if extra:
+        prompt = f"{prompt}\n\n{extra}"
+    # 画布浏览器状态提示行：放在最末尾，不影响工作规则编号
+    return f"{prompt}\n{canvas_line}"
 
 
 def _merge_usage(total: dict, usage: dict) -> dict:
@@ -1082,7 +1321,8 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
         )
 
     system_prompt = _system_prompt(
-        session["draft"], session["workflow_name"], merged, skill_items, knowledge_items)
+        session["draft"], session["workflow_name"], merged, skill_items,
+        knowledge_items, workflow_id=wid)
     messages = [{"role": "system", "content": system_prompt}]
     messages.extend(session.get("messages") or [])
     user_content = llm_service.build_user_content(text, safe_attachments)
