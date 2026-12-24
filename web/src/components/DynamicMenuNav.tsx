@@ -618,9 +618,10 @@ function NavButton({ menu, nav, active, barRef, onGo, onReorder, onCtx }: {
             : "点选打开；拖动排序；拖出导航栏脱离为子窗口；右键 重命名/删除"
         }
       >
-        {nav}
-        {/* Agent 菜单的导航行：单 agent 状态点（label 对 agent.list 缓存映射 agent_id；映射不到不渲染） */}
+        {/* Agent 菜单的导航行：单 agent 状态点放**名称前**（精准定位该 Agent 状态）；
+            label 对 agent.list 缓存映射 agent_id（三级宽松匹配），映射不到不渲染 */}
         {menu === AGENT_MENU_LABEL ? <NavAgentStatusDot label={nav} /> : null}
+        {nav}
         {detached ? <span className="nav-link__detached-tag">已脱离</span> : null}
       </button>
       {ghost}

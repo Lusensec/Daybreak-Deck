@@ -191,9 +191,9 @@ export function FloatingMenuCanvas({ menu, initialNav, showNav = true }: {
               onDragEnd={() => { dragFrom.current = null; setDragTo(null); }}
               title={n === "首页" ? "点选打开；「首页」固定首位不可移动；右键 重命名/删除" : "点选或拖拽排序；右键 重命名/删除"}
             >
-              {n}
-              {/* Agent 菜单的导航行：单 agent 状态点（与主视图 NavBarRow 同款；store 同源自动生效） */}
+              {/* Agent 菜单的导航行：单 agent 状态点放**名称前**（与主视图 NavBarRow 同款；store 同源自动生效） */}
               {menu === "Agent" ? <FloatingNavAgentStatusDot label={n} /> : null}
+              {n}
             </button>
           ))}
           {ctx ? (

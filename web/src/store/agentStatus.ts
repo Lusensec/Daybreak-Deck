@@ -186,12 +186,32 @@ export function getAgentName(agentId: string): string {
   return agentNameCache.get(agentId) ?? "";
 }
 
-/** 导航项 label → agent_id（Agent 菜单下拉行状态点用；映射不到返回 undefined 不渲染） */
+/**
+ * 导航项 label → agent_id（导航行状态点用；映射不到返回 undefined 不渲染）。
+ * 三级匹配：① 全名精确 → ② 去首尾空白 → ③ 宽松：导航名与 Agent 名互为前缀
+ * （导航可叫「客服助理-客服」，Agent 名「客服助理」仍应挂上状态点；多个候选取
+ * 名称最长者，避免「客服」同时命中「客服助理」「客服主管」时挂错）。
+ */
 export function agentIdByName(name: string): string | undefined {
+  const target = name.trim();
+  // ① 精确
   for (const [id, n] of agentNameCache) {
-    if (n === name) return id;
+    if (n === target) return id;
   }
-  return undefined;
+  // ② 去空白（缓存写入时未 trim，这里双向 trim 比较）
+  for (const [id, n] of agentNameCache) {
+    if (n.trim() === target && target !== "") return id;
+  }
+  // ③ 宽松前缀（双向）：候选取名称最长
+  if (target === "") return undefined;
+  let best: { id: string; len: number } | null = null;
+  for (const [id, n] of agentNameCache) {
+    const nn = n.trim();
+    if (nn === "") continue;
+    const isPrefix = target.startsWith(nn) || nn.startsWith(target);
+    if (isPrefix && (!best || nn.length > best.len)) best = { id, len: nn.length };
+  }
+  return best?.id;
 }
 
 // —— 名称缓存版本号：缓存是模块级变量（无响应式），刷新后通知订阅组件重渲染 ——

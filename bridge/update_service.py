@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.34"
+APP_VERSION = "3.2.35"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.35":
+"""
+顶部导航行 Agent 状态点补全（导航按钮名称前精准定位单个 Agent）：
+1、导航行（顶栏导航按钮 / 浮窗菜单导航按钮）的 Agent 状态点移到**名称前**渲染（原在名称后）——与该 Agent 的任务状态一一对应，扫视导航行即可精准定位"哪个 Agent 在跑/有未查看结果"；无状态时不显示（保持稀疏信号语义）
+2、导航名 → Agent 映射加三级容错（agent.list 缓存）：① 全名精确 → ② 双向 trim → ③ 互为前缀宽松匹配（导航名「客服助理-客服」仍可命中 Agent「客服助理」，多候选取名称最长避免挂错）——修复"导航名与 Agent 名不完全一致时状态点永不显示"
+""",
     "v3.2.34":
 """
 Agent 状态指示点：其他 Agent 在跑/完成但没提醒你（运行中黄点、完成未查看绿点、失败红点 + 右上角提示）：
