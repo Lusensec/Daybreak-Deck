@@ -810,6 +810,9 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
 
     # 环校验：剔除 IF 回跳边后跑 Kahn，剩余仍成环则报错
     lb_edges = _loopback_edges(workflow)
+    triggers_map, connector_keys = _loopback_triggers(workflow)
+    # 触发边 key 集合：Kahn/拓扑序/闭包剔除对象；连接器保留为普通边
+    trigger_keys = {v["key"] for v in triggers_map.values()}
     # 收集回跳边详情（源/目标/label/edge dict），供区域合法性检查
     lb_details: list[tuple[str, str, str, dict]] = []  # (src, dst, key, e)
     adj_no_lb: dict[str, list[str]] = {nid: [] for nid in ids}
@@ -820,12 +823,13 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
         src, dst = e.get("source"), e.get("target")
         if src in known and dst in known:
             key = _loopback_edge_key(e, i)
-            if key in lb_edges:
+            if key in trigger_keys:
                 lb_details.append((str(src), str(dst), key, e))
             else:
+                # 连接器与普通边都进 DAG（连接器参与 Kahn 顺序约束与 IF 分支门控）
                 adj_no_lb[src].append(dst)
                 indeg[dst] += 1
-    # Kahn on DAG (剔除回跳边)
+    # Kahn on DAG (只剔除触发边，连接器保留)
     queue = [nid for nid in ids if indeg[nid] == 0]
     visited = 0
     while queue:
@@ -837,55 +841,115 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
                 queue.append(nxt)
     if visited < len(known):
         errors.append("工作流存在环，无法按拓扑顺序执行")
-    # 回跳区域合法性检查
+    # 回跳链合法性检查（同目标串联链规则）
     if not any("工作流存在环" in e for e in errors):
-        # 区域 = 在 DAG（剔除全部回跳边）上，前向闭包(T) ∩ 反向闭包(IF)，含 T 与 IF
-        # T = lb 目标（边 dst），IF = lb 源（边 src）
-        # 逆向邻接表（全局只算一次）
-        rev_adj: dict[str, list[str]] = {nid: [] for nid in ids}
-        for s2, ds in adj_no_lb.items():
-            for d2 in ds:
-                rev_adj[d2].append(s2)
-        for src, dst, key, e in lb_details:
-            # 前向闭包：从 T(dst) 沿 DAG 可到达（含 dst）
-            seen_fwd: set[str] = set()
-            dq = [dst]
-            while dq:
-                cur = dq.pop()
-                seen_fwd.add(cur)
-                for nxt in adj_no_lb.get(cur, []):
-                    if nxt not in seen_fwd:
-                        dq.append(nxt)
-            # 反向闭包：从 IF(src) 逆 DAG 可到达（含 src）
-            seen_rev: set[str] = set()
-            dq2 = [src]
-            while dq2:
-                cur2 = dq2.pop()
-                seen_rev.add(cur2)
-                for p in rev_adj.get(cur2, []):
-                    if p not in seen_rev:
-                        dq2.append(p)
-            region = seen_fwd & seen_rev
-            region.add(src)
-            region.add(dst)
-            # (a) 区域内有容器节点
-            for nid in sorted(region):
-                ntype = str(next((n.get("type") for n in raw_nodes
-                                   if isinstance(n, dict) and n.get("id") == nid), ""))
-                if ntype in ("loop", "batch", "async_task"):
-                    label = e.get("id") or (next((i2 + 1 for i2, e2 in enumerate(raw_edges)
-                                                   if isinstance(e2, dict) and _loopback_edge_key(e2, i2) == key), key))
-                    errors.append(f"IF 回跳区域（边 {label}）内含容器节点 {nid}，暂不支持")
+        known_types = {n.get("id"): str(n.get("type") or "") for n in raw_nodes
+                       if isinstance(n, dict)}
+        # ① 触发边目标唯一性：全链同一 T，否则拒绝
+        targets = {v["target"] for v in triggers_map.values()}
+        if len(targets) > 1:
+            # 找与首个 T 不同的那条边，报错时指向它
+            first_t = next(iter(targets))
+            for src, dst, key, e in lb_details:
+                if dst != first_t:
+                    label = e.get("id") or key
+                    errors.append(f"嵌套回跳（回跳目标不同）暂不支持（边 {label}）")
                     break
-            # (b) 区域内存在另一条回跳边（端点落在区域内）
-            if not any("内含容器节点" in err for err in errors):
-                for src2, dst2, key2, e2 in lb_details:
-                    if key2 == key:
-                        continue
-                    if src2 in region or dst2 in region:
-                        label2 = e2.get("id") or (next((i3 + 1 for i3, e3 in enumerate(raw_edges)
-                                                         if isinstance(e3, dict) and _loopback_edge_key(e3, i3) == key2), key2))
-                        errors.append(f"IF 回跳区域内不允许第二条回跳边（边 {label2}）")
+        # ② T 不得为 IF 节点
+        if len(targets) == 1:
+            t = next(iter(targets))
+            if known_types.get(t) == "if":
+                errors.append(f"回跳目标不能是 IF 节点（边 {next(iter(trigger_keys))}）")
+        # ③ 同一 IF 多条触发边 → 报错（取首条以外的边）
+        for src, dst, key, e in lb_details:
+            if key in trigger_keys and key != triggers_map.get(src, {}).get("key"):
+                label = e.get("id") or key
+                errors.append(f"IF 节点只能有一条回跳触发边（边 {label}）")
+                break
+        # ④ 同 T 触发 IF 两两串行：在「剔触发边、留连接器/普通边」图上算可达性
+        if not errors:
+            # 用 adj_no_lb（剔触发边、含连接器）做一轮 Kahn 得拓扑序，供排序用
+            indeg2 = {nid: 0 for nid in ids}
+            adj2: dict[str, list[str]] = {nid: [] for nid in ids}
+            for s2, ds in adj_no_lb.items():
+                for d2 in ds:
+                    adj2[s2].append(d2)
+                    indeg2[d2] += 1
+            kq = [nid for nid in ids if indeg2[nid] == 0]
+            topo = []
+            while kq:
+                cur = kq.pop(0)
+                topo.append(cur)
+                for nxt in adj2[cur]:
+                    indeg2[nxt] -= 1
+                    if indeg2[nxt] == 0:
+                        kq.append(nxt)
+            pos = {nid: idx for idx, nid in enumerate(topo)}
+            tfs = sorted(triggers_map.keys(), key=lambda x: pos.get(x, 0))
+            # 前向可达性（从每个触发 IF 出发，沿 adj_no_lb 走，含连接器/普通边）
+            reach: dict[str, set[str]] = {}
+            for s in tfs:
+                seen: set[str] = set()
+                dq = [s]
+                while dq:
+                    cur = dq.pop()
+                    for nxt in adj_no_lb.get(cur, []):
+                        if nxt not in seen:
+                            seen.add(nxt)
+                            dq.append(nxt)
+                reach[s] = seen
+            # 每个触发 IF 对应的边 label（边 id，无 id 时用 key）
+            tf_edge: dict[str, str] = {}
+            for s, dst, key, e in lb_details:
+                if key in trigger_keys:
+                    tf_edge[s] = str(e.get("id") or key)
+            n_tf = len(tfs)
+            serial_ok = True
+            for i2 in range(n_tf):
+                for j2 in range(i2 + 1, n_tf):
+                    a, b = tfs[i2], tfs[j2]
+                    if b not in reach.get(a, set()) and a not in reach.get(b, set()):
+                        la = tf_edge.get(a, "?")
+                        lb2 = tf_edge.get(b, "?")
+                        errors.append(
+                            f"回跳 IF 需串联成一条链（边 {la} 与 {lb2} 所在 IF 互不串联）")
+                        serial_ok = False
+                        break
+                if not serial_ok:
+                    break
+        # ⑤ 区域容器节点禁令（闭包图只剔触发边，连接器保留）
+        if not errors:
+            rev_adj: dict[str, list[str]] = {nid: [] for nid in ids}
+            for s2, ds in adj_no_lb.items():
+                for d2 in ds:
+                    rev_adj[d2].append(s2)
+            t = next(iter(targets)) if targets else None
+            last_if = tfs[-1] if tfs else None
+            if t is not None and last_if is not None:
+                seen_fwd: set[str] = set()
+                dq = [t]
+                while dq:
+                    cur = dq.pop()
+                    seen_fwd.add(cur)
+                    for nxt in adj_no_lb.get(cur, []):
+                        if nxt not in seen_fwd:
+                            dq.append(nxt)
+                seen_rev: set[str] = set()
+                dq2 = [last_if]
+                while dq2:
+                    cur2 = dq2.pop()
+                    seen_rev.add(cur2)
+                    for p in rev_adj.get(cur2, []):
+                        if p not in seen_rev:
+                            dq2.append(p)
+                region = seen_fwd & seen_rev
+                region.add(last_if)
+                region.add(t)
+                for nid in sorted(region):
+                    ntype = known_types.get(nid, "")
+                    if ntype in ("loop", "batch", "async_task"):
+                        label = tf_edge.get(last_if, "?")
+                        errors.append(f"IF 回跳区域（边 {label}）内含容器节点 {nid}，暂不支持")
                         break
 
     # 运行前校验只针对从开始节点可达的节点：画布上未连线的孤立节点不会执行，
@@ -2886,19 +2950,21 @@ def _execute_node(node: dict, data: dict, run: dict, emit=None):
 
 
 def _topo_order(workflow: dict) -> list[str]:
-    """Kahn 拓扑排序（保持节点声明顺序，结果稳定），剔除 IF 回跳边。"""
+    """Kahn 拓扑排序（保持节点声明顺序，结果稳定），剔除 IF 回跳触发边（连接器保留参与排序）。"""
     nodes = [n for n in (workflow.get("nodes") or [])
              if isinstance(n, dict) and isinstance(n.get("id"), str)]
     ids = [n["id"] for n in nodes]
-    lb_edges = _loopback_edges(workflow)
+    # 只剔除触发边 key；连接器（IF_i→IF_{i+1}）保留在 Kahn 图中
+    triggers_map, _ = _loopback_triggers(workflow)
+    trigger_keys = {v["key"] for v in triggers_map.values()}
     indeg = {nid: 0 for nid in ids}
     adj: dict[str, list[str]] = {nid: [] for nid in ids}
     for i, e in enumerate(workflow.get("edges") or []):
         if not isinstance(e, dict):
             continue
         key = _loopback_edge_key(e, i)
-        if key in lb_edges:
-            continue  # 剔除回跳边
+        if key in trigger_keys:
+            continue  # 剔除触发边
         src, dst = e.get("source"), e.get("target")
         if src in adj and dst in indeg:
             adj[src].append(dst)
@@ -2983,6 +3049,56 @@ def _loopback_edges(workflow: dict) -> set[str]:
     return result
 
 
+def _loopback_triggers(workflow: dict) -> tuple[dict[str, dict], set[str]]:
+    """把回跳判定集合 L 拆成「触发边」与「链连接器」两类，返回 (triggers, connector_keys)。
+
+    定义（在 L 边 = 源为 IF 且删边后 target 可达 source 的边上）：
+    - 触发边：目标节点自身不拥有任何 L 边（即回跳口 IF→T，T 是链共享目标）；
+    - 连接器：目标是「自己也有 L 边」的 IF（链上 IF_i→IF_{i+1}，目标 IF 也在 owners 中）。
+    只有触发边参与 Kahn 剔除、执行触发、区域闭包剔除；连接器保留在 preds/拓扑顺序里，
+    按现有 IF 分支门控（_edge_active）自然放行/跳过。
+
+    返回：
+    - triggers: dict[src_if_id -> {"target": T, "key": 边身份, "handle": 归一 sourceHandle}]
+      同一 IF 多条触发边取首条（剩余由校验规则兜底报错）；
+    - connector_keys: set[str]，所有 L 边中属于连接器的边身份集合。
+    """
+    lb_keys = _loopback_edges(workflow)
+    nodes = [n for n in (workflow.get("nodes") or [])
+             if isinstance(n, dict) and isinstance(n.get("id"), str)]
+    types = {n["id"]: str(n.get("type") or "") for n in nodes}
+    raw_edges = workflow.get("edges") or []
+    # 列出 L 边 (src, dst, key, e)
+    lb_details: list[tuple[str, str, str, dict]] = []
+    for i, e in enumerate(raw_edges):
+        if not isinstance(e, dict):
+            continue
+        src, dst = e.get("source"), e.get("target")
+        if not isinstance(src, str) or not isinstance(dst, str):
+            continue
+        key = _loopback_edge_key(e, i)
+        if key in lb_keys:
+            lb_details.append((src, dst, key, e))
+    # owners：拥有至少一条 L 边的源节点（即链上的 IF 集合）
+    owners = {src for src, _, _, _ in lb_details}
+    triggers: dict[str, dict] = {}
+    connector_keys: set[str] = set()
+    for src, dst, key, e in lb_details:
+        # 目标为 IF 且自身也拥有 L 边 → 连接器（链上 IF_i→IF_{i+1}）
+        if types.get(dst) == "if" and dst in owners:
+            connector_keys.add(key)
+            continue
+        # 触发边：目标不拥有 L 边（回跳口 IF→T）
+        if src in triggers:
+            continue  # 同一 IF 多条触发边取首条，剩余由校验规则 ③ 报错兜住
+        triggers[src] = {
+            "target": dst,
+            "key": key,
+            "handle": str(e.get("sourceHandle") or "true"),
+        }
+    return triggers, connector_keys
+
+
 def _reachable_from_starts(workflow: dict) -> set[str] | None:
     """从所有开始节点沿边做可达性分析。
 
@@ -3040,13 +3156,14 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
     nodes_by_id = {n["id"]: n for n in (workflow.get("nodes") or [])
                    if isinstance(n, dict) and isinstance(n.get("id"), str)}
     reachable = _reachable_from_starts(workflow)
-    # 预计算回跳边集合，preds 剔除回跳边（回跳边由区域重跑驱动，不参与上游门控）
-    lb_edges_set = _loopback_edges(workflow)
+    # 预计算回跳触发边集合；preds 只剔触发边（连接器按普通边参与上游门控与顺序约束）
+    triggers_map, _ = _loopback_triggers(workflow)
+    trigger_keys = {v["key"] for v in triggers_map.values()}
     preds: dict[str, list[tuple[str, str]]] = {nid: [] for nid in order}
     for i, e in enumerate(workflow.get("edges") or []):
         if not isinstance(e, dict):
             continue
-        if _loopback_edge_key(e, i) in lb_edges_set:
+        if _loopback_edge_key(e, i) in trigger_keys:
             continue
         src, dst = e.get("source"), e.get("target")
         if src in preds and dst in preds:
@@ -3086,39 +3203,33 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
     })
 
     # --- 回跳边预计算 ---
-    lb_edges = _loopback_edges(workflow)
-    # 收集每个带回跳边的 IF 节点的 lb 信息
+    # --- 回跳触发边预计算（连接器保留：参与区域闭包与 IF 分支门控） ---
+    triggers_map, _ = _loopback_triggers(workflow)
+    trigger_keys = {v["key"] for v in triggers_map.values()}
+    # 收集每个带回跳触发边的 IF 节点的 lb 信息
     lb_info: dict[str, dict] = {}  # if_nid -> {target, handle, region, max_retries}
     lb_used: dict[str, int] = {}  # if_nid -> used 计数
     lb_total: int = 0  # 全局回跳执行次数
     order_set = set(order)
-    if lb_edges:
-        # 剔除回跳边后的 DAG 邻接表（正向 + 逆向）
+    if triggers_map:
+        # 剔除触发边后的 DAG 邻接表（正向 + 逆向；连接器与普通边保留）
         adj_no_lb: dict[str, list[str]] = {nid: [] for nid in order}
         rev_no_lb: dict[str, list[str]] = {nid: [] for nid in order}
         for i2, e2 in enumerate(workflow.get("edges") or []):
             if not isinstance(e2, dict):
                 continue
-            if _loopback_edge_key(e2, i2) in lb_edges:
+            if _loopback_edge_key(e2, i2) in trigger_keys:
                 continue
             s2, d2 = e2.get("source"), e2.get("target")
             if s2 in order_set and d2 in order_set:
                 adj_no_lb.setdefault(s2, []).append(d2)
                 rev_no_lb.setdefault(d2, []).append(s2)
-        for i, e in enumerate(workflow.get("edges") or []):
-            if not isinstance(e, dict):
-                continue
-            key = _loopback_edge_key(e, i)
-            if key not in lb_edges:
-                continue
-            src, dst = e.get("source"), e.get("target")
-            if not isinstance(src, str) or not isinstance(dst, str):
-                continue
+        for src, info in triggers_map.items():
+            dst = info["target"]
             if src not in order_set or dst not in order_set:
                 continue
-            # handle：回跳分支 handle（即 sourceHandle，空值按 "true" 归一）
-            handle = str(e.get("sourceHandle") or "true")
-            # region：在 DAG（剔除回跳边）上，前向闭包(T=dst) ∩ 反向闭包(IF=src)，含 dst 与 src
+            handle = info["handle"]
+            # region：在 DAG（剔除触发边、保留连接器）上，前向闭包(T=dst) ∩ 反向闭包(IF=src)，含 dst 与 src
             fwd: set[str] = set()
             dq = [dst]
             while dq:

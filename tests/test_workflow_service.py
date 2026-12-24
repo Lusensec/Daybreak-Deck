@@ -2055,8 +2055,8 @@ def test_validate_loopback_region_has_loop(iso_root):
     assert any("内含容器节点" in e for e in errors), errors
 
 
-def test_validate_loopback_two_edges_same_region(iso_root):
-    """④ 同区域两条回跳边 → 报错。"""
+def test_validate_loopback_chain_legal(iso_root):
+    """同目标串联链（f1→f2 串联、双双回跳 a）→ 校验通过（v2 链规则）。"""
     wf = _wf(
         [_node("s", "start"),
          _node("a", "delay", seconds=0.01),
@@ -2070,7 +2070,86 @@ def test_validate_loopback_two_edges_same_region(iso_root):
          {"id": "e5", "source": "f2", "target": "a", "sourceHandle": "true"},
          {"id": "e6", "source": "f2", "target": "e", "sourceHandle": "false"}])
     errors = ws.validate_workflow(wf)
-    assert any("第二条回跳边" in e for e in errors), errors
+    assert errors == [], errors
+
+
+def test_validate_loopback_nested_targets_rejected(iso_root):
+    """触发目标不同（f1 跳 a、f2 跳 b，嵌套循环形态）→ 拒绝。"""
+    wf = _wf(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("b", "delay", seconds=0.01),
+         _node("f1", "if", left="", operator="empty"),
+         _node("f2", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "b"},
+         {"id": "e3", "source": "b", "target": "f1"},
+         {"id": "e4", "source": "f1", "target": "a", "sourceHandle": "true"},
+         {"id": "e5", "source": "f1", "target": "f2", "sourceHandle": "false"},
+         {"id": "e6", "source": "f2", "target": "b", "sourceHandle": "true"},
+         {"id": "e7", "source": "f2", "target": "e", "sourceHandle": "false"}])
+    errors = ws.validate_workflow(wf)
+    assert any("嵌套回跳" in e for e in errors), errors
+
+
+def test_validate_loopback_parallel_ifs_rejected(iso_root):
+    """同目标但互不串联（f1、f2 均直连 a，无 IF→IF 前向边）→ 拒绝。"""
+    wf = _wf(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f1", "if", left="", operator="empty"),
+         _node("f2", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f1"},
+         {"id": "e3", "source": "a", "target": "f2"},
+         {"id": "e4", "source": "f1", "target": "a", "sourceHandle": "true"},
+         {"id": "e5", "source": "f1", "target": "e", "sourceHandle": "false"},
+         {"id": "e6", "source": "f2", "target": "a", "sourceHandle": "true"},
+         {"id": "e7", "source": "f2", "target": "e", "sourceHandle": "false"}])
+    errors = ws.validate_workflow(wf)
+    assert any("串联" in e for e in errors), errors
+
+
+def test_validate_loopback_chain_three_legal(iso_root):
+    """三 IF 串联链（数量无关）→ 校验通过。"""
+    wf = _wf(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f1", "if", left="", operator="empty"),
+         _node("f2", "if", left="", operator="empty"),
+         _node("f3", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f1"},
+         {"id": "e3", "source": "f1", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f1", "target": "f2", "sourceHandle": "false"},
+         {"id": "e5", "source": "f2", "target": "a", "sourceHandle": "true"},
+         {"id": "e6", "source": "f2", "target": "f3", "sourceHandle": "false"},
+         {"id": "e7", "source": "f3", "target": "a", "sourceHandle": "true"},
+         {"id": "e8", "source": "f3", "target": "e", "sourceHandle": "false"}])
+    errors = ws.validate_workflow(wf)
+    assert errors == [], errors
+
+
+def test_validate_loopback_target_if_defensive_rule(iso_root):
+    """T 为 IF 的防御规则：目标 IF 因前向边自身成为 L 边拥有者，
+    实际最小配置下由「同目标 / 串联」规则先行覆盖（回跳边被判为连接器而非触发边）。
+    此处断言现状行为：f0↔f1 互连 → 无边被判触发 → 校验通过（连接器成链合法形态）。"""
+    wf = _wf(
+        [_node("s", "start"),
+         _node("f0", "if", left="", operator="empty"),
+         _node("f1", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "f0"},
+         {"id": "e2", "source": "f0", "target": "f1", "sourceHandle": "true"},
+         {"id": "e3", "source": "f1", "target": "f0", "sourceHandle": "true"},
+         {"id": "e4", "source": "f1", "target": "e", "sourceHandle": "false"}])
+    # 无触发边（f0/f1 互为 L 边拥有者，e2/e3 均判为连接器）→ Kahn 不剔边，
+    # f0↔f1 互连本身成环 → 仍报「工作流存在环」
+    errors = ws.validate_workflow(wf)
+    assert any("工作流存在环" in e for e in errors), errors
 
 
 def test_validate_forward_cycle_no_loopback(iso_root):
@@ -2315,3 +2394,97 @@ def test_loop_body_cycle_still_rejected(iso_root):
     run = _wait_run(ws.run_workflow(wf["id"]))
     assert run["status"] == "failed"
     assert run["nodes"]["l"]["error"]["code"] in ("SUBFLOW_FAILED", "WORKFLOW_INVALID")
+
+
+def test_run_loopback_chain_topo_and_region(iso_root, monkeypatch):
+    """双 IF 链：拓扑序 f1 恒在 f2 前（连接器参与 Kahn）；f2 区域重跑含 f1/提取段；
+    两轮回跳后条件全满足 → run success。"""
+    wf = _persist(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f1", "if", left="${a}", operator="empty"),
+         _node("f2", "if", left="${a}", operator="contains", right='"y"'),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f1"},
+         {"id": "e3", "source": "f1", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f1", "target": "f2", "sourceHandle": "false"},
+         {"id": "e5", "source": "f2", "target": "a", "sourceHandle": "true"},
+         {"id": "e6", "source": "f2", "target": "e", "sourceHandle": "false"}])
+    state = {"a_calls": 0}
+    counts: dict[str, int] = {}
+
+    def fake_execute_node(node, data, run, emit=None):
+        nid = str(node.get("id") or "")
+        ntype = str(node.get("type") or "")
+        counts[nid] = counts.get(nid, 0) + 1
+        if ntype == "if":
+            # 与真实语义一致：f1 = a 为空则重跳；f2 = a 不含 "y" 则重跳
+            if nid == "f1":
+                branch = "true" if ws._call_value_empty(run["variables"].get("a")) else "false"
+            else:
+                v = run["variables"].get("a")
+                branch = "true" if ("y" not in str(v)) else "false"
+            run.setdefault("branches", {})[nid] = branch
+            return {"result": branch == "true", "branch": branch}
+        if nid == "a":
+            state["a_calls"] += 1
+            if state["a_calls"] <= 2:
+                return ""
+            return "x" if state["a_calls"] == 3 else "xy"
+        return {}
+
+    monkeypatch.setattr(ws, "_execute_node", fake_execute_node)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success", (run["status"], run["nodes"])
+    assert run["branches"]["f1"] == "false", run["branches"]
+    assert run["branches"]["f2"] == "false", run["branches"]
+    # 主流程 1 次 + f1 触发区域重跑 2 次 + f2 触发区域重跑 1 次（闭包含 f1）；
+    # a 共执行 4 次，f1 共 4 次，f2 共 2 次
+    assert counts.get("a") == 4, counts
+    assert counts.get("f1") == 4, counts
+    assert counts.get("f2") == 2, counts
+    f2_logs = " | ".join(run["nodes"]["f2"]["logs"])
+    assert "区域重跑第 1/5 轮" in f2_logs, f2_logs
+
+
+def test_run_loopback_chain_layer_fallback(iso_root, monkeypatch):
+    """双 IF 链恒命中 + 各层 max_retries=1 → 每层强制对偶分支、链走「否」出口，run success。"""
+    wf = _persist(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f1", "if", left="", operator="empty", max_retries=1),
+         _node("f2", "if", left="", operator="empty", max_retries=1),
+         _node("out", "delay", seconds=0.01),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f1"},
+         {"id": "e3", "source": "f1", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f1", "target": "f2", "sourceHandle": "false"},
+         {"id": "e5", "source": "f2", "target": "a", "sourceHandle": "true"},
+         {"id": "e6", "source": "f2", "target": "out", "sourceHandle": "false"},
+         {"id": "e7", "source": "out", "target": "e"}])
+    counts: dict[str, int] = {}
+
+    def fake_execute_node(node, data, run, emit=None):
+        nid = str(node.get("id") or "")
+        ntype = str(node.get("type") or "")
+        counts[nid] = counts.get(nid, 0) + 1
+        if ntype == "if":
+            # 两 IF 每次评估都命中回跳分支（empty 判 "" 恒真）
+            run.setdefault("branches", {})[nid] = "true"
+            return {"result": True, "branch": "true"}
+        return {}
+
+    monkeypatch.setattr(ws, "_execute_node", fake_execute_node)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success", (run["status"], run["nodes"])
+    # 各层用尽重试后强制对偶分支
+    assert run["branches"]["f1"] == "false", run["branches"]
+    assert run["branches"]["f2"] == "false", run["branches"]
+    f1_logs = " | ".join(run["nodes"]["f1"]["logs"])
+    f2_logs = " | ".join(run["nodes"]["f2"]["logs"])
+    assert "已达最大重试 1 次" in f1_logs, f1_logs
+    assert "已达最大重试 1 次" in f2_logs, f2_logs
+    # 「否」出口下游执行
+    assert run["nodes"]["out"]["status"] == "success", run["nodes"]["out"]

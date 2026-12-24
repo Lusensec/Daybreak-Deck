@@ -1704,15 +1704,18 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   );
   // 回跳边识别：与后端 _loopback_edges 同规则（源为 IF 且删边后 target 可达 source）
   const loopbackEdgeIds = useMemo<Set<string>>(() => {
-    const result = new Set<string>();
-    // 建立 id → type 映射
+    // 回跳边识别：与后端 _loopback_edges / _loopback_triggers 同规则。
+    // 回跳判定边（源为 IF 且删边后 target 可达 source）分两类：
+    //   触发边：目标节点自身不拥有回跳判定边（回跳口 IF→T）—— 上虚线高亮
+    //   连接器：目标是链上下一个 IF（自身也拥有回跳判定边）—— 保持普通样式
     const typeMap = new Map<string, string>();
     for (const n of nodes) typeMap.set(n.id, n.type ?? "");
-    // 建立邻接表（排除每条候选边本身）
+    // 全部回跳判定边
+    const lbSet = new Set<string>();
     for (const edge of edges) {
       if (!edge.id) continue;
       if (typeMap.get(edge.source) !== "if") continue;
-      // 从 edge.target 出发 BFS，判断能否到达 edge.source（删去本边后）
+      // 建立邻接表（排除候选边本身）
       const adj = new Map<string, string[]>();
       for (const e of edges) {
         if (e.id === edge.id) continue;
@@ -1720,15 +1723,27 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         arr.push(e.target);
         adj.set(e.source, arr);
       }
+      // 从 edge.target 出发 BFS，判断能否到达 edge.source（删去本边后）
       const visited = new Set<string>([edge.target]);
       const queue: string[] = [edge.target];
       while (queue.length > 0) {
         const cur = queue.shift()!;
-        if (cur === edge.source) { result.add(edge.id); break; }
+        if (cur === edge.source) { lbSet.add(edge.id); break; }
         for (const nxt of (adj.get(cur) ?? [])) {
           if (!visited.has(nxt)) { visited.add(nxt); queue.push(nxt); }
         }
       }
+    }
+    // 拥有回跳判定边的源节点（链上 IF 集合）
+    const lbSources = new Set<string>();
+    for (const e of edges) if (e.id && lbSet.has(e.id)) lbSources.add(e.source);
+    // 触发边 = 目标不是「自身也拥有回跳判定边的 IF」
+    const result = new Set<string>();
+    for (const e of edges) {
+      if (!e.id || !lbSet.has(e.id)) continue;
+      const t = e.target;
+      if (typeMap.get(t) === "if" && lbSources.has(t)) continue;
+      result.add(e.id);
     }
     return result;
   }, [nodes, edges]);
