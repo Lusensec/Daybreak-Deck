@@ -184,6 +184,8 @@ UNTETHERED_COMMANDS = frozenset({
     "agent.chat.approve",
     # 反问 RPC 必须能在 agent.chat 等待用户作答时立即执行
     "agent.ask_user.resolve",
+    # 只读快命令：在途对话快照（读锁快照即返回），免全局写锁排队
+    "agent.running.list",
     # 拉取上游 /models 最长等待 20 秒，不应阻塞其他设置与菜单操作
     "llm.remote_models",
 })

@@ -126,6 +126,19 @@ _busy_sessions: dict[str, str] = {}
 _session_queues: dict[str, deque] = {}
 
 
+def list_running() -> list[dict]:
+    """进行中对话快照：[{agent_id, request_id}, ...]；无在途 → []。
+
+    供只读 RPC agent.running.list 暴露（前端重载后重建 Agent 黄点），
+    按注册先后排序，读锁取快照，不影响在途轮次。"""
+    with _inflight_lock:
+        return [
+            {"agent_id": str(item.get("agent_id") or ""),
+             "request_id": rid}
+            for rid, item in _inflight.items()
+        ]
+
+
 def cancel(request_id: str, agent_id: str = "") -> dict:
     """停止一次进行中的对话：置位取消事件；run_agent 会尽快收尾。
 

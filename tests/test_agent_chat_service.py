@@ -1044,6 +1044,38 @@ def test_cancel_unknown_request(profile):
         agent_chat_service.cancel("")
 
 
+# ============================ agent.running.list 在途快照 ============================
+
+def test_list_running_empty_without_inflight(profile):
+    """无在途对话时 list_running() 返回空列表。"""
+    assert agent_chat_service.list_running() == []
+
+
+def test_list_running_reflects_inflight_and_cleans_up(profile, monkeypatch):
+    """run 进行中 list_running() 含该 request_id/agent_id；正常结束与取消路径均无残留。"""
+
+    def fake_ok(data, **kwargs):
+        running = agent_chat_service.list_running()
+        assert running == [{"agent_id": profile["id"], "request_id": "r-live"}]
+        return {"content": "完成", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_ok)
+    agent_chat_service.chat(profile["id"], "跑", request_id="r-live")
+    # run 正常结束后登记表清空
+    assert agent_chat_service.list_running() == []
+
+    def fake_cancelled(data, **kwargs):
+        kwargs["cancel_event"].set()
+        raise agent_service.AgentError("NODE_CANCELLED", "Agent 节点已取消")
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_cancelled)
+    result = agent_chat_service.chat(
+        profile["id"], "跑", request_id="r-live-cancel")
+    assert result["cancelled"] is True
+    # 取消收尾后登记表无残留
+    assert agent_chat_service.list_running() == []
+
+
 def test_cancel_sets_inflight_event(profile):
     ev = threading.Event()
     with agent_chat_service._inflight_lock:

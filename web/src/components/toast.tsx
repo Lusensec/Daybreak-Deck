@@ -1,20 +1,23 @@
 import { create } from "zustand";
 import { useMemo } from "react";
 import { createPortal } from "react-dom";
-import { CheckCircle2, XCircle, Info, X } from "lucide-react";
+import { CheckCircle2, XCircle, Info, X, ArrowRight } from "lucide-react";
 import "./toast.css";
 
-type ToastKind = "ok" | "err" | "info";
+export type ToastKind = "ok" | "err" | "info";
 
 interface ToastItem {
   id: number;
   kind: ToastKind;
   text: string;
+  /** 可选动作按钮文案（如「查看」→ 跳 Agent 详情）；缺省不渲染按钮 */
+  action?: string;
+  onAction?: () => void;
 }
 
 interface ToastStore {
   items: ToastItem[];
-  push: (kind: ToastKind, text: string, ttl?: number) => void;
+  push: (kind: ToastKind, text: string, ttl?: number, opts?: { action?: string; onAction?: () => void }) => void;
   remove: (id: number) => void;
 }
 
@@ -23,9 +26,9 @@ const TOAST_TTL = 3600; // 自动消失毫秒
 
 export const useToastStore = create<ToastStore>((set) => ({
   items: [],
-  push: (kind, text, ttl) => {
+  push: (kind, text, ttl, opts) => {
     const id = ++_seq;
-    set((s) => ({ items: [...s.items.slice(-4), { id, kind, text }] })); // 最多堆叠 5 条
+    set((s) => ({ items: [...s.items.slice(-4), { id, kind, text, action: opts?.action, onAction: opts?.onAction }] })); // 最多堆叠 5 条
     setTimeout(() => set((s) => ({ items: s.items.filter((i) => i.id !== id) })), ttl ?? TOAST_TTL);
   },
   remove: (id) => set((s) => ({ items: s.items.filter((i) => i.id !== id) })),
@@ -42,6 +45,8 @@ export function useToast() {
       ok: (t: string) => push("ok", t),
       err: (t: string, ttl?: number) => push("err", t, ttl),
       info: (t: string) => push("info", t),
+      // 带动作按钮的推送（Agent 状态指示点：完成/失败 toast +「查看」跳详情）
+      push,
     }),
     [push],
   );
@@ -60,6 +65,15 @@ export function ToastHost() {
           <div key={t.id} className={`toast toast--${t.kind}`} role="status">
             <Icon size={15} />
             <span className="toast__text">{t.text}</span>
+            {t.action ? (
+              <button
+                className="toast__action"
+                onClick={() => { t.onAction?.(); }}
+              >
+                {t.action}
+                <ArrowRight size={12} aria-hidden />
+              </button>
+            ) : null}
             <button className="toast__close" onClick={() => remove(t.id)} title="关闭">
               <X size={13} />
             </button>

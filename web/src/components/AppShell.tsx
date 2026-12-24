@@ -15,7 +15,11 @@ import { bindMenuEvents, useMenuStore } from "../features/menu/store";
 import { FIXED_MENUS } from "../features/menu/fixedMenus";
 import { useBrowserStore } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
-import { useLiveRunBootstrap } from "../features/agent/liveRun";
+import { useLiveRunBootstrap, useLiveRun } from "../features/agent/liveRun";
+import {
+  useAgentStatusStore, bindAgentStatusSync,
+  refreshAgentNameCache, getAgentName,
+} from "../store/agentStatus";
 import { useDetachStore } from "../features/floating/detachStore";
 import { closeFloat, bindFloatEvents, syncFloats } from "../features/floating/floatClient";
 import { FloatingWindowHost } from "../features/floating/FloatingWindow";
@@ -305,6 +309,60 @@ export default function AppShell() {
   // 应用级 live 快照聚合器（与 FloatShell 共享，见 features/agent/liveRun）：
   // agent.chat.* SSE → useLiveRun 快照 + 终结事件清 useLiveAgentRun in-flight 标记
   useLiveRunBootstrap();
+
+  // Agent 状态指示点接线（spec: add-agent-status-indicator）：
+  //  1) 终态事件（done/error；cancelled 用户主动停止不打标）→ 该 agent 无其他 active run 时
+  //     写「完成未查看」标记，且当前窗口不在其详情页 → 右上角 toast（带「查看」跳详情）；
+  //  2) 挂载时：agent.list 拉一次缓存名称（toast 文案/菜单行映射）、agent.running.list
+  //     回灌重载后仍在跑的 agent（黄点重同步，RPC 未注册时 catch 静默）、跨实例同步绑定
+  useEffect(() => {
+    const onTerminal = (ok: boolean, p: Record<string, unknown>) => {
+      const agentId = String(p.agent_id ?? "");
+      if (!agentId) return;
+      const rid = String(p.request_id ?? "");
+      // 「最后一个任务」语义：排除当前 request 后，该 agent 已无其他 active run 才打标
+      const others = Object.values(useLiveRun.getState().runs).some(
+        (r) => r.agent_id === agentId && r.request_id !== rid && r.active,
+      );
+      if (others) return;
+      useAgentStatusStore.getState().markCompleted(agentId, ok);
+      // 正在看该 agent 详情 → 不弹（进详情即由 AgentDetailGate markViewed 清除标记）
+      if (location.pathname !== "/agents/" + agentId) {
+        const name = getAgentName(agentId);
+        toast.push(ok ? "ok" : "err", `${name || "Agent"} ${ok ? "任务完成" : "任务失败"}`, 8000, {
+          action: "查看",
+          onAction: () => {
+            // 「查看」→ 跳 Agent 详情（进入即由 AgentDetailGate markViewed 清除标记）；
+            // 离开工作流编辑页前先确认未保存修改（与其他导航入口一致）
+            void confirmLeaveWorkflow().then((allowed) => {
+              if (allowed) navigate("/agents/" + agentId);
+            });
+          },
+        });
+      }
+    };
+    const u1 = subscribeEvent("agent.chat.done", (p) => onTerminal(true, p));
+    const u2 = subscribeEvent("agent.chat.error", (p) => onTerminal(false, p));
+    // agent.chat.cancelled：用户主动停止不打标、不弹 toast
+    return () => { u1(); u2(); };
+    // navigate 为 react-router 稳定引用，加入依赖满足 exhaustive-deps
+  }, [location.pathname, toast, navigate]);
+
+  // 挂载时一次性：agent 名称缓存 + 在途 agent 回灌（agent.running.list 后端并行开发中，
+  // 未注册时 sendCommand 报未注册命令 → catch 静默，前端 build/运行不受影响）
+  useEffect(() => {
+    void refreshAgentNameCache();
+    void sendCommand("agent.running.list", {})
+      .then((r) => {
+        const running = (r?.running ?? []) as Array<{ agent_id?: string }>;
+        useAgentStatusStore.getState().setSeededRunning(
+          running.map((x) => String(x.agent_id ?? "")).filter(Boolean),
+        );
+      })
+      .catch(() => {});
+    const unbind = bindAgentStatusSync(); // 主窗/浮窗互清：storage 事件 + focus 重读回灌
+    return unbind;
+  }, []);
 
   // 子窗口「主窗口打开」入口（window.navigate，后端已把主窗提前）：导航到目标路由，
   // 走 confirmLeaveWorkflow 守卫（主窗正在编辑工作流画布时先确认）

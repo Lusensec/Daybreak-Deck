@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.33"
+APP_VERSION = "3.2.34"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,16 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.34":
+"""
+Agent 状态指示点：其他 Agent 在跑/完成但没提醒你（运行中黄点、完成未查看绿点、失败红点 + 右上角提示）：
+1、新增 agentStatus store（localStorage 持久化 completed 标记 + 内存 seededRunning 在途集合）；liveRun 快照加 active 字段（run 起始 true、done/error/cancelled 置 false）
+2、状态语义：某 Agent 的**最后一个**在途任务终态才打标（done=绿、error=红；用户主动停止 cancelled 不打标，工作流节点不计入）；**进入该 Agent 详情才清除**（展开菜单/点其他行不清除，其他 Agent 的点不受影响）
+3、顶部导航：「Agent」菜单按钮聚合点（运行中黄点脉冲优先，否则未查看绿/红点）+ Agent 菜单下拉每个 Agent 行右侧单点（label→agent_id 经 agent.list 缓存映射，映射不到不显示）；浮窗导航行同款
+4、右上角提示：任务完成/失败且当前不在该 Agent 详情时弹 toast（toast 扩展 action 按钮「查看」→ 跳详情并清除标记；正在看则不打扰）
+5、重载重同步：新增只读 RPC `agent.running.list`（暴露 agent_chat_service 既有 _inflight 在途登记的读锁快照，加入 UNTETHERED_COMMANDS 免全局写锁），AppShell 挂载时回灌黄点；浮窗/主窗经 storage 事件 + focus 重读互清
+6、状态点 6px 圆点走 --warn/--success/--danger token，黄点脉冲 1.2s、prefers-reduced-motion 静止；新增 2 条单测（在途空/非空 + 取消路径无残留），全量 913 passed
+""",
     "v3.2.33":
 """
 移动端 UI 兼容优化：

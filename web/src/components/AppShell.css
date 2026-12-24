@@ -262,6 +262,32 @@
   outline-offset: -2px;
 }
 
+/* ---- Agent 状态指示点（黄=运行中脉冲 / 绿=完成未查看 / 红=失败未查看）----
+   挂在 .nav-bar-row__btn 内文字右侧：按钮本身是 inline-flex + align-items:center，
+   span 直接参与 flex 排布，不破坏既有布局；进入 Agent 详情后由 store 清标记自动消失。 */
+.nav-status-dot {
+  width: 6px;
+  height: 6px;
+  margin-left: 5px;
+  flex: 0 0 auto;
+  border-radius: var(--radius-full);
+  background: var(--color-text-tertiary);
+}
+.nav-status-dot--running {
+  background: var(--warn);
+  animation: nav-status-dot-pulse 1.2s ease-in-out infinite;
+}
+.nav-status-dot--ok { background: var(--success); }
+.nav-status-dot--err { background: var(--color-danger); }
+@keyframes nav-status-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+/* 减少动态偏好：黄点保留、脉冲改静止 */
+@media (prefers-reduced-motion: reduce) {
+  .nav-status-dot--running { animation: none; }
+}
+
 /* ---- 内置浏览器标签（/browser/* 路由下替代普通导航行）----
    标签按钮 + 右侧 × 组成一组：按钮预留 22px 右侧内边距，× 常态隐藏、悬停浮现。 */
 .browser-tab {

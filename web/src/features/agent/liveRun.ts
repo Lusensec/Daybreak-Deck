@@ -91,6 +91,9 @@ export interface LiveRunSnapshot {
   seq: number;
   streaming: boolean;
   ended: boolean;
+  /** 运行中（Agent 状态指示点据此判「黄点」）：run 创建与 agent.chat.start 置 true，
+   *  done/error/cancelled 三个终态事件置 false */
+  active: boolean;
   error?: string;
   approvals: LiveApproval[];
   /** Agent 反问（ask_user）聚合：pending 待作答 / answered / timeout / cancelled */
@@ -166,6 +169,7 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
       seq: 0,
       streaming: true,
       ended: false,
+      active: true,
       approvals: [],
       questions: [],
     };
@@ -217,6 +221,11 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
     const roundNo = Number(p.round ?? 1);
 
     switch (event) {
+      case "agent.chat.start": {
+        // run 创建/补建后置 active（页面发送与按需建快照两条路径都经过 handle）
+        run.active = true;
+        break;
+      }
       case "agent.chat.delta": {
         const chunk = String(p.text ?? "");
         if (!chunk) return;
@@ -376,6 +385,7 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
         });
         run.streaming = false;
         run.ended = true;
+        run.active = false; // 终态：清「运行中」标记（Agent 状态黄点据此消失）
         break;
       }
       case "agent.chat.cancelled": {
@@ -389,11 +399,13 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
         });
         run.streaming = false;
         run.ended = true;
+        run.active = false; // 终态：取消同样清「运行中」标记（用户主动停止不打完成标，但运行态归零）
         break;
       }
       case "agent.chat.done": {
         run.streaming = false;
         run.ended = true;
+        run.active = false;
         run.status = "";
         break;
       }

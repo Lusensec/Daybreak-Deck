@@ -20,6 +20,7 @@ import { SearchInput } from "../ui";
 import { CtxMenu, ctxItemsFor, type CtxState, type CtxTarget } from "./DynamicMenuNav";
 import { promptOpen } from "./PromptDialog";
 import { useToast } from "./toast";
+import { useAgentStatus } from "../store/agentStatus";
 import "./SideNav.css";
 
 /** 左侧导航栏（v3.2 企业级壳层 · Fluent NavigationView 风格）：
@@ -58,14 +59,29 @@ function save(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* 隐私模式忽略 */ }
 }
 
+/** Agent 固定入口的聚合状态点（黄=任一运行中脉冲 / 绿=完成未查看 / 红=失败未查看；展开菜单不清除） */
+function AgentEntryStatusDot() {
+  const { running, unviewed } = useAgentStatus();
+  if (running.size > 0) {
+    return <span className="nav-status-dot nav-status-dot--running" aria-label="有 Agent 运行中" />;
+  }
+  if (unviewed.size > 0) {
+    const anyErr = [...unviewed.values()].some((e) => !e.ok);
+    return <span className={"nav-status-dot " + (anyErr ? "nav-status-dot--err" : "nav-status-dot--ok")} aria-hidden />;
+  }
+  return null;
+}
+
 /** 固定入口行（首页 / 工作流 / Agent / 浏览器）：不参与拖拽脱离与菜单排序 */
-function FixedEntry({ icon, label, active, collapsed, title, onClick }: {
+function FixedEntry({ icon, label, active, collapsed, title, onClick, statusDot }: {
   icon: React.ReactNode;
   label: string;
   active: boolean;
   collapsed: boolean;
   title: string;
   onClick: () => void;
+  /** 可选行内状态指示点（Agent 固定入口渲染聚合黄/绿/红点；其余入口不传即不渲染） */
+  statusDot?: React.ReactNode;
 }) {
   return (
     <div className="side-nav__row">
@@ -78,6 +94,7 @@ function FixedEntry({ icon, label, active, collapsed, title, onClick }: {
       >
         <span className="side-nav__item-icon" aria-hidden>{icon}</span>
         {collapsed ? null : <span className="side-nav__item-label">{label}</span>}
+        {statusDot}
       </button>
     </div>
   );
@@ -456,6 +473,7 @@ export function SideNav({ mobileOpen, onClose }: {
               collapsed={collapsed}
               title="全局 Agent（定义库、独立会话与节点调试）"
               onClick={() => goFixed(agentTo)}
+              statusDot={<AgentEntryStatusDot />}
             />
             <FixedEntry
               icon={<Globe size={16} />}

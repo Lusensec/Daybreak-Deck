@@ -834,6 +834,14 @@ def _register_builtin_commands() -> None:
     _bus.register("agent.chat.cancel", _agent_chat_cancel)
     _bus.register("agent.ask_user.resolve", _agent_ask_user_resolve)
 
+    async def _agent_running_list(_p, _ws) -> dict:
+        # 只读：进行中 Agent 对话快照（前端重载后重建 Agent 黄点），
+        # 读锁即返回，已加入 server.UNTETHERED_COMMANDS 免全局写锁排队
+        running = await asyncio.to_thread(agent_chat_service.list_running)
+        return {"running": running}
+
+    _bus.register("agent.running.list", _agent_running_list)
+
     # ---- Agent 浏览器 Profile 绑定（单字段增量保存，走 agent_profile_service.save_agent）----
     async def _agent_save_browser_profile(p, _ws) -> dict:
         aid = str(p.get("agent_id", "")).strip()
