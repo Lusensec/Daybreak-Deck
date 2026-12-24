@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.37"
+APP_VERSION = "3.2.38"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,10 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.38":
+"""
+工作流连线锚点「接近自动放大」：鼠标进入 27px 命中范围（3.2.37 的固定外环）即原地平滑放大 1.35× 并点亮，靠近即可感知"可点"，无需精确落点；移出按同曲线 200ms 缩回。放大仅作用于视觉本体（transform 不动 ::before 外环），触发/缩回边界稳定，无滞回闪烁——Figma 式连线端点交互
+""",
     "v3.2.37":
 """
 工作流画布连线锚点「悬停漂移打不中」修复：

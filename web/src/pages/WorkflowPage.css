@@ -1580,17 +1580,23 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   background: var(--color-surface);
   border: 2px solid var(--wf-kind, var(--color-accent));
   box-shadow: var(--shadow-2);
-  transition: background 0.12s, border-color 0.12s;
+  /* transform 也进基础过渡：移出命中区时按同曲线平滑缩回（否则退出是瞬跳） */
+  transition: transform 0.2s ease-out, background 0.12s, border-color 0.12s;
 }
+/* 命中区外环：固定的伪元素盒子，**不随本体 scale 缩放** → 放大/缩回的触发边界
+   稳定（27px 判定面不变），无滞回闪烁；视觉点原地长大，圆心不动 */
 .wf-canvas .react-flow__handle::before {
   content: "";
   position: absolute;
   inset: -9px;
   border-radius: 999px;
 }
+/* 进入 27px 范围（hover 命中外环）即原地平滑放大 1.35×：靠近即可感知"可点"，
+   无需精确落点；移出按基础规则同曲线平滑缩回（transform-origin 居中，圆心不动） */
 .wf-canvas .react-flow__handle:hover,
 .wf-canvas .react-flow__handle.connectingto {
   background: var(--wf-kind, var(--color-accent));
+  transform: scale(1.35);
 }
 .wf-canvas .react-flow__handle.valid {
   border-color: var(--color-success);
