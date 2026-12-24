@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.39"
+APP_VERSION = "3.2.40"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.40":
+"""
+工作流画布两个交互缺陷修复（根因定位 + 最小修复）：
+1、幽灵虚线不渲染：React Flow v13 的边路径计算依赖节点 measured 尺寸，幽灵终点节点的变化被 onNodesChange 过滤（设计如此：不写回状态），导致其永远测不出尺寸、指向它的幽灵边被静默跳过；现给幽灵节点显式 measured: {width:1, height:1}，RF 直接采用无需测量回传，「连线选节点」菜单打开期间虚线正常常驻
+2、连线锚点悬停"先偏移再放大"：React Flow v13 改用 CSS 类的 transform: translate(±50%) 定位锚点（v12 是 inline top/left），3.2.38 的 hover 写 transform: scale(1.35) 顶掉了定位 translate → 悬停瞬间圆点先跳位；现改为 hover 扩尺寸 9px→12px（定位是百分比 translate 居中，盒子变大时圆心恒贴节点边缘，原地长大），transform 完全不动
+""",
     "v3.2.39":
 """
 「连线选节点」菜单打开时保留幽灵虚线（源输出锚点 → 松手位置）：

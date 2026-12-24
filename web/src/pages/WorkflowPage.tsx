@@ -1687,6 +1687,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       selectable: false,
       connectable: false,
       className: "wf-ghost-terminus",
+      /* 显式尺寸：幽灵节点的变化被 onNodesChange 过滤（不写回状态），React Flow 测不出
+         它的 DOM 尺寸 → 指向它的边无法计算终点坐标而被静默跳过；
+         声明 measured 后 RF 直接采用，无需 dimensions 回传 */
+      measured: { width: 1, height: 1 },
     } as unknown as FlowNode;
   }, [picker]);
 

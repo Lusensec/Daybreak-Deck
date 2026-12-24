@@ -1572,31 +1572,32 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 /* ---- React Flow 主题贴合 ---- */
 .wf-canvas .react-flow { background: transparent; }
 /* 锚点：白底 + 节点类型色描边（--wf-kind 由节点卡定义），视觉圆点位置恒定不动；
-   ::before 外扩一圈不可见命中区（position:absolute 的 handle 是伪元素参照，伪元素事件
-   仍派发到 handle 本体 → 命中/悬停分离，悬停只做颜色反馈，消除 scale 滞回闪烁） */
+   ::before 外扩一圈不可见命中区（伪元素事件仍派发到 handle 本体 → 命中/悬停分离）。
+   ⚠ React Flow v13 靠 .react-flow__handle-left/right 类的 **transform: translate(±50%)**
+   定位锚点——hover 绝不能写 transform（会顶掉定位 translate → 圆点先跳位再放大），
+   放大一律用 width/height：定位是百分比 translate 居中，盒子变大时圆心恒贴在节点边缘 */
 .wf-canvas .react-flow__handle {
   width: 9px;
   height: 9px;
   background: var(--color-surface);
   border: 2px solid var(--wf-kind, var(--color-accent));
   box-shadow: var(--shadow-2);
-  /* transform 也进基础过渡：移出命中区时按同曲线平滑缩回（否则退出是瞬跳） */
-  transition: transform 0.2s ease-out, background 0.12s, border-color 0.12s;
+  /* width/height 进过渡：移出命中区同曲线平滑缩回 */
+  transition: width 0.2s ease-out, height 0.2s ease-out, background 0.12s, border-color 0.12s;
 }
-/* 命中区外环：固定的伪元素盒子，**不随本体 scale 缩放** → 放大/缩回的触发边界
-   稳定（27px 判定面不变），无滞回闪烁；视觉点原地长大，圆心不动 */
+/* 命中区外环：固定的伪元素盒子，触发边界稳定（27px 判定面不随本体尺寸变化而闪烁） */
 .wf-canvas .react-flow__handle::before {
   content: "";
   position: absolute;
   inset: -9px;
   border-radius: 999px;
 }
-/* 进入 27px 范围（hover 命中外环）即原地平滑放大 1.35×：靠近即可感知"可点"，
-   无需精确落点；移出按基础规则同曲线平滑缩回（transform-origin 居中，圆心不动） */
+/* 进入 27px 范围即原地长大 12px（≈1.35×）：靠近即可感知"可点"，圆心不动、无滞回 */
 .wf-canvas .react-flow__handle:hover,
 .wf-canvas .react-flow__handle.connectingto {
   background: var(--wf-kind, var(--color-accent));
-  transform: scale(1.35);
+  width: 12px;
+  height: 12px;
 }
 .wf-canvas .react-flow__handle.valid {
   border-color: var(--color-success);
