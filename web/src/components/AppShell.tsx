@@ -364,6 +364,24 @@ export default function AppShell() {
     return unbind;
   }, []);
 
+  // 桥接「未连接 → 已连接」跳变时补拉：挂载时的 agent.list / agent.running.list
+  // 若早于桥接就绪会静默失败（名称缓存空 → 导航行单点状态点永不显示），连接成功即重试
+  const wasOnline = useRef(online);
+  useEffect(() => {
+    const transitioned = wasOnline.current === false && online === true;
+    wasOnline.current = online;
+    if (!transitioned) return;
+    void refreshAgentNameCache();
+    void sendCommand("agent.running.list", {})
+      .then((r) => {
+        const running = (r?.running ?? []) as Array<{ agent_id?: string }>;
+        useAgentStatusStore.getState().setSeededRunning(
+          running.map((x) => String(x.agent_id ?? "")).filter(Boolean),
+        );
+      })
+      .catch(() => {});
+  }, [online]);
+
   // 子窗口「主窗口打开」入口（window.navigate，后端已把主窗提前）：导航到目标路由，
   // 走 confirmLeaveWorkflow 守卫（主窗正在编辑工作流画布时先确认）
   useEffect(() => {

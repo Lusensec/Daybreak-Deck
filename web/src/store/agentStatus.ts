@@ -166,8 +166,10 @@ export function getAgentStatusSnapshot() {
 /** agent 名称缓存（模块级）：agent.list 拉一次，供 toast 文案与菜单行 label→agentId 映射 */
 const agentNameCache = new Map<string, string>();
 
-/** 拉 agent.list 缓存名称；失败静默（名称缺省时 toast 文案降级为「Agent 任务完成/失败」） */
-export async function refreshAgentNameCache(): Promise<void> {
+/** 拉 agent.list 缓存名称；失败静默（名称缺省时 toast 文案降级为「Agent 任务完成/失败」）。
+ *  失败自动延迟重试（1.5s / 3s，最多 2 次）：窗口挂载时桥接常未连上，
+ *  无重试则缓存永久为空 → 所有按名称映射的状态点（导航行单点等）永不显示 */
+export async function refreshAgentNameCache(attempt = 0): Promise<void> {
   try {
     const r = await sendCommand("agent.list", {});
     const agents = (r?.agents ?? []) as Array<{ id?: string; name?: string }>;
@@ -178,7 +180,12 @@ export async function refreshAgentNameCache(): Promise<void> {
     agentNameCache.clear();
     for (const [k, v] of map) agentNameCache.set(k, v);
     bumpAgentNamesVersion();
-  } catch { /* RPC 未注册/桥接未就绪：保持旧缓存，首调无缓存则继续缺省文案 */ }
+  } catch {
+    /* 桥接未就绪/命令未注册：保持旧缓存 */
+    if (attempt < 2) {
+      setTimeout(() => { void refreshAgentNameCache(attempt + 1); }, 1500 * (attempt + 1));
+    }
+  }
 }
 
 /** 取 agent 显示名（无缓存返回空串，调用方自行降级） */

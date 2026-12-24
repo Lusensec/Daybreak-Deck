@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.35"
+APP_VERSION = "3.2.36"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.36":
+"""
+导航行 Agent 状态点「映射不到/缓存空」根治（点不显示的剩余原因全部修掉）：
+1、agent.list 名称缓存失败自动延迟重试（1.5s/3s 各一次）：窗口挂载早于桥接连接时不再"一次失败缓存永久为空"——此前该场景下所有按名称映射的状态点（导航行单点/菜单下拉行点）永不显示，而不依赖名称的侧栏聚合点照常亮，与"聚合点有、单点无"现象完全吻合
+2、AppShell 桥接「未连接→已连接」跳变时补拉 agent.list + agent.running.list：重连后名称映射与在途黄点种子即时恢复，无需重启窗口
+""",
     "v3.2.35":
 """
 顶部导航行 Agent 状态点补全（导航按钮名称前精准定位单个 Agent）：
