@@ -2005,3 +2005,313 @@ def test_run_agent_node_unbound_still_run_agent(iso_root, monkeypatch):
         node, {"prompt": "节点任务"}, run, 60.0, threading.Event())
     assert result["content"] == "ok"
     assert called == {"chat": 0, "run": 1}
+
+
+# ---- IF 回跳边（do-while 区域重跑） ----
+
+def _if_loopback_wf() -> dict:
+    """start → A(delay) → IF；IF true 口回跳 A（回跳边），false 口 → end。"""
+    return _wf(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f"},
+         {"id": "e3", "source": "f", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f", "target": "e", "sourceHandle": "false"}])
+
+
+def test_validate_loopback_legal(iso_root):
+    """① 合法 IF 回跳（start→A→IF，IF true→A，IF false→end）validate_workflow 无错。"""
+    errors = ws.validate_workflow(_if_loopback_wf())
+    assert errors == [], errors
+
+
+def test_validate_non_if_cycle(iso_root):
+    """② 非 IF 源成环 → 仍报「工作流存在环」。"""
+    wf = _wf(
+        [_node("s", "start"), _node("a"), _node("b"), _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "b"},
+         {"id": "e3", "source": "b", "target": "a"}])
+    errors = ws.validate_workflow(wf)
+    assert any("工作流存在环" in e for e in errors), errors
+
+
+def test_validate_loopback_region_has_loop(iso_root):
+    """③ 回跳区域含 loop 容器节点 → 报区域错误。"""
+    wf = _wf(
+        [_node("s", "start"),
+         _node("l", "loop", loop_type="count", count=1, max_iterations=1,
+               body={"nodes": [_node("lc", "delay", seconds=0.01)], "edges": []}),
+         _node("f", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "l"},
+         {"id": "e2", "source": "l", "target": "f"},
+         {"id": "e3", "source": "f", "target": "l", "sourceHandle": "true"},
+         {"id": "e4", "source": "f", "target": "e", "sourceHandle": "false"}])
+    errors = ws.validate_workflow(wf)
+    assert any("内含容器节点" in e for e in errors), errors
+
+
+def test_validate_loopback_two_edges_same_region(iso_root):
+    """④ 同区域两条回跳边 → 报错。"""
+    wf = _wf(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f1", "if", left="", operator="empty"),
+         _node("f2", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f1"},
+         {"id": "e3", "source": "f1", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f1", "target": "f2", "sourceHandle": "false"},
+         {"id": "e5", "source": "f2", "target": "a", "sourceHandle": "true"},
+         {"id": "e6", "source": "f2", "target": "e", "sourceHandle": "false"}])
+    errors = ws.validate_workflow(wf)
+    assert any("第二条回跳边" in e for e in errors), errors
+
+
+def test_validate_forward_cycle_no_loopback(iso_root):
+    """⑤ 前向边成环（无 IF 回跳）→ 报「工作流存在环」。"""
+    wf = _wf(
+        [_node("s", "start"), _node("a"), _node("b"), _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "b"},
+         {"id": "e3", "source": "b", "target": "a"},
+         {"id": "e4", "source": "b", "target": "e"}])
+    errors = ws.validate_workflow(wf)
+    assert any("工作流存在环" in e for e in errors), errors
+
+
+def _if_node_count(monkeypatch) -> dict:
+    """monkeypatch _execute_node，记录每个节点 id 的调用次数，返回可控输出。"""
+    call_counts: dict[str, int] = {}
+    outputs: dict[str, dict] = {}
+
+    def fake_execute_node(node, data, run, emit=None):
+        nid = str(node.get("id") or "")
+        ntype = str(node.get("type") or "")
+        call_counts[nid] = call_counts.get(nid, 0) + 1
+        if ntype == "if":
+            out = outputs.get(nid)
+            if out is not None:
+                branch = out.get("branch", "false")
+                run.setdefault("branches", {})[nid] = branch
+                return {"result": branch == "true", "branch": branch}
+            # 默认按条件实时评估
+            op = str(data.get("operator") or "==")
+            left = ws._if_operand(data.get("left"), run["variables"])
+            right = ws._if_operand(data.get("right"), run["variables"])
+            result = ws._compare(left, op, right)
+            branch = "true" if result else "false"
+            run.setdefault("branches", {})[nid] = branch
+            return {"result": result, "branch": branch}
+        return {}
+
+    monkeypatch.setattr(ws, "_execute_node", fake_execute_node)
+    return {"counts": call_counts, "outputs": outputs}
+
+
+def test_run_loopback_succeeds_after_retries(iso_root, monkeypatch):
+    """① 条件前 2 轮回跳、第 3 轮命中对偶 → 区域节点执行 3 次、run success、
+    branches[if]=='false'、日志含「区域重跑第 1/5 轮」「区域重跑第 2/5 轮」。"""
+    wf = _persist(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f", "if", left="${a}", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f"},
+         {"id": "e3", "source": "f", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f", "target": "e", "sourceHandle": "false"}])
+    # 前 2 次 a 返回 {}（empty → true 分支回跳），第 3 次返回 "x"（非 empty → false 分支）
+    state = {"calls": 0}
+    counts: dict[str, int] = {}
+
+    def fake_execute_node(node, data, run, emit=None):
+        nid = str(node.get("id") or "")
+        ntype = str(node.get("type") or "")
+        counts[nid] = counts.get(nid, 0) + 1
+        if ntype == "if":
+            op = str(data.get("operator") or "==")
+            left = ws._if_operand(data.get("left"), run["variables"])
+            right = ws._if_operand(data.get("right"), run["variables"])
+            result = ws._compare(left, op, right)
+            branch = "true" if result else "false"
+            run.setdefault("branches", {})[nid] = branch
+            return {"result": result, "branch": branch}
+        if nid == "a":
+            state["calls"] += 1
+            return "x" if state["calls"] >= 3 else ""
+        return {}
+
+    monkeypatch.setattr(ws, "_execute_node", fake_execute_node)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success", (run["status"], run["nodes"])
+    assert run["branches"]["f"] == "false", run["branches"]
+    f_logs = " | ".join(run["nodes"]["f"]["logs"])
+    assert "区域重跑第 1/5 轮" in f_logs, f_logs
+    assert "区域重跑第 2/5 轮" in f_logs, f_logs
+    # 区域节点 a 执行 3 次（主循环 1 次 + 2 轮回跳各 1 次）
+    assert counts.get("a") == 3, counts
+    # IF 节点执行 3 次
+    assert counts.get("f") == 3, counts
+
+
+def test_run_loopback_max_retries_exceeded(iso_root, monkeypatch):
+    """② 恒真 + max_retries=2 → 强制对偶分支、日志含「已达最大重试 2 次」、
+    run success 且「否」下游链路执行。"""
+    wf = _persist(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f", "if", left="", operator="empty", max_retries=2),
+         _node("no", "delay", seconds=0.01),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f"},
+         {"id": "e3", "source": "f", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f", "target": "no", "sourceHandle": "false"},
+         {"id": "e5", "source": "no", "target": "e"}])
+
+    counts: dict[str, int] = {}
+
+    def fake_execute_node(node, data, run, emit=None):
+        nid = str(node.get("id") or "")
+        ntype = str(node.get("type") or "")
+        counts[nid] = counts.get(nid, 0) + 1
+        if ntype == "if":
+            # 条件恒真（empty 检查 "" 恒为空 → true）
+            run.setdefault("branches", {})[nid] = "true"
+            return {"result": True, "branch": "true"}
+        return {}
+
+    monkeypatch.setattr(ws, "_execute_node", fake_execute_node)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success", (run["status"], run["nodes"])
+    # 最终 branches 被强制为 "false"（对偶）
+    assert run["branches"]["f"] == "false", run["branches"]
+    f_logs = " | ".join(run["nodes"]["f"]["logs"])
+    assert "已达最大重试 2 次" in f_logs, f_logs
+    # 「否」下游节点 no 执行了
+    assert run["nodes"]["no"]["status"] == "success", run["nodes"]["no"]
+    # IF 执行了 max_retries + 1 = 3 次（主循环 1 + 2 轮回跳）
+    assert counts.get("f") == 3, counts
+
+
+def test_run_loopback_total_cap_exceeded(iso_root, monkeypatch):
+    """③ monkeypatch _IF_LOOPBACK_RUN_CAP 为 2 → IF failed（NODE_LOOP_LIMIT）、run failed。"""
+    wf = _persist(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f"},
+         {"id": "e3", "source": "f", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f", "target": "e", "sourceHandle": "false"}])
+
+    monkeypatch.setattr(ws, "_IF_LOOPBACK_RUN_CAP", 2)
+
+    def fake_execute_node(node, data, run, emit=None):
+        nid = str(node.get("id") or "")
+        ntype = str(node.get("type") or "")
+        if ntype == "if":
+            run.setdefault("branches", {})[nid] = "true"
+            return {"result": True, "branch": "true"}
+        return {}
+
+    monkeypatch.setattr(ws, "_execute_node", fake_execute_node)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed", run["status"]
+    f_rec = run["nodes"]["f"]
+    assert f_rec["status"] == "failed"
+    assert f_rec["error"]["code"] == "NODE_LOOP_LIMIT"
+
+
+def test_run_loopback_cancelled(iso_root, monkeypatch):
+    """④ 重跑中 cancel_event 置位 → run cancelled。"""
+    wf = _persist(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f", "if", left="", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f"},
+         {"id": "e3", "source": "f", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f", "target": "e", "sourceHandle": "false"}])
+
+    cancelled_once = {"done": False}
+
+    def fake_execute_node(node, data, run, emit=None):
+        nid = str(node.get("id") or "")
+        ntype = str(node.get("type") or "")
+        if ntype == "if":
+            if not cancelled_once["done"]:
+                # 第一次 IF 执行时置位取消
+                cancelled_once["done"] = True
+                run["cancel_event"].set()
+            run.setdefault("branches", {})[nid] = "true"
+            return {"result": True, "branch": "true"}
+        return {}
+
+    monkeypatch.setattr(ws, "_execute_node", fake_execute_node)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "cancelled", run["status"]
+
+
+def test_run_loopback_region_failure(iso_root, monkeypatch):
+    """⑤ 区域内节点第 2 轮失败（无 error 节点）→ run failed 且不再重跑。"""
+    wf = _persist(
+        [_node("s", "start"),
+         _node("a", "delay", seconds=0.01),
+         _node("f", "if", left="${a}", operator="empty"),
+         _node("e", "end")],
+        [{"id": "e1", "source": "s", "target": "a"},
+         {"id": "e2", "source": "a", "target": "f"},
+         {"id": "e3", "source": "f", "target": "a", "sourceHandle": "true"},
+         {"id": "e4", "source": "f", "target": "e", "sourceHandle": "false"}])
+
+    a_calls = {"n": 0}
+
+    def fake_execute_node(node, data, run, emit=None):
+        nid = str(node.get("id") or "")
+        ntype = str(node.get("type") or "")
+        if ntype == "if":
+            # 第一次 IF（主循环）→ true（触发回跳）；区域重跑中 IF → false（结束）
+            if a_calls["n"] == 0:
+                run.setdefault("branches", {})[nid] = "true"
+                return {"result": True, "branch": "true"}
+            run.setdefault("branches", {})[nid] = "false"
+            return {"result": False, "branch": "false"}
+        # 节点 a：第 1 次成功，第 2 次（区域重跑）失败
+        a_calls["n"] += 1
+        if a_calls["n"] == 2:
+            raise ws.WorkflowError("NODE_FAILED", "节点 a 区域重跑失败")
+        return {}
+
+    monkeypatch.setattr(ws, "_execute_node", fake_execute_node)
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed", run["status"]
+    assert run["nodes"]["a"]["status"] == "failed", run["nodes"]["a"]
+    assert run["nodes"]["a"]["error"]["code"] == "NODE_FAILED"
+
+
+def test_loop_body_cycle_still_rejected(iso_root):
+    """⑥ 容器 body（loop 的 data.body）成环仍被拒绝（现状回归）。"""
+    body = {
+        "nodes": [_node("lc1", "delay", seconds=0.01), _node("lc2", "delay", seconds=0.01)],
+        "edges": [
+            {"id": "be1", "source": "lc1", "target": "lc2"},
+            {"id": "be2", "source": "lc2", "target": "lc1"},
+        ],
+    }
+    wf = _persist(
+        [_node("s", "start"),
+         _node("l", "loop", loop_type="count", count=1, max_iterations=1, body=body),
+         _node("e", "end")],
+        _chain("s", "l", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    assert run["nodes"]["l"]["error"]["code"] in ("SUBFLOW_FAILED", "WORKFLOW_INVALID")

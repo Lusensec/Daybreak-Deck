@@ -136,7 +136,8 @@ export const NODE_SCHEMA: NodeSchemaItem[] = [
     defaultData: {
       "left": "",
       "operator": "==",
-      "right": ""
+      "right": "",
+      "max_retries": 5
     },
   },
   {

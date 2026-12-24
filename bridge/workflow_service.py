@@ -808,27 +808,85 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
         elif dst not in known:
             errors.append(f"边 {label} 的终点节点不存在：{dst}")
 
-    # 无环（Kahn），仅统计两端都存在的边
+    # 环校验：剔除 IF 回跳边后跑 Kahn，剩余仍成环则报错
+    lb_edges = _loopback_edges(workflow)
+    # 收集回跳边详情（源/目标/label/edge dict），供区域合法性检查
+    lb_details: list[tuple[str, str, str, dict]] = []  # (src, dst, key, e)
+    adj_no_lb: dict[str, list[str]] = {nid: [] for nid in ids}
     indeg = {nid: 0 for nid in ids}
-    adj: dict[str, list[str]] = {nid: [] for nid in ids}
-    for e in raw_edges:
+    for i, e in enumerate(raw_edges):
         if not isinstance(e, dict):
             continue
         src, dst = e.get("source"), e.get("target")
         if src in known and dst in known:
-            adj[src].append(dst)
-            indeg[dst] += 1
+            key = _loopback_edge_key(e, i)
+            if key in lb_edges:
+                lb_details.append((str(src), str(dst), key, e))
+            else:
+                adj_no_lb[src].append(dst)
+                indeg[dst] += 1
+    # Kahn on DAG (剔除回跳边)
     queue = [nid for nid in ids if indeg[nid] == 0]
     visited = 0
     while queue:
         cur = queue.pop()
         visited += 1
-        for nxt in adj[cur]:
+        for nxt in adj_no_lb[cur]:
             indeg[nxt] -= 1
             if indeg[nxt] == 0:
                 queue.append(nxt)
     if visited < len(known):
         errors.append("工作流存在环，无法按拓扑顺序执行")
+    # 回跳区域合法性检查
+    if not any("工作流存在环" in e for e in errors):
+        # 区域 = 在 DAG（剔除全部回跳边）上，前向闭包(T) ∩ 反向闭包(IF)，含 T 与 IF
+        # T = lb 目标（边 dst），IF = lb 源（边 src）
+        # 逆向邻接表（全局只算一次）
+        rev_adj: dict[str, list[str]] = {nid: [] for nid in ids}
+        for s2, ds in adj_no_lb.items():
+            for d2 in ds:
+                rev_adj[d2].append(s2)
+        for src, dst, key, e in lb_details:
+            # 前向闭包：从 T(dst) 沿 DAG 可到达（含 dst）
+            seen_fwd: set[str] = set()
+            dq = [dst]
+            while dq:
+                cur = dq.pop()
+                seen_fwd.add(cur)
+                for nxt in adj_no_lb.get(cur, []):
+                    if nxt not in seen_fwd:
+                        dq.append(nxt)
+            # 反向闭包：从 IF(src) 逆 DAG 可到达（含 src）
+            seen_rev: set[str] = set()
+            dq2 = [src]
+            while dq2:
+                cur2 = dq2.pop()
+                seen_rev.add(cur2)
+                for p in rev_adj.get(cur2, []):
+                    if p not in seen_rev:
+                        dq2.append(p)
+            region = seen_fwd & seen_rev
+            region.add(src)
+            region.add(dst)
+            # (a) 区域内有容器节点
+            for nid in sorted(region):
+                ntype = str(next((n.get("type") for n in raw_nodes
+                                   if isinstance(n, dict) and n.get("id") == nid), ""))
+                if ntype in ("loop", "batch", "async_task"):
+                    label = e.get("id") or (next((i2 + 1 for i2, e2 in enumerate(raw_edges)
+                                                   if isinstance(e2, dict) and _loopback_edge_key(e2, i2) == key), key))
+                    errors.append(f"IF 回跳区域（边 {label}）内含容器节点 {nid}，暂不支持")
+                    break
+            # (b) 区域内存在另一条回跳边（端点落在区域内）
+            if not any("内含容器节点" in err for err in errors):
+                for src2, dst2, key2, e2 in lb_details:
+                    if key2 == key:
+                        continue
+                    if src2 in region or dst2 in region:
+                        label2 = e2.get("id") or (next((i3 + 1 for i3, e3 in enumerate(raw_edges)
+                                                         if isinstance(e3, dict) and _loopback_edge_key(e3, i3) == key2), key2))
+                        errors.append(f"IF 回跳区域内不允许第二条回跳边（边 {label2}）")
+                        break
 
     # 运行前校验只针对从开始节点可达的节点：画布上未连线的孤立节点不会执行，
     # 其必填项缺失不应阻断整条流程（与 _execute_run 的跳过逻辑保持一致）。
@@ -1002,6 +1060,9 @@ _MAX_RUNS = 200
 _MAX_LOOP_ITERATIONS = 10000
 _MAX_BATCH_ITEMS = 10000
 _MAX_BATCH_CONCURRENCY = 16
+_IF_MAX_RETRIES_DEFAULT = 5
+_IF_MAX_RETRIES_CAP = 50
+_IF_LOOPBACK_RUN_CAP = 200
 _SECRET_KEYS = {
     "api_key", "apikey", "authorization", "token", "password", "secret",
     "cookie", "set-cookie", "x-api-key", "proxy-authorization",
@@ -2825,15 +2886,19 @@ def _execute_node(node: dict, data: dict, run: dict, emit=None):
 
 
 def _topo_order(workflow: dict) -> list[str]:
-    """Kahn 拓扑排序（保持节点声明顺序，结果稳定）。"""
+    """Kahn 拓扑排序（保持节点声明顺序，结果稳定），剔除 IF 回跳边。"""
     nodes = [n for n in (workflow.get("nodes") or [])
              if isinstance(n, dict) and isinstance(n.get("id"), str)]
     ids = [n["id"] for n in nodes]
+    lb_edges = _loopback_edges(workflow)
     indeg = {nid: 0 for nid in ids}
     adj: dict[str, list[str]] = {nid: [] for nid in ids}
-    for e in workflow.get("edges") or []:
+    for i, e in enumerate(workflow.get("edges") or []):
         if not isinstance(e, dict):
             continue
+        key = _loopback_edge_key(e, i)
+        if key in lb_edges:
+            continue  # 剔除回跳边
         src, dst = e.get("source"), e.get("target")
         if src in adj and dst in indeg:
             adj[src].append(dst)
@@ -2850,6 +2915,72 @@ def _topo_order(workflow: dict) -> list[str]:
     if len(out) != len(ids):
         raise WorkflowError("WORKFLOW_INVALID", "工作流存在环，无法按拓扑顺序执行")
     return out
+
+
+def _loopback_edge_key(e: dict, i: int) -> str:
+    """边身份：有 id 用 id，无 id 回退到 'pos:{i}'（下标），全仓库统一此规则。"""
+    eid = e.get("id")
+    return str(eid) if isinstance(eid, str) and eid else f"pos:{i}"
+
+
+def _loopback_edges(workflow: dict) -> set[str]:
+    """返回回跳边身份集合（边身份 = _loopback_edge_key）。
+
+    回跳边定义：源节点 type == "if" 且删去该边后 target 可达 source（即在原图中形成环）。
+    子画布（容器 body）不参与此计算——子画布仍维持「禁止成环」的现有行为。
+    """
+    nodes = [n for n in (workflow.get("nodes") or [])
+             if isinstance(n, dict) and isinstance(n.get("id"), str)]
+    ids = {n["id"] for n in nodes}
+    types = {n["id"]: str(n.get("type") or "") for n in nodes}
+    raw_edges = workflow.get("edges") or []
+    # 邻接表（全部边，用于 BFS 可达性判断）
+    adj: dict[str, list[str]] = {nid: [] for nid in ids}
+    for e in raw_edges:
+        if not isinstance(e, dict):
+            continue
+        src, dst = e.get("source"), e.get("target")
+        if src in ids and dst in ids:
+            adj[src].append(dst)
+    # 预计算每条边剔除后的邻接表增量：对每条候选回跳边，在剔除该边的图中 BFS 判断 target→source 是否可达
+    result: set[str] = set()
+    for i, e in enumerate(raw_edges):
+        if not isinstance(e, dict):
+            continue
+        src, dst = e.get("source"), e.get("target")
+        if not isinstance(src, str) or not isinstance(dst, str):
+            continue
+        if src not in ids or dst not in ids:
+            continue
+        # 源节点必须是 if
+        if types.get(src) != "if":
+            continue
+        key = _loopback_edge_key(e, i)
+        # 在剔除本边后的图上，判断 dst 是否能到达 src
+        # BFS：从 dst 出发，沿 adj 但跳过本边（src→dst）
+        if dst not in adj:
+            continue
+        from collections import deque
+        visited: set[str] = set()
+        dq: deque[str] = deque()
+        dq.append(dst)
+        visited.add(dst)
+        found = False
+        while dq:
+            cur = dq.popleft()
+            if cur == src:
+                found = True
+                break
+            for nxt in adj.get(cur, []):
+                # 跳过本边（cur == src 且 nxt == dst）
+                if cur == src and nxt == dst:
+                    continue
+                if nxt not in visited:
+                    visited.add(nxt)
+                    dq.append(nxt)
+        if found:
+            result.add(key)
+    return result
 
 
 def _reachable_from_starts(workflow: dict) -> set[str] | None:
@@ -2909,12 +3040,17 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
     nodes_by_id = {n["id"]: n for n in (workflow.get("nodes") or [])
                    if isinstance(n, dict) and isinstance(n.get("id"), str)}
     reachable = _reachable_from_starts(workflow)
+    # 预计算回跳边集合，preds 剔除回跳边（回跳边由区域重跑驱动，不参与上游门控）
+    lb_edges_set = _loopback_edges(workflow)
     preds: dict[str, list[tuple[str, str]]] = {nid: [] for nid in order}
-    for e in workflow.get("edges") or []:
-        if isinstance(e, dict):
-            src, dst = e.get("source"), e.get("target")
-            if src in preds and dst in preds:
-                preds[dst].append((src, str(e.get("sourceHandle") or "")))
+    for i, e in enumerate(workflow.get("edges") or []):
+        if not isinstance(e, dict):
+            continue
+        if _loopback_edge_key(e, i) in lb_edges_set:
+            continue
+        src, dst = e.get("source"), e.get("target")
+        if src in preds and dst in preds:
+            preds[dst].append((src, str(e.get("sourceHandle") or "")))
 
     error_nodes = {
         nid for nid in order
@@ -2949,100 +3085,229 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
         "total": len(order),
     })
 
+    # --- 回跳边预计算 ---
+    lb_edges = _loopback_edges(workflow)
+    # 收集每个带回跳边的 IF 节点的 lb 信息
+    lb_info: dict[str, dict] = {}  # if_nid -> {target, handle, region, max_retries}
+    lb_used: dict[str, int] = {}  # if_nid -> used 计数
+    lb_total: int = 0  # 全局回跳执行次数
+    order_set = set(order)
+    if lb_edges:
+        # 剔除回跳边后的 DAG 邻接表（正向 + 逆向）
+        adj_no_lb: dict[str, list[str]] = {nid: [] for nid in order}
+        rev_no_lb: dict[str, list[str]] = {nid: [] for nid in order}
+        for i2, e2 in enumerate(workflow.get("edges") or []):
+            if not isinstance(e2, dict):
+                continue
+            if _loopback_edge_key(e2, i2) in lb_edges:
+                continue
+            s2, d2 = e2.get("source"), e2.get("target")
+            if s2 in order_set and d2 in order_set:
+                adj_no_lb.setdefault(s2, []).append(d2)
+                rev_no_lb.setdefault(d2, []).append(s2)
+        for i, e in enumerate(workflow.get("edges") or []):
+            if not isinstance(e, dict):
+                continue
+            key = _loopback_edge_key(e, i)
+            if key not in lb_edges:
+                continue
+            src, dst = e.get("source"), e.get("target")
+            if not isinstance(src, str) or not isinstance(dst, str):
+                continue
+            if src not in order_set or dst not in order_set:
+                continue
+            # handle：回跳分支 handle（即 sourceHandle，空值按 "true" 归一）
+            handle = str(e.get("sourceHandle") or "true")
+            # region：在 DAG（剔除回跳边）上，前向闭包(T=dst) ∩ 反向闭包(IF=src)，含 dst 与 src
+            fwd: set[str] = set()
+            dq = [dst]
+            while dq:
+                cur = dq.pop()
+                for nxt in adj_no_lb.get(cur, []):
+                    if nxt not in fwd:
+                        fwd.add(nxt)
+                        dq.append(nxt)
+            rev_seen: set[str] = set()
+            dq2 = [src]
+            while dq2:
+                cur2 = dq2.pop()
+                rev_seen.add(cur2)
+                for p in rev_no_lb.get(cur2, []):
+                    if p not in rev_seen:
+                        rev_seen.add(p)
+                        dq2.append(p)
+            region_set = (fwd | {dst}) & (rev_seen | {src})
+            # region 序：按 order 相对序
+            region = [nid for nid in order if nid in region_set]
+            # max_retries
+            raw_data = nodes_by_id.get(src, {}).get("data")
+            data = raw_data if isinstance(raw_data, dict) else {}
+            try:
+                max_retries = max(1, min(int(data.get("max_retries") or _IF_MAX_RETRIES_DEFAULT),
+                                         _IF_MAX_RETRIES_CAP))
+            except (ValueError, TypeError):
+                max_retries = _IF_MAX_RETRIES_DEFAULT
+            lb_info[src] = {
+                "target": dst,
+                "handle": handle,
+                "region": region,
+                "max_retries": max_retries,
+            }
+            lb_used[src] = 0
+
     failed = False
     cancelled = False
-    stop_index = len(order)
-    for idx, nid in enumerate(order):
-        rec = run["nodes"][nid]
-        if run["cancel_event"].is_set():
-            cancelled = True
-        if cancelled:
-            rec["status"] = "skipped"
-            rec["logs"].append("运行已取消，跳过")
-            _emit_node(emit, run, rec)
-            continue
-        # 未从任何开始节点可达的孤立节点不执行（画布上未连线）
-        if reachable is not None and nid not in reachable:
-            rec["status"] = "skipped"
-            rec["logs"].append("未连接到开始节点，跳过")
-            _emit_node(emit, run, rec)
-            continue
-        incoming = preds.get(nid, [])
-        dst_is_error = nid in error_nodes
-        if incoming and not any(_edge_active(src, h, dst_is_error) for src, h in incoming):
-            rec["status"] = "skipped"
-            rec["logs"].append("上游分支未命中，跳过")
-            _emit_node(emit, run, rec)
-            continue
 
-        node = nodes_by_id[nid]
-        rec["status"] = "running"
-        rec["started_at"] = _now()
-        rec["finished_at"] = None
-        if str(node.get("type") or "") == "agent":
-            from . import agent_service
-            rec["log_path"] = agent_service.display_log_path(
-                agent_service.default_log_path(
-                    str(run.get("workflow_id") or ""),
-                    str(run.get("run_id") or ""), nid))
-        rec["logs"].append("节点开始执行")
-        _emit_node(emit, run, rec)
-        try:
-            raw_data = node.get("data") if isinstance(node.get("data"), dict) else {}
-            ntype = str(node.get("type") or "")
-            # 容器节点的子画布保留到子运行中再插值（循环项/批处理项此时还不存在）
-            if ntype in ("loop", "batch", "async_task") and isinstance(raw_data.get("body"), dict):
-                data = _interpolate(
-                    {k: v for k, v in raw_data.items() if k != "body"}, run["variables"])
-                data["body"] = copy.deepcopy(raw_data["body"])
-            elif ntype in ("code", "browser_js"):
-                # 代码/脚本允许出现 JS 模板 `${name}`：未知变量保持原样，已知变量照常插值
-                data = _interpolate(raw_data, run["variables"], strict=False)
-            elif ntype in ("if", "end", "workflow"):
-                # 选择器/结束/工作流节点需要原始类型，交给节点内部解析（支持混合文本插值）
-                data = copy.deepcopy(raw_data)
-            else:
-                data = _interpolate(raw_data, run["variables"])
-            # _debug_input 保留未脱敏的已解析输入，仅供节点级重跑；不进入快照
-            rec["_debug_input"] = copy.deepcopy(data)
-            rec["input"] = _mask_secrets(copy.deepcopy(data))
-            output = _execute_node(node, data, run, emit)
-            rec["output"] = output
-            rec["artifacts"] = _archive_node_artifacts(run, rec, output)
-            rec["status"] = "success"
-            rec["logs"].append("节点执行成功")
-            with run["lock"]:
-                run["variables"][nid] = output
-        except WorkflowError as e:
-            if e.code == "NODE_CANCELLED" or run["cancel_event"].is_set():
-                rec["status"] = "cancelled"
-                rec["error"] = {"code": "NODE_CANCELLED",
-                                "message": e.message or "节点已取消"}
-                rec["logs"].append(f"节点已取消：{e.code} {e.message}")
+    def _execute_node_seq(seq: list[str], is_region: bool = False) -> tuple[bool, bool, int]:
+        """在任意拓扑序节点列表上运行主执行体，返回 (failed, cancelled, stop_index)。
+
+        is_region=True 时为区域重跑：跳过孤立节点检查（区域内节点必定可达），
+        日志追加「区域重跑第 k/N 轮」，语义与主循环一致。
+        """
+        nonlocal failed, cancelled, lb_total
+        stop_index = len(seq)
+        for idx, nid in enumerate(seq):
+            rec = run["nodes"][nid]
+            if run["cancel_event"].is_set():
                 cancelled = True
-                run["cancel_event"].set()
-            else:
+            if cancelled:
+                rec["status"] = "skipped"
+                rec["logs"].append("运行已取消，跳过")
+                _emit_node(emit, run, rec)
+                continue
+            # 未从任何开始节点可达的孤立节点不执行（画布上未连线）
+            if not is_region and reachable is not None and nid not in reachable:
+                rec["status"] = "skipped"
+                rec["logs"].append("未连接到开始节点，跳过")
+                _emit_node(emit, run, rec)
+                continue
+            incoming = preds.get(nid, [])
+            dst_is_error = nid in error_nodes
+            if incoming and not any(_edge_active(src2, h, dst_is_error) for src2, h in incoming):
+                rec["status"] = "skipped"
+                rec["logs"].append("上游分支未命中，跳过")
+                _emit_node(emit, run, rec)
+                continue
+
+            node = nodes_by_id[nid]
+            rec["status"] = "running"
+            rec["started_at"] = _now()
+            rec["finished_at"] = None
+            if str(node.get("type") or "") == "agent":
+                from . import agent_service
+                rec["log_path"] = agent_service.display_log_path(
+                    agent_service.default_log_path(
+                        str(run.get("workflow_id") or ""),
+                        str(run.get("run_id") or ""), nid))
+            rec["logs"].append("节点开始执行")
+            _emit_node(emit, run, rec)
+            try:
+                raw_data = node.get("data") if isinstance(node.get("data"), dict) else {}
+                ntype = str(node.get("type") or "")
+                # 容器节点的子画布保留到子运行中再插值（循环项/批处理项此时还不存在）
+                if ntype in ("loop", "batch", "async_task") and isinstance(raw_data.get("body"), dict):
+                    data = _interpolate(
+                        {k: v for k, v in raw_data.items() if k != "body"}, run["variables"])
+                    data["body"] = copy.deepcopy(raw_data["body"])
+                elif ntype in ("code", "browser_js"):
+                    # 代码/脚本允许出现 JS 模板 `${name}`：未知变量保持原样，已知变量照常插值
+                    data = _interpolate(raw_data, run["variables"], strict=False)
+                elif ntype in ("if", "end", "workflow"):
+                    # 选择器/结束/工作流节点需要原始类型，交给节点内部解析（支持混合文本插值）
+                    data = copy.deepcopy(raw_data)
+                else:
+                    data = _interpolate(raw_data, run["variables"])
+                # _debug_input 保留未脱敏的已解析输入，仅供节点级重跑；不进入快照
+                rec["_debug_input"] = copy.deepcopy(data)
+                rec["input"] = _mask_secrets(copy.deepcopy(data))
+                output = _execute_node(node, data, run, emit)
+                rec["output"] = output
+                rec["artifacts"] = _archive_node_artifacts(run, rec, output)
+                rec["status"] = "success"
+                rec["logs"].append("节点执行成功")
+                with run["lock"]:
+                    run["variables"][nid] = output
+                # 回跳 IF 执行后检查
+                lb = lb_info.get(nid)
+                if lb:
+                    branch = (run.get("branches") or {}).get(nid)
+                    if branch == lb["handle"]:
+                        lb_total += 1
+                        used = lb_used.get(nid, 0)
+                        max_r = lb["max_retries"]
+                        # (a) 全局上限
+                        if lb_total >= _IF_LOOPBACK_RUN_CAP:
+                            rec["status"] = "failed"
+                            rec["error"] = {
+                                "code": "NODE_LOOP_LIMIT",
+                                "message": "回跳次数超过运行上限",
+                            }
+                            rec["logs"].append(f"回跳次数超过运行上限 {_IF_LOOPBACK_RUN_CAP}")
+                            failed = True
+                            rec["finished_at"] = _now()
+                            _emit_node(emit, run, rec)
+                            stop_index = idx + 1
+                            return failed, cancelled, idx + 1
+                        # (b) 单 IF 重试上限
+                        if used >= max_r:
+                            opp = "false" if lb["handle"] == "true" else "true"
+                            run.setdefault("branches", {})[nid] = opp
+                            rec["logs"].append(
+                                f"已达最大重试 {max_r} 次，按『{'否' if opp == 'false' else '是'}』分支继续")
+                            # 不再重跑，主流程继续（下游门控用强制后的分支值）
+                        else:
+                            lb_used[nid] = used + 1
+                            # (c) 区域重跑
+                            region = lb["region"]
+                            # 每次重跑给每个被重跑节点记录日志
+                            for rnid in region:
+                                rrec = run["nodes"].get(rnid)
+                                if rrec is not None:
+                                    rrec["logs"].append(
+                                        f"区域重跑第 {used + 1}/{max_r} 轮")
+                            # 执行区域（含 IF 本身）
+                            region_failed, region_cancelled, _ = _execute_node_seq(region, is_region=True)
+                            if region_cancelled:
+                                cancelled = True
+                                stop_index = idx + 1
+                                return failed, cancelled, idx + 1
+                            if region_failed:
+                                failed = True
+                                stop_index = idx + 1
+                                return failed, cancelled, idx + 1
+            except WorkflowError as e:
+                if e.code == "NODE_CANCELLED" or run["cancel_event"].is_set():
+                    rec["status"] = "cancelled"
+                    rec["error"] = {"code": "NODE_CANCELLED",
+                                    "message": e.message or "节点已取消"}
+                    rec["logs"].append(f"节点已取消：{e.code} {e.message}")
+                    cancelled = True
+                    run["cancel_event"].set()
+                else:
+                    rec["status"] = "failed"
+                    rec["error"] = {"code": e.code, "message": e.message}
+                    if getattr(e, "output", None) is not None:
+                        rec["output"] = e.output
+                    rec["logs"].append(f"节点失败：{e.code} {e.message}")
+                    failed = True
+            except Exception as e:  # noqa: BLE001 —— 任何异常都收敛为节点失败
                 rec["status"] = "failed"
-                rec["error"] = {"code": e.code, "message": e.message}
-                if getattr(e, "output", None) is not None:
-                    rec["output"] = e.output
-                rec["logs"].append(f"节点失败：{e.code} {e.message}")
+                rec["error"] = {"code": "NODE_FAILED", "message": str(e)}
+                rec["logs"].append(f"节点失败：NODE_FAILED {e}")
                 failed = True
-        except Exception as e:  # noqa: BLE001 —— 任何异常都收敛为节点失败
-            rec["status"] = "failed"
-            rec["error"] = {"code": "NODE_FAILED", "message": str(e)}
-            rec["logs"].append(f"节点失败：NODE_FAILED {e}")
-            failed = True
-        rec["finished_at"] = _now()
-        _emit_node(emit, run, rec)
-        if cancelled:
-            stop_index = idx + 1
-            break
-        # 含异常分支节点时，失败不硬停：继续扫描，让异常分支链路可被推进；
-        # 否则保持 fail-fast（首个失败即停，后续全跳过）。
-        if failed and not has_error:
-            stop_index = idx + 1
-            break
+            rec["finished_at"] = _now()
+            _emit_node(emit, run, rec)
+            if cancelled:
+                stop_index = idx + 1
+                return failed, cancelled, idx + 1
+            # 含异常分支节点时，失败不硬停：继续扫描，让异常分支链路可被推进；
+            # 否则保持 fail-fast（首个失败即停，后续全跳过）。
+            if failed and not has_error:
+                stop_index = idx + 1
+                return failed, cancelled, idx + 1
+        return failed, cancelled, stop_index
+
+    _, _, stop_index = _execute_node_seq(order)
 
     for nid in order[stop_index:]:
         rec = run["nodes"][nid]
@@ -3193,6 +3458,7 @@ def get_run_status(run_id):
                 "finished_at": run["finished_at"],
                 "nodes": {nid: _node_snapshot(rec) for nid, rec in run["nodes"].items()},
                 "variables": copy.deepcopy(run["variables"]),
+                "branches": copy.deepcopy(run.get("branches") or {}),
             }
 
 

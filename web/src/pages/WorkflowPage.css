@@ -1627,6 +1627,12 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   stroke-dasharray: 5 4;
   opacity: 0.65;
 }
+/* 回跳边（IF 分支口连回上游，do-while 回跳）：虚线 + 强调色，与普通边/幽灵线区分 */
+.wf-canvas .react-flow__edge.wf-edge--loopback .react-flow__edge-path {
+  stroke-dasharray: 7 5;
+  stroke-width: 2;
+  stroke: var(--color-warning);
+}
 /* 幽灵终点占位：小地图中隐藏（本体 1px 透明由组件内联样式负责） */
 .wf-canvas .react-flow__minimap-node.wf-ghost-terminus { fill: transparent; }
 /* 连线箭头：与线同色，选中时高亮 */

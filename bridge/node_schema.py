@@ -103,7 +103,7 @@ NODE_SCHEMA: list[dict] = [
     },
     {
         "type": "if", "label": "IF 选择器", "category": "system",
-        "default_data": {"left": "", "operator": "==", "right": ""},
+        "default_data": {"left": "", "operator": "==", "right": "", "max_retries": 5},
     },
     {
         "type": "error", "label": "异常分支", "category": "system",

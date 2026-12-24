@@ -1702,8 +1702,45 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     () => (ghostNode ? [...nodes, ghostNode] : nodes),
     [nodes, ghostNode],
   );
+  // 回跳边识别：与后端 _loopback_edges 同规则（源为 IF 且删边后 target 可达 source）
+  const loopbackEdgeIds = useMemo<Set<string>>(() => {
+    const result = new Set<string>();
+    // 建立 id → type 映射
+    const typeMap = new Map<string, string>();
+    for (const n of nodes) typeMap.set(n.id, n.type ?? "");
+    // 建立邻接表（排除每条候选边本身）
+    for (const edge of edges) {
+      if (!edge.id) continue;
+      if (typeMap.get(edge.source) !== "if") continue;
+      // 从 edge.target 出发 BFS，判断能否到达 edge.source（删去本边后）
+      const adj = new Map<string, string[]>();
+      for (const e of edges) {
+        if (e.id === edge.id) continue;
+        const arr = adj.get(e.source) ?? [];
+        arr.push(e.target);
+        adj.set(e.source, arr);
+      }
+      const visited = new Set<string>([edge.target]);
+      const queue: string[] = [edge.target];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (cur === edge.source) { result.add(edge.id); break; }
+        for (const nxt of (adj.get(cur) ?? [])) {
+          if (!visited.has(nxt)) { visited.add(nxt); queue.push(nxt); }
+        }
+      }
+    }
+    return result;
+  }, [nodes, edges]);
   const displayEdges = useMemo<FlowEdge[]>(() => {
-    if (!(ghostNode && picker?.connect)) return edges;
+    const base = edges.map((e) => {
+      // 回跳边注入虚线强调样式，普通边不受影响
+      if (loopbackEdgeIds.has(e.id)) {
+        return { ...e, className: "wf-edge--loopback" };
+      }
+      return e;
+    });
+    if (!(ghostNode && picker?.connect)) return base;
     const ghost: FlowEdge = {
       id: GHOST_EDGE_ID,
       source: picker.connect.source,
@@ -1715,8 +1752,8 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       selectable: false,
       focusable: false,
     };
-    return [...edges, ghost];
-  }, [edges, ghostNode, picker]);
+    return [...base, ghost];
+  }, [edges, ghostNode, picker, loopbackEdgeIds]);
   /** 渲染派生：nodeTypes 附加幽灵占位组件（ghostNode 存在才替换，平时引用原常量） */
   const displayNodeTypes = useMemo(
     () => (ghostNode ? { ...nodeTypes, [GHOST_TERMINUS]: GhostTerminusNode } : nodeTypes),
@@ -5217,6 +5254,21 @@ function NodeForm({ type, data, inSubflow, onChange, onEditSubflow }: {
             onChange={(v) => onChange({ operator: v })}
           />
           <TextField label="右值" value={str(data.right)} onChange={(v) => onChange({ right: v })} placeholder="比较值；字符串建议加引号" />
+          {/* 最大重试次数：仅存在回跳边（输出连回上游）时生效，非法输入回落到默认 5 并夹取 1..50 */}
+          <Field label="最大重试次数">
+            <input
+              className="wf-input"
+              type="number"
+              min={1}
+              max={50}
+              value={Number.isFinite(num(data.max_retries, 5)) ? num(data.max_retries, 5) : 5}
+              onChange={(e) => {
+                const n = Math.floor(Number(e.target.value));
+                onChange({ max_retries: Number.isFinite(n) ? Math.min(50, Math.max(1, n)) : 5 });
+              }}
+            />
+            <div className="wf-props__hint">仅当本节点存在回跳边（输出连回上游）时生效（1-50）</div>
+          </Field>
           <div className="wf-props__hint">满足条件走「是」，否则走「否」。字符串值请写成 "文本"。</div>
         </>
       );
