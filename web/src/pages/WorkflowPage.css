@@ -1619,6 +1619,15 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   stroke-linecap: round;
   stroke-dasharray: 5 4;
 }
+/* 幽灵线（「连线选节点」菜单打开时：源输出锚点 → 松手位置）：与拖拽中连线同款虚线语言、降透明 */
+.wf-canvas .react-flow__edge.wf-edge--ghost .react-flow__edge-path {
+  stroke: var(--color-accent);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+  opacity: 0.65;
+}
+/* 幽灵终点占位：小地图中隐藏（本体 1px 透明由组件内联样式负责） */
+.wf-canvas .react-flow__minimap-node.wf-ghost-terminus { fill: transparent; }
 /* 连线箭头：与线同色，选中时高亮 */
 .wf-canvas .react-flow__marker polyline { stroke: var(--wf-edge); fill: var(--wf-edge); }
 .wf-canvas .react-flow__edge.selected .react-flow__marker polyline {

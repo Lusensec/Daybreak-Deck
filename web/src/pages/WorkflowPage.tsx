@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
 import {
-  addEdge, Background, BackgroundVariant, MarkerType, MiniMap, ReactFlow, SelectionMode,
+  addEdge, Background, BackgroundVariant, EdgeChangeset, MarkerType, MiniMap, NodeChangeset, ReactFlow, SelectionMode,
   useEdgesState, useNodesState,
   type Connection, type Edge, type FinalConnectionState,
   type ReactFlowInstance,
@@ -44,6 +44,17 @@ import { Button, EmptyState, PageHeader, SearchInput, Skeleton } from "../ui";
 import "./WorkflowPage.css";
 
 type FlowEdge = Edge;
+
+/** 幽灵线终点占位节点 id：「连线选节点」菜单打开时，渲染一条 源输出锚点 → 松手位置 的
+ *  幽灵虚线（新节点将落在同一位置）。占位节点与幽灵边都只进**渲染派生数组**，
+ *  绝不写入 nodes/edges 状态 → 不影响保存 / 撤销 / 同步 */
+const GHOST_TERMINUS = "wf-ghost-terminus";
+const GHOST_EDGE_ID = "wf-ghost-edge";
+
+/** 幽灵线终点占位：1px 透明，DOM 不可见也不参与交互，仅供 React Flow 定位画线 */
+function GhostTerminusNode() {
+  return <div style={{ width: 1, height: 1, opacity: 0, pointerEvents: "none" }} />;
+}
 
 function newId(): string {
   return genId().replace(/-/g, "").slice(0, 12);
@@ -1644,14 +1655,64 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   useEffect(() => () => { if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current); }, []);
 
   const onNodesChange = useCallback<typeof onNodesChangeBase>((changes) => {
-    onNodesChangeBase(changes);
-    if (changes.toArray().some((c) => c.type !== "select" && c.type !== "dimensions")) markDirty();
+    // 幽灵占位节点只进渲染派生数组，绝不写回 nodes 状态（不影响保存/撤销）
+    const real = new NodeChangeset<FlowNode>();
+    for (const c of changes.toArray()) {
+      if (c.id !== GHOST_TERMINUS) real.add(c);
+    }
+    onNodesChangeBase(real);
+    if (real.toArray().some((c) => c.type !== "select" && c.type !== "dimensions")) markDirty();
   }, [onNodesChangeBase, markDirty]);
 
   const onEdgesChange = useCallback<typeof onEdgesChangeBase>((changes) => {
-    onEdgesChangeBase(changes);
-    if (changes.toArray().some((c) => c.type !== "select")) markDirty();
+    // 幽灵边同上：变化不进 edges 状态
+    const real = new EdgeChangeset<FlowEdge>();
+    for (const c of changes.toArray()) {
+      if (c.id !== GHOST_EDGE_ID) real.add(c);
+    }
+    onEdgesChangeBase(real);
+    if (real.toArray().some((c) => c.type !== "select")) markDirty();
   }, [onEdgesChangeBase, markDirty]);
+
+  /** 幽灵终点节点：松手位置（= 选中新节点将落位处），1px 透明占位 */
+  const ghostNode = useMemo<FlowNode | null>(() => {
+    const c = picker?.connect;
+    if (!c) return null;
+    return {
+      id: GHOST_TERMINUS,
+      type: GHOST_TERMINUS,
+      position: { x: picker.flowX, y: picker.flowY },
+      data: {},
+      draggable: false,
+      selectable: false,
+      connectable: false,
+      className: "wf-ghost-terminus",
+    } as unknown as FlowNode;
+  }, [picker]);
+
+  /** 渲染派生：picker（连线模式）打开时，附加幽灵终点节点 + 幽灵虚线（源输出 → 松手位置） */
+  const displayNodes = useMemo(
+    () => (ghostNode ? [...nodes, ghostNode] : nodes),
+    [nodes, ghostNode],
+  );
+  const displayEdges = useMemo<FlowEdge[]>(() => {
+    if (!(ghostNode && picker?.connect)) return edges;
+    const ghost: FlowEdge = {
+      id: GHOST_EDGE_ID,
+      source: picker.connect.source,
+      sourceHandle: picker.connect.sourceHandle ?? undefined,
+      target: GHOST_TERMINUS,
+      className: "wf-edge--ghost",
+      selectable: false,
+      focusable: false,
+    };
+    return [...edges, ghost];
+  }, [edges, ghostNode, picker]);
+  /** 渲染派生：nodeTypes 附加幽灵占位组件（ghostNode 存在才替换，平时引用原常量） */
+  const displayNodeTypes = useMemo(
+    () => (ghostNode ? { ...nodeTypes, [GHOST_TERMINUS]: GhostTerminusNode } : nodeTypes),
+    [ghostNode, nodeTypes],
+  );
 
   const onConnect = useCallback((connection: Connection) => {
     setEdges((es) => addEdge<FlowEdge>({
@@ -2409,9 +2470,9 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             </div>
           ) : null}
           <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
+            nodes={displayNodes}
+            edges={displayEdges}
+            nodeTypes={displayNodeTypes}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
