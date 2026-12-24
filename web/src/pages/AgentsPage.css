@@ -1,5 +1,46 @@
 /* 全局 Agent：详情页双栏布局 + 对话区（列表页复用 WorkflowPage.css 的 wf-* 样式） */
 
+/* ---- 移动端 composer 按钮群触屏目标（<768px，桌面零侵入）----
+   触屏可达目标 ≥44px（Apple HIG / Material）：
+   - 「+」按钮 26px 方 → 44px 方
+   - 执行策略胶囊 26px 高 → 44px 高
+   - AI 优化 26px 高 → 44px 高
+   - 附件圆钮 30px 圆 → 44px 圆
+   - 发送圆钮 32px 圆 → 44px 圆
+   按钮组间距 6px → 8px，避免 44px 目标互相粘连
+   视觉不变：图标尺寸与圆角保持，仅扩大点击热区 */
+@media (max-width: 768px) {
+  .agents-chat__bar {
+    gap: 8px;
+  }
+
+  .agents-chat__plus {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+  }
+
+  .agents-chat__mode {
+    height: 44px;
+    border-radius: 10px;
+  }
+
+  .agents-chat__optimize {
+    height: 44px;
+    border-radius: 10px;
+  }
+
+  .agents-chat__icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .agents-chat__send {
+    width: 44px;
+    height: 44px;
+  }
+}
+
 .agents-detail__body {
   display: flex;
   flex: 1 1 auto;

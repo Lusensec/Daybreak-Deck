@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.32"
+APP_VERSION = "3.2.33"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.33":
+"""
+移动端 UI 兼容优化：
+1、iOS Safari 地址栏伸缩时面板高度漂移修复：全链路 100vh → 100dvh（WorkflowPage.css 6 处 / SettingsModal.css 2 处 / PromptOptimizeDialog.css / ProfileManager.css / ExtensionManager.css / ui.css 各 1 处，共 12 处）；桌面端 100dvh 与 100vh 等同，零侵入
+2、Agent 对话区 composer 按钮群触屏目标 <44px 修复（<768px 生效、桌面零侵入）：「+」按钮 26→44px 方、执行策略胶囊 26→44px 高、AI 优化 26→44px 高、附件圆钮 30→44px 圆、发送圆钮 32→44px 圆，按钮组间距 6→8px 避免粘连；图标与圆角保持视觉不变，仅扩大点击热区
+""",
     "v3.2.32":
 """
 Agent 对话区选中 Skill 后立即打拼音，第一个拼音字符被吞成英文（拼不对）修复：

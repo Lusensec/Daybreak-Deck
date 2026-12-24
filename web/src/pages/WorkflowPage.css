@@ -104,7 +104,7 @@
   flex-direction: column;
   gap: 10px;
   width: min(520px, calc(100vw - 40px));
-  max-height: min(560px, calc(100vh - 80px));
+  max-height: min(560px, calc(100dvh - 80px));
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -1752,7 +1752,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   display: flex;
   flex-direction: column;
   width: 310px;
-  max-height: min(460px, calc(100vh - 40px));
+  max-height: min(460px, calc(100dvh - 40px));
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--panel);
@@ -1838,7 +1838,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   bottom: 66px;
   margin-inline: auto;
   width: min(620px, calc(100vw - 56px));
-  max-height: min(520px, calc(100vh - 170px));
+  max-height: min(520px, calc(100dvh - 170px));
 }
 .wf-addmenu--panel .wf-addmenu__head { padding: 10px 12px; }
 .wf-addmenu--panel .wf-addmenu__body {
@@ -2017,7 +2017,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   display: flex;
   flex-direction: column;
   width: min(720px, calc(100vw - 48px));
-  max-height: min(680px, calc(100vh - 64px));
+  max-height: min(680px, calc(100dvh - 64px));
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--panel);
@@ -3276,7 +3276,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 .wf-schedule-dialog { width: min(520px, calc(100vw - 40px)); }
 /* 定时弹窗内容较多（含运行日志）：高度受限时内容区内部滚动，保证底部按钮可达 */
 .wf-schedule-dialog {
-  max-height: calc(100vh - 80px);
+  max-height: calc(100dvh - 80px);
   overflow-y: auto;
 }
 .wf-schedule__loading {
@@ -3476,7 +3476,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 .wf-pluginlib {
   display: flex; flex-direction: column;
   width: min(1040px, calc(100vw - 48px));
-  height: min(680px, calc(100vh - 64px));
+  height: min(680px, calc(100dvh - 64px));
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
