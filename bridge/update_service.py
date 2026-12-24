@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.36"
+APP_VERSION = "3.2.37"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.37":
+"""
+工作流画布连线锚点「悬停漂移打不中」修复：
+1、连线锚点命中区与视觉分离（方案 1）：锚点 ::before 外扩 9px 不可见命中区（伪元素事件仍派发到锚点本体，连线/点击体验不变），悬停反馈改为纯色填充——去掉原 scale(1.25) 放大（放大随鼠标方位偏移产生滞回闪烁，是"圆点跟着鼠标跑、打不中"的主因）
+2、节点 hover 去掉整卡上移 1px（方案 2）：圆点是节点子元素，整卡位移会让两侧圆点跟着漂移；hover 反馈仅保留阴影加深
+""",
     "v3.2.36":
 """
 导航行 Agent 状态点「映射不到/缓存空」根治（点不显示的剩余原因全部修掉）：

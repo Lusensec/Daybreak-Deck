@@ -1203,7 +1203,9 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 .wf-node--browser { --wf-kind: var(--wf-kind-browser); }
 .wf-node--ai { --wf-kind: var(--wf-kind-ai); }
 .wf-node--preferred { --wf-kind: var(--wf-kind-preferred); }
-.wf-node:hover { transform: translateY(-1px); box-shadow: var(--shadow-8); }
+/* 连线热区：节点 hover 不再整卡位移（圆点是节点子元素，整卡挪 1px 会让两侧圆点跟着漂移、
+   鼠标逼近时命中区忽前忽后）；只保留阴影加深的浮起反馈 */
+.wf-node:hover { box-shadow: var(--shadow-8); }
 .wf-node__head {
   display: flex;
   align-items: center;
@@ -1569,19 +1571,26 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 
 /* ---- React Flow 主题贴合 ---- */
 .wf-canvas .react-flow { background: transparent; }
-/* 锚点：白底 + 节点类型色描边（--wf-kind 由节点卡定义），可点击区域不变、悬停与连线中给反馈 */
+/* 锚点：白底 + 节点类型色描边（--wf-kind 由节点卡定义），视觉圆点位置恒定不动；
+   ::before 外扩一圈不可见命中区（position:absolute 的 handle 是伪元素参照，伪元素事件
+   仍派发到 handle 本体 → 命中/悬停分离，悬停只做颜色反馈，消除 scale 滞回闪烁） */
 .wf-canvas .react-flow__handle {
   width: 9px;
   height: 9px;
   background: var(--color-surface);
   border: 2px solid var(--wf-kind, var(--color-accent));
   box-shadow: var(--shadow-2);
-  transition: transform 0.12s, background 0.12s, border-color 0.12s;
+  transition: background 0.12s, border-color 0.12s;
+}
+.wf-canvas .react-flow__handle::before {
+  content: "";
+  position: absolute;
+  inset: -9px;
+  border-radius: 999px;
 }
 .wf-canvas .react-flow__handle:hover,
 .wf-canvas .react-flow__handle.connectingto {
   background: var(--wf-kind, var(--color-accent));
-  transform: scale(1.25);
 }
 .wf-canvas .react-flow__handle.valid {
   border-color: var(--color-success);
