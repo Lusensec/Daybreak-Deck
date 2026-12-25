@@ -816,6 +816,10 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
         if (isinstance(src, str) and src in known and types_by_id.get(src) == "note"
                 or isinstance(dst, str) and dst in known and types_by_id.get(dst) == "note"):
             errors.append(f"边 {label} 连接了便利贴节点，便利贴不能连线")
+        # 分组容器同样不能连线（端点为 group 节点的边直接拒绝）
+        if (isinstance(src, str) and src in known and types_by_id.get(src) == "group"
+                or isinstance(dst, str) and dst in known and types_by_id.get(dst) == "group"):
+            errors.append(f"边 {label} 连接了分组节点，分组不能连线")
 
     # 环校验：剔除 IF 回跳边后跑 Kahn，剩余仍成环则报错
     lb_edges = _loopback_edges(workflow)
@@ -1024,7 +1028,7 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
     # 顶层局部变量：保存与运行都会拦截（自动保存由 strict=False 放行中间态）
     errors.extend(_variable_errors(workflow.get("variables")))
 
-    # 子画布（loop / batch / async_task）不允许包含便利贴节点（保存与运行都拦截）
+    # 子画布（loop / batch / async_task）不允许包含便利贴/分组节点（保存与运行都拦截）
     for n in raw_nodes:
         if not isinstance(n, dict):
             continue
@@ -1038,6 +1042,11 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
                     for bn in body_nodes):
                 errors.append(
                     f"节点 {n.get('id')}（{ntype}）的子画布不能包含便利贴节点")
+            if isinstance(body_nodes, list) and any(
+                    isinstance(bn, dict) and bn.get("type") == "group"
+                    for bn in body_nodes):
+                errors.append(
+                    f"节点 {n.get('id')}（{ntype}）的子画布不能包含分组节点")
 
     # 节点必填配置只在运行前校验；保存时允许保留未完成配置
     if not check_tools:
@@ -2982,11 +2991,12 @@ def _execute_node(node: dict, data: dict, run: dict, emit=None):
 def _topo_order(workflow: dict) -> list[str]:
     """Kahn 拓扑排序（保持节点声明顺序，结果稳定），剔除 IF 回跳触发边（连接器保留参与排序）。
 
-    便利贴（note）为纯注释节点，不进执行序：构建图前即从参与集合中剔除。
+    便利贴（note）与分组容器（group）为纯画布组织节点，不进执行序：
+    构建图前即从参与集合中剔除。
     """
     nodes = [n for n in (workflow.get("nodes") or [])
              if isinstance(n, dict) and isinstance(n.get("id"), str)
-             and str(n.get("type") or "") != "note"]
+             and str(n.get("type") or "") not in ("note", "group")]
     ids = [n["id"] for n in nodes]
     # 只剔除触发边 key；连接器（IF_i→IF_{i+1}）保留在 Kahn 图中
     triggers_map, _ = _loopback_triggers(workflow)

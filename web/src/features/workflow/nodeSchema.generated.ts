@@ -211,6 +211,16 @@ export const NODE_SCHEMA: NodeSchemaItem[] = [
     },
   },
   {
+    type: "group",
+    label: "分组",
+    category: "system",
+    defaultData: {
+      "label": "分组",
+      "width": 520,
+      "height": 360
+    },
+  },
+  {
     type: "tool",
     label: "工具",
     category: "tool",
@@ -392,6 +402,7 @@ export const NODE_ORDER = [
   "aggregate",
   "async_task",
   "note",
+  "group",
   "tool",
   "command",
   "http",

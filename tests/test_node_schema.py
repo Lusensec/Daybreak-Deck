@@ -17,6 +17,17 @@ def test_note_entry_in_schema():
     assert "note" in node_schema.node_types()
 
 
+def test_group_entry_in_schema():
+    """NODE_SCHEMA 包含 group 分组条目：纯画布组织节点，category 为 system。"""
+    group = next((n for n in node_schema.NODE_SCHEMA if n["type"] == "group"), None)
+    assert group is not None, "NODE_SCHEMA 缺少 group 条目"
+    assert group["label"] == "分组"
+    assert group["category"] == "system"
+    assert group["default_data"] == {"label": "分组", "width": 520, "height": 360}
+    # node_types 中也能找到
+    assert "group" in node_schema.node_types()
+
+
 def test_generated_typescript_in_sync():
     generated = Path(node_schema.__file__).resolve().parent.parent / (
         "web/src/features/workflow/nodeSchema.generated.ts"

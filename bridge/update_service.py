@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.59"
+APP_VERSION = "3.2.60"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.60":
+"""
+工作流画布多选工具条与分组容器节点：
+1、选中多个节点时在选区上方显示悬浮工具条：水平排列、垂直排列、宫格排列、复制副本、打组、解组、删除
+2、新增「分组」容器节点：拖动虚线框整组移动，复制副本递归复制整组，删除与键盘 Delete 级联删除组内全部节点与连线；支持解组还原
+3、分组节点不参与执行与拓扑排序、不可连线、不可进入 loop/batch/async 子画布；保存时子节点坐标归一化为绝对坐标，重新打开自动还原分组
+""",
     "v3.2.59":
 """
 工作流调用内联复用根画布浏览器会话：

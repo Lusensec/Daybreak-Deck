@@ -41,6 +41,7 @@ import {
 import { useSubagentStore } from "../features/workflow/subagents";
 import { useSettingsModal } from "../store/settingsModal";
 import { clampPanelOffset, clampPropsWidth, readWorkflowLayout, readWorkflowUiPrefs, updateWorkflowLayout, updateWorkflowUiPrefs } from "../features/workflow/uiPrefs";
+import { SelectionToolbar } from "../features/workflow/SelectionToolbar";
 import { Button, EmptyState, PageHeader, SearchInput, Skeleton } from "../ui";
 import "./WorkflowPage.css";
 
@@ -62,25 +63,75 @@ function newId(): string {
 }
 
 function toFlowNodes(nodes: Workflow["nodes"]): FlowNode[] {
-  const flow: FlowNode[] = nodes.map((n) => ({
-    id: n.id,
-    type: n.type,
-    position: { x: n.x, y: n.y },
-    data: stripRuntimeData(n.data),
-  }));
-  // 开始/结束节点支持多个，但至少要各有一个
-  if (!flow.some((n) => n.type === "start")) {
-    flow.unshift({ id: newId(), type: "start", position: { x: 120, y: 120 }, data: { variables: [] } });
+  // 先识别 group 节点，收集它们的绝对位置供子节点换算相对坐标
+  const groupMap = new Map<string, { x: number; y: number; width: number; height: number }>();
+  for (const n of nodes) {
+    if (n.type === "group") {
+      const data = (n.data ?? {}) as Record<string, unknown>;
+      groupMap.set(n.id, {
+        x: n.x,
+        y: n.y,
+        width: Number(data.width ?? 520) || 520,
+        height: Number(data.height ?? 360) || 360,
+      });
+    }
   }
-  if (!flow.some((n) => n.type === "end")) {
-    flow.push({
+
+  const flow: FlowNode[] = nodes.map((n) => {
+    const base: FlowNode = {
+      id: n.id,
+      type: n.type,
+      position: { x: n.x, y: n.y },
+      data: stripRuntimeData(n.data),
+    };
+    if (n.type === "group") {
+      const data = (n.data ?? {}) as Record<string, unknown>;
+      const w = Number(data.width ?? 520) || 520;
+      const h = Number(data.height ?? 360) || 360;
+      return {
+        ...base,
+        style: { width: w, height: h },
+        zIndex: 0,
+        selectable: true,
+      };
+    }
+    // 子节点：parentId 指向的 group 存在时，position 转为相对坐标
+    const groupId = n.data?.group_id as string | undefined;
+    if (groupId && groupMap.has(groupId)) {
+      const g = groupMap.get(groupId)!;
+      return {
+        ...base,
+        parentId: groupId,
+        extent: "parent",
+        position: { x: n.x - g.x, y: n.y - g.y },
+      };
+    }
+    return base;
+  });
+
+  // 必须保证 group 节点数组排在它的子节点之前（React Flow 要求）
+  const isGroup = (n: FlowNode) => n.type === "group";
+  const sorted = flow.sort((a, b) => {
+    const aIsGroup = isGroup(a);
+    const bIsGroup = isGroup(b);
+    if (aIsGroup && !bIsGroup) return -1;
+    if (!aIsGroup && bIsGroup) return 1;
+    return 0;
+  });
+
+  // 开始/结束节点支持多个，但至少要各有一个
+  if (!sorted.some((n) => n.type === "start")) {
+    sorted.unshift({ id: newId(), type: "start", position: { x: 120, y: 120 }, data: { variables: [] } });
+  }
+  if (!sorted.some((n) => n.type === "end")) {
+    sorted.push({
       id: newId(),
       type: "end",
       position: { x: 440, y: 120 },
       data: { return_mode: "vars", return_items: [] },
     });
   }
-  return flow;
+  return sorted;
 }
 
 function toFlowEdges(edges: Workflow["edges"]): FlowEdge[] {
@@ -1379,6 +1430,13 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     const z = maxZRef.current;
     setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, zIndex: z } : n)));
   }, [setNodes]);
+
+  /** 当前选中节点数与是否含 group（供 SelectionToolbar 可用性判断） */
+  const selectedCount = useMemo(() => nodes.filter((n) => n.selected).length, [nodes]);
+  const hasGroupInSelection = useMemo(
+    () => nodes.some((n) => n.selected && n.type === "group"),
+    [nodes],
+  );
   const [viewport, setViewport] = useState<WorkflowViewport>(workflow.viewport);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [nativeBrowser, setNativeBrowser] = useState<boolean | null>(null);
@@ -1918,7 +1976,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       if (delIds.has(n.id)) continue;
       const type = String(n.type ?? "");
       // start 不插值；code / browser_js 运行时宽松插值，不应误报
-      if (["start", "code", "browser_js"].includes(type)) continue;
+      if (["start", "code", "browser_js", "group"].includes(type)) continue;
       let data: unknown = n.data;
       // 容器 body 延迟到子运行插值，顶层不做引用检查
       if (["loop", "batch", "async_task"].includes(type)
@@ -1952,16 +2010,40 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     nodes: FlowNode[];
     edges: FlowEdge[];
   }) => {
+    // 级联展开：被删 group 的所有后代（有 parentId 链指向被删 group 的节点）一并加入待删集合
     const delIds = new Set(delNodes.map((n) => n.id));
-    const remaining = nodes.filter((n) => !delIds.has(n.id));
+    // 构建 parentId 映射（parentId → 子节点 id 集合）
+    const parentToChildren = new Map<string, Set<string>>();
+    for (const n of nodes) {
+      const pid = n.parentId;
+      if (!pid) continue;
+      if (!parentToChildren.has(pid)) parentToChildren.set(pid, new Set());
+      parentToChildren.get(pid)!.add(n.id);
+    }
+    // BFS 展开所有后代
+    const expanded = new Set(delIds);
+    const queue = [...delIds];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const children = parentToChildren.get(cur);
+      if (!children) continue;
+      for (const child of children) {
+        if (!expanded.has(child)) {
+          expanded.add(child);
+          queue.push(child);
+        }
+      }
+    }
+    const allDelNodes = nodes.filter((n) => expanded.has(n.id));
+    const remaining = nodes.filter((n) => !expanded.has(n.id));
     const keepId = new Set<string>();
     if (!remaining.some((n) => n.type === "start")) {
-      nodes.filter((n) => n.type === "start").forEach((n) => keepId.add(n.id));
+      allDelNodes.filter((n) => n.type === "start").forEach((n) => keepId.add(n.id));
     }
     if (!remaining.some((n) => n.type === "end")) {
-      nodes.filter((n) => n.type === "end").forEach((n) => keepId.add(n.id));
+      allDelNodes.filter((n) => n.type === "end").forEach((n) => keepId.add(n.id));
     }
-    const removable = delNodes.filter((n) => !keepId.has(n.id));
+    const removable = allDelNodes.filter((n) => !keepId.has(n.id));
     if (keepId.size > 0) toast.info("至少保留一个开始节点和一个结束节点");
     if (removable.length === 0 && delEdges.length === 0) return false;
     if (removable.length > 0 && !(await confirmDeleteRefs(new Set(removable.map((n) => n.id))))) {
@@ -1997,15 +2079,47 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   }, [setNodes, markDirty]);
 
   function buildWorkflow(base: Workflow): Workflow {
+    // group 子节点存相对坐标，保存时换算回绝对坐标（group.position + child.position）
+    const groupAbsPos = new Map<string, { x: number; y: number }>();
+    for (const n of nodes) {
+      if (n.type === "group") groupAbsPos.set(n.id, { x: n.position.x, y: n.position.y });
+    }
     return {
       ...base,
-      nodes: nodes.map((n) => ({
-        id: n.id,
-        type: String(n.type ?? ""),
-        x: n.position.x,
-        y: n.position.y,
-        data: stripRuntimeData(n.data),
-      })),
+      nodes: nodes.map((n) => {
+        const data = stripRuntimeData(n.data);
+        // 剔除运行时字段（parentId/extent 等不在 data 里，直接不写）
+        if (n.type === "group") {
+          // group 节点：写其绝对位置 + data（含 label/width/height）
+          return {
+            id: n.id,
+            type: String(n.type ?? ""),
+            x: n.position.x,
+            y: n.position.y,
+            data,
+          };
+        }
+        // 子节点：position 是相对坐标，换算为绝对坐标
+        const groupId = data.group_id as string | undefined;
+        if (groupId && groupAbsPos.has(groupId)) {
+          const g = groupAbsPos.get(groupId)!;
+          return {
+            id: n.id,
+            type: String(n.type ?? ""),
+            x: n.position.x + g.x,
+            y: n.position.y + g.y,
+            data,
+          };
+        }
+        // 普通节点：position 本身即绝对坐标
+        return {
+          id: n.id,
+          type: String(n.type ?? ""),
+          x: n.position.x,
+          y: n.position.y,
+          data,
+        };
+      }),
       edges: edges.map((e) => ({
         id: e.id,
         source: e.source,
@@ -2131,9 +2245,29 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   // 不再据此打开面板 —— 修复「只想拖动移动节点，右侧详情框却弹出」的问题。
   const activeNode = nodes.find((n) => n.id === selectedId) ?? null;
 
-  /** 删除节点（开始/结束可删，但至少各保留一个） */
+  /** 删除节点（开始/结束可删，但至少各保留一个）；group 级联删除所有后代 */
   async function deleteNodes(ids: string[]) {
     const del = new Set(ids);
+    // 级联展开：被删 group 的所有后代一并加入
+    const parentToChildren = new Map<string, Set<string>>();
+    for (const n of nodes) {
+      const pid = n.parentId;
+      if (!pid) continue;
+      if (!parentToChildren.has(pid)) parentToChildren.set(pid, new Set());
+      parentToChildren.get(pid)!.add(n.id);
+    }
+    const queue = [...ids];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const children = parentToChildren.get(cur);
+      if (!children) continue;
+      for (const child of children) {
+        if (!del.has(child)) {
+          del.add(child);
+          queue.push(child);
+        }
+      }
+    }
     const remaining = nodes.filter((n) => !del.has(n.id));
     let blocked = false;
     if (!remaining.some((n) => n.type === "start")) {
@@ -2188,6 +2322,224 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     setEdges((es) => es.filter((e) => !del.has(e.source) && !del.has(e.target)));
     markDirty();
   }
+
+  // ---- 多选工具条相关函数 ----
+
+  /** 收集所有选中节点 id（含 group 及其后代） */
+  function getSelectedIds(): string[] {
+    return nodes.filter((n) => n.selected).map((n) => n.id);
+  }
+
+  /** 批量复制：对每个选中节点（含 group 时递归复制整组子节点）生成新 id，整体偏移 +40/+40，不复制连线 */
+  function duplicateSelection() {
+    const selected = nodes.filter((n) => n.selected);
+    if (selected.length === 0) return;
+    // 收集 group 后代（递归）
+    const parentToChildren = new Map<string, Set<string>>();
+    for (const n of nodes) {
+      const pid = n.parentId;
+      if (!pid) continue;
+      if (!parentToChildren.has(pid)) parentToChildren.set(pid, new Set());
+      parentToChildren.get(pid)!.add(n.id);
+    }
+    function expandDescendants(ids: Set<string>): Set<string> {
+      const result = new Set(ids);
+      const queue = [...ids];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        const children = parentToChildren.get(cur);
+        if (!children) continue;
+        for (const c of children) {
+          if (!result.has(c)) {
+            result.add(c);
+            queue.push(c);
+          }
+        }
+      }
+      return result;
+    }
+
+    const allIds = expandDescendants(new Set(selected.map((n) => n.id)));
+    const idMap = new Map<string, string>();
+    const newNodes: FlowNode[] = [];
+    for (const n of nodes) {
+      if (!allIds.has(n.id)) continue;
+      const freshId = newId();
+      idMap.set(n.id, freshId);
+      const data = { ...stripRuntimeData(n.data) };
+      // group 子节点：group_id 指向新 group
+      if (data.group_id && idMap.has(data.group_id as string)) {
+        data.group_id = idMap.get(data.group_id as string);
+      }
+      // 节点组内子节点：parentId 映射到新 group
+      const newParentId = n.parentId && idMap.has(n.parentId)
+        ? idMap.get(n.parentId)
+        : undefined;
+      newNodes.push({
+        id: freshId,
+        type: n.type,
+        position: { x: n.position.x + 40, y: n.position.y + 40 },
+        data,
+        ...(n.type === "group"
+          ? { style: n.style, zIndex: 0, selectable: true }
+          : { zIndex: maxZRef.current + 1 }),
+        ...(newParentId ? { parentId: newParentId, extent: "parent" as const } : {}),
+      });
+    }
+    maxZRef.current += newNodes.length;
+    setNodes((ns) => [...ns, ...newNodes]);
+    markDirty();
+  }
+
+  /** 打组：把选中（非组）节点包进一个新 group 虚线框；禁止嵌套组 */
+  function groupSelection() {
+    const selected = nodes.filter((n) => n.selected && n.type !== "group");
+    if (selected.length < 2) return;
+    // 检查是否含 group 后代（已有 parentId）—— 有则禁止嵌套
+    const hasNestedGroup = selected.some((n) => n.parentId);
+    if (hasNestedGroup) {
+      toast.info("选中节点已属于分组，不支持嵌套打组");
+      return;
+    }
+
+    // 计算包围盒（绝对坐标）
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const n of selected) {
+      const w = n.measured?.width ?? 256;
+      const h = n.measured?.height ?? 80;
+      minX = Math.min(minX, n.position.x);
+      minY = Math.min(minY, n.position.y);
+      maxX = Math.max(maxX, n.position.x + w);
+      maxY = Math.max(maxY, n.position.y + h);
+    }
+    const pad = 16;
+    const groupW = Math.max(520, maxX - minX + pad * 2);
+    const groupH = Math.max(360, maxY - minY + pad * 2);
+    const gx = minX - pad;
+    const gy = minY - pad;
+    const groupId = newId();
+
+    setNodes((ns) => {
+      const newGroup: FlowNode = {
+        id: groupId,
+        type: "group",
+        position: { x: gx, y: gy },
+        data: { label: "分组", width: groupW, height: groupH },
+        style: { width: groupW, height: groupH },
+        zIndex: 0,
+        selectable: true,
+      };
+      const updated = ns.map((n) => {
+        if (!selected.some((s) => s.id === n.id)) return n;
+        return {
+          ...n,
+          parentId: groupId,
+          extent: "parent" as const,
+          position: { x: n.position.x - gx, y: n.position.y - gy },
+          data: { ...n.data, group_id: groupId },
+        };
+      });
+      // group 排在子节点之前
+      updated.unshift(newGroup);
+      return updated;
+    });
+    markDirty();
+  }
+
+  /** 解组：移除 group，子节点坐标换算回绝对值，清 data.group_id，连线保留 */
+  function ungroupSelection() {
+    const selectedGroups = nodes.filter((n) => n.selected && n.type === "group");
+    if (selectedGroups.length === 0) return;
+    const groupIds = new Set(selectedGroups.map((n) => n.id));
+    setNodes((ns) => ns
+      .filter((n) => !groupIds.has(n.id))
+      .map((n) => {
+        if (!n.parentId || !groupIds.has(n.parentId)) return n;
+        const g = selectedGroups.find((s) => s.id === n.parentId)!;
+        const data = { ...n.data };
+        delete data.group_id;
+        return {
+          ...n,
+          parentId: undefined,
+          extent: undefined,
+          position: {
+            x: g.position.x + n.position.x,
+            y: g.position.y + n.position.y,
+          },
+          data,
+        };
+      }));
+    markDirty();
+  }
+
+  /** 排列辅助：基于「绝对坐标」重排选中的顶层项。
+   * 组作为整体参与排列（其子节点相对位置不变，随组自动跟随）；
+   * 组内子节点若与所在组一起被选中则不单独参与（避免相对坐标被误排）。 */
+  function arrangeSelected(mode: "row" | "column" | "grid") {
+    // group 绝对位置（子节点相对坐标换算基准）
+    const gAbs = new Map<string, { x: number; y: number }>();
+    for (const n of nodes) {
+      if (n.type === "group") gAbs.set(n.id, { x: n.position.x, y: n.position.y });
+    }
+    const selIds = new Set(nodes.filter((n) => n.selected).map((n) => n.id));
+    const absOf = (n: FlowNode) => (n.parentId && gAbs.has(n.parentId)
+      ? { x: n.position.x + gAbs.get(n.parentId)!.x, y: n.position.y + gAbs.get(n.parentId)!.y }
+      : { x: n.position.x, y: n.position.y });
+    const sizeOf = (n: FlowNode) => (n.type === "group"
+      ? { w: Number(n.data?.width ?? 520) || 520, h: Number(n.data?.height ?? 360) || 360 }
+      : { w: n.measured?.width ?? 256, h: n.measured?.height ?? 80 });
+    // 顶层项：自身被选中，且（无父组 或 父组未被选中）→ 单独参与；父组被选中则跟随，排除
+    const items = nodes.filter((n) => {
+      if (!n.selected) return false;
+      if (n.parentId && selIds.has(n.parentId)) return false;
+      return true;
+    });
+    if (items.length < 2) return;
+    const target = new Map<string, { x: number; y: number }>();
+    const startAbs = items.map(absOf);
+    if (mode === "row") {
+      const sorted = items.map((n) => ({ n, a: absOf(n), s: sizeOf(n) }))
+        .sort((a, b) => a.a.x - b.a.x || a.a.y - b.a.y);
+      const baseY = Math.min(...startAbs.map((p) => p.y));
+      let curX = Math.min(...startAbs.map((p) => p.x));
+      for (const { n, s } of sorted) { target.set(n.id, { x: curX, y: baseY }); curX += s.w + 40; }
+    } else if (mode === "column") {
+      const sorted = items.map((n) => ({ n, a: absOf(n), s: sizeOf(n) }))
+        .sort((a, b) => a.a.y - b.a.y || a.a.x - b.a.x);
+      const baseX = Math.min(...startAbs.map((p) => p.x));
+      let curY = Math.min(...startAbs.map((p) => p.y));
+      for (const { n, s } of sorted) { target.set(n.id, { x: baseX, y: curY }); curY += s.h + 40; }
+    } else {
+      const cols = Math.ceil(Math.sqrt(items.length));
+      const colW = 300;
+      const rowH = 160;
+      const startX = Math.min(...startAbs.map((p) => p.x));
+      const startY = Math.min(...startAbs.map((p) => p.y));
+      items.forEach((n, i) => {
+        target.set(n.id, { x: startX + (i % cols) * colW, y: startY + Math.floor(i / cols) * rowH });
+      });
+    }
+    // 写回：子节点转回相对坐标（相对其父组），顶层节点直接绝对坐标
+    setNodes((ns) => ns.map((n) => {
+      const t = target.get(n.id);
+      if (!t) return n;
+      if (n.parentId && gAbs.has(n.parentId)) {
+        const g = gAbs.get(n.parentId)!;
+        return { ...n, position: { x: t.x - g.x, y: t.y - g.y } };
+      }
+      return { ...n, position: t };
+    }));
+    markDirty();
+  }
+
+  /** 水平排列：把选中顶层项摆成单行 */
+  function alignRow() { arrangeSelected("row"); }
+
+  /** 垂直排列：把选中顶层项摆成单列 */
+  function alignColumn() { arrangeSelected("column"); }
+
+  /** 宫格排列：把选中顶层项摆成 grid（列数 = ceil(sqrt(n))） */
+  function alignGrid() { arrangeSelected("grid"); }
 
   function openPaneMenu(e: React.MouseEvent | MouseEvent) {
     e.preventDefault();
@@ -2298,12 +2650,17 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     updateWorkflowUiPrefs({ snap: next });
   };
 
-  /** 整理画布：按拓扑层级重排节点，再适配视图 */
+  /** 整理画布：按拓扑层级重排节点，再适配视图；有 parentId 的子节点（group 成员）跳过，不单独重排 */
   function handleTidy() {
     if (nodes.length === 0) return;
     const indeg = new Map<string, number>();
     const out = new Map<string, string[]>();
-    for (const n of nodes) { indeg.set(n.id, 0); out.set(n.id, []); }
+    for (const n of nodes) {
+      // 跳过 group 节点（作为整体参与布局，子节点相对位置不变）和有 parentId 的子节点
+      if (n.type === "group" || n.parentId) continue;
+      indeg.set(n.id, 0);
+      out.set(n.id, []);
+    }
     for (const e of edges) {
       if (!indeg.has(e.source) || !indeg.has(e.target)) continue;
       indeg.set(e.target, (indeg.get(e.target) ?? 0) + 1);
@@ -2323,6 +2680,8 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     }
     const rows = new Map<number, number>();
     setNodes((ns) => ns.map((n) => {
+      // group 节点和有 parentId 的子节点：位置不动（group 整体可后续手动拖拽；子节点相对坐标不变）
+      if (n.type === "group" || n.parentId) return n;
       const lv = level.get(n.id) ?? 0;
       const row = rows.get(lv) ?? 0;
       rows.set(lv, row + 1);
@@ -2335,7 +2694,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   function openNodeMenu(e: React.MouseEvent, node: FlowNode) {
     e.preventDefault();
     setPicker(null);
-    bringToFront(node.id); // 右键节点 → 提至最上层，避免被相邻节点遮盖
+    if (node.type !== "group") bringToFront(node.id); // 右键节点 → 提至最上层（group 保持底层）
     let ids: string[];
     if (node.selected) {
       const selected = nodes.filter((n) => n.selected).map((n) => n.id);
@@ -2531,6 +2890,20 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       <div className="wf-editor">
         <div className="wf-canvas" ref={canvasRef}>
           <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Shift + 单击多选 · Ctrl + 拖拽框选</div>
+          {selectedCount >= 2 || hasGroupInSelection ? (
+            <SelectionToolbar
+              count={selectedCount}
+              hasGroup={hasGroupInSelection}
+              canGroup={selectedCount >= 2 && !hasGroupInSelection}
+              onAlignRow={alignRow}
+              onAlignColumn={alignColumn}
+              onAlignGrid={alignGrid}
+              onDuplicate={duplicateSelection}
+              onGroup={groupSelection}
+              onUngroup={ungroupSelection}
+              onDelete={() => { void deleteNodes(getSelectedIds()); }}
+            />
+          ) : null}
           {conflict ? (
             <div className="wf-conflict" role="alert">
               <AlertTriangle size={14} />
@@ -2564,7 +2937,8 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               setSelectedId(node.id);
               setPicker(null);
               setNodeMenu(null);
-              bringToFront(node.id); // 点击（含点运行结果框）→ 该节点提至最上层，展开框不被其它节点遮盖
+              // group 节点保持底层，避免遮挡子节点
+              if (node.type !== "group") bringToFront(node.id);
             }}
             onPaneClick={() => {
               setSelectedId(null);
@@ -2576,7 +2950,11 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             onMouseMove={handleMouseMove}
             onEdgeDoubleClick={(_e, edge) => onEdgeDoubleClick(edge)}
             onNodeDragStart={() => { nodeDragRef.current = true; }}
-            onNodeDragStop={(_e, node) => { nodeDragRef.current = false; bringToFront(node.id); }}
+            onNodeDragStop={(_e, node) => {
+              nodeDragRef.current = false;
+              // group 节点保持底层，避免遮挡子节点
+              if (node.type !== "group") bringToFront(node.id);
+            }}
             selectionKeyCode="Control"
             selectionMode={SelectionMode.Partial}
             multiSelectionKeyCode="Shift"
@@ -2706,7 +3084,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             <BrowserPreview workflowId={workflow.id} />
           ) : null}
 
-          {activeNode && activeNode.type !== "note" ? (
+          {activeNode && activeNode.type !== "note" && activeNode.type !== "group" ? (
             <PropertyPanel
               node={activeNode}
               nativeBrowser={nativeBrowser}
@@ -3765,7 +4143,7 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
             y={picker.y}
             anchor="cursor"
             nativeBrowser={nativeBrowser}
-            excludeTypes={["note"]}
+            excludeTypes={["note", "group"]}
             onOpenPlugins={openPluginLibrary}
             onOpenWorkflows={openWorkflowPicker}
             onPick={addFromPicker}

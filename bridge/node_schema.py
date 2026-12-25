@@ -135,6 +135,11 @@ NODE_SCHEMA: list[dict] = [
         "type": "note", "label": "便利贴", "category": "system",
         "default_data": {"content": "", "color": "purple", "width": 240, "height": 0},
     },
+    # 分组容器：纯画布组织节点，不连线、不执行、不参与自动布局；子画布禁用
+    {
+        "type": "group", "label": "分组", "category": "system",
+        "default_data": {"label": "分组", "width": 520, "height": 360},
+    },
     {
         "type": "tool", "label": "工具", "category": "tool",
         "default_data": {"menu": "", "name": ""},

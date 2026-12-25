@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { Handle, Position, useNodesStore, useViewportStore, type Node, type NodeProps } from "@xyflow/react";
 import {
   AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, FileText, Flag,
-  FolderOpen, GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
+  FolderOpen, GitBranch, Globe, Group, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
   ScanText, Send, Sparkles, StickyNote, Terminal, Video, Workflow as WorkflowIcon, Wrench, XCircle, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -70,6 +70,7 @@ const NODE_ICONS: Record<WorkflowNodeType, LucideIcon> = {
   aggregate: Combine,
   async_task: Zap,
   note: StickyNote,
+  group: Group,
   tool: Wrench,
   command: Terminal,
   http: Send,
@@ -101,8 +102,9 @@ export const NODE_META: Record<WorkflowNodeType, NodeMeta> = Object.fromEntries(
 /** 节点面板按分类展示的顺序 */
 export const NODE_ORDER: WorkflowNodeType[] = SCHEMA_NODE_ORDER as WorkflowNodeType[];
 
-/** 添加节点面板：开始/结束节点也允许新增（支持多入口 / 多出口） */
-export const PALETTE_ORDER: WorkflowNodeType[] = NODE_ORDER;
+/** 添加节点面板：开始/结束节点也允许新增（支持多入口 / 多出口）；
+ *  group 为纯容器节点，不允许从面板直接添加 */
+export const PALETTE_ORDER: WorkflowNodeType[] = NODE_ORDER.filter((t) => t !== "group");
 
 function text(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -162,6 +164,11 @@ export function nodeSummary(type: string, data: Record<string, unknown>): string
       const noteContent = text(data.content);
       if (!noteContent) return "空白便利贴";
       return noteContent.slice(0, 30);
+    }
+    case "group": {
+      // 分组容器：显示标签或成员数（成员数无法在此处得知，用固定文本）
+      const label = text(data.label);
+      return label || "分组容器";
     }
     case "aggregate": {
       const items = Array.isArray(data.items) ? data.items : [];
@@ -1009,6 +1016,19 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
     return (
       <div className="wf-nodewrap wf-nodewrap--note">
         <NoteCard id={id} data={data} />
+      </div>
+    );
+  }
+
+  // 分组容器节点：虚线容器，无 Handle、无运行面板、无状态色；
+  // 尺寸由 React Flow style 控制，标签显示在左上角
+  if (type === "group") {
+    const groupLabel = text(data.label) || "分组";
+    return (
+      <div className="wf-nodewrap wf-nodewrap--group">
+        <div className="wf-group">
+          <div className="wf-group__label">{groupLabel}</div>
+        </div>
       </div>
     );
   }

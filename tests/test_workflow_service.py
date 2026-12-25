@@ -1420,6 +1420,58 @@ def test_run_note_not_in_execution_records(iso_root):
     assert "n1" not in order
 
 
+def test_group_without_edges_ok_and_not_executed(iso_root):
+    """含无边 group 分组的工作流：校验通过、不进执行序、运行成功且 end 输出一致。"""
+    base = _persist([_node("s", "start"), _node("e", "end")], _chain("s", "e"))
+    base_run = _wait_run(ws.run_workflow(base["id"]))
+    assert base_run["status"] == "success"
+
+    group = _node("g1", "group", label="分组", width=520, height=360)
+    wf = _persist([_node("s", "start"), group, _node("e", "end")], _chain("s", "e"))
+    assert ws.validate_workflow(wf, check_tools=False) == []
+    assert "g1" not in ws._topo_order(wf)
+
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert "g1" not in run["nodes"]
+    assert run["nodes"]["e"]["status"] == "success"
+    assert run["nodes"]["e"]["output"] == base_run["nodes"]["e"]["output"]
+
+
+def test_validate_edge_connecting_group_rejected(iso_root):
+    """分组容器不能连线：source 或 target 为 group 的边报"分组"错误。"""
+    group = _node("g1", "group", label="分组")
+    # source 是 group
+    errors = ws.validate_workflow(
+        _wf([_node("s", "start"), group, _node("e", "end")],
+            [{"id": "e1", "source": "g1", "target": "e"}]))
+    assert any("连接了分组节点" in e for e in errors), errors
+    # target 是 group
+    errors = ws.validate_workflow(
+        _wf([_node("s", "start"), group, _node("e", "end")],
+            [{"id": "e1", "source": "s", "target": "g1"}]))
+    assert any("连接了分组节点" in e for e in errors), errors
+
+
+def test_validate_container_body_group_rejected(iso_root):
+    """loop / batch / async_task 的子画布不允许包含 group。"""
+    for ctype in ("loop", "batch", "async_task"):
+        body = {"nodes": [
+            _node("s2", "start"),
+            _node("g2", "group", label="子画布分组"),
+            _node("e2", "end"),
+        ], "edges": []}
+        if ctype == "loop":
+            container = _node("l", "loop", loop_type="count", count=1, body=body)
+        elif ctype == "batch":
+            container = _node("b", "batch", items="", concurrency=1, body=body)
+        else:
+            container = _node("a", "async_task", timeout=30, body=body)
+        errors = ws.validate_workflow(_wf([_node("s", "start"), container], []))
+        assert any("子画布" in e and "分组" in e for e in errors), (
+            f"{ctype} 子画布含 group 应报错，实际：{errors}")
+
+
 def test_async_task_result_is_written_back(iso_root):
     body = {"nodes": [_node("ac", "code", code="print('async-ok')")], "edges": []}
     nodes = [

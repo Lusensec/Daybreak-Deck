@@ -1457,6 +1457,90 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 
 /* ---- 节点下方运行状态下拉（续） ---- */
+
+/* ---- 分组容器（虚线框） ---- */
+.wf-nodewrap--group {
+  width: 100%;
+  height: 100%;
+}
+.wf-group {
+  position: absolute;
+  inset: 0;
+  border: 1.5px dashed var(--color-border-strong, rgba(0, 0, 0, 0.28));
+  border-radius: var(--radius-lg, 8px);
+  background: color-mix(in srgb, var(--color-surface) 24%, transparent);
+  pointer-events: auto;
+}
+.wf-group__label {
+  position: absolute;
+  top: 6px;
+  left: 10px;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-surface) 80%, transparent);
+  color: var(--color-text-secondary, rgba(0, 0, 0, 0.55));
+  font-size: 11px;
+  font-family: var(--font-ui, system-ui);
+  line-height: 1.4;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* ---- 多选悬浮工具条 ---- */
+.wf-seltoolbar {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl, 12px);
+  background: color-mix(in srgb, var(--color-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-8, 0 8px 24px rgba(0, 0, 0, 0.16));
+  transform: translateX(-50%);
+  white-space: nowrap;
+  animation: wf-seltoolbar-in 0.12s ease-out;
+}
+@keyframes wf-seltoolbar-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(-6px); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+.wf-seltoolbar__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.wf-seltoolbar__btn:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+.wf-seltoolbar__btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.wf-seltoolbar__btn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger, #e5484d) 14%, transparent);
+  color: var(--color-danger, #e5484d);
+}
+.wf-seltoolbar__sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--color-border-subtle);
+  flex: 0 0 auto;
+}
 .wf-noderun {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);

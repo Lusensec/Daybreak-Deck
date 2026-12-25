@@ -11,6 +11,7 @@ export type WorkflowNodeType =
   | "llm" | "image_ai" | "video_ai" | "audio_ai"
   | "code" | "if" | "error" | "loop" | "batch" | "aggregate" | "async_task"
   | "note"
+  | "group"
   | "browser_open" | "browser_wait" | "browser_click" | "browser_input"
   | "browser_extract" | "browser_js" | "browser_screenshot";
 
