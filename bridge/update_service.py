@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.51"
+APP_VERSION = "3.2.52"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,10 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.52":
+"""
+工作流画布新增便利贴（note）注释节点：可自由摆放、双击就地编辑（失焦/Ctrl+Enter 保存、Esc 还原）、五档预设配色（默认紫）；便利贴不连线、不执行、不参与自动布局，子画布禁用；画布 Agent 可添加/修改便利贴留痕
+""",
     "v3.2.51":
 """
 画布 Agent 新增 get_canvas_page 只读工具（outline/text/html/elements 四视图 + selector 定点提取）与画布浏览器页面状态注入，配置 browser_click / browser_extract 节点参数时可直接在画布浏览器当前页面查找选择器

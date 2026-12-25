@@ -6,6 +6,17 @@ from pathlib import Path
 from bridge import agent_service, node_schema, workflow_chat_service
 
 
+def test_note_entry_in_schema():
+    """NODE_SCHEMA 包含 note 便利贴条目：纯注释节点，category 为 system。"""
+    note = next((n for n in node_schema.NODE_SCHEMA if n["type"] == "note"), None)
+    assert note is not None, "NODE_SCHEMA 缺少 note 条目"
+    assert note["label"] == "便利贴"
+    assert note["category"] == "system"
+    assert note["default_data"] == {"content": "", "color": "purple"}
+    # node_types 中也能找到
+    assert "note" in node_schema.node_types()
+
+
 def test_generated_typescript_in_sync():
     generated = Path(node_schema.__file__).resolve().parent.parent / (
         "web/src/features/workflow/nodeSchema.generated.ts"

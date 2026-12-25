@@ -17,7 +17,7 @@ import { confirmOpen } from "../components/ConfirmDialog";
 import { PromptOptimizeDialog, type PromptOptimizeKind } from "../components/PromptOptimizeDialog";
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
-import { RUN_STATUS_LABEL, bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, useWorkflowStore } from "../features/workflow/store";
+import { RUN_STATUS_LABEL, bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, setWorkflowNodeDataUpdater, useWorkflowStore } from "../features/workflow/store";
 import type { Workflow, WorkflowGroup, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport, RunStatus } from "../features/workflow/store";
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
@@ -1971,6 +1971,12 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     markDirty();
   }, [setNodes, markDirty]);
 
+  // 注册便利贴卡片的节点数据更新器（note 节点无法进子画布，仅需主画布注册）
+  useEffect(() => {
+    setWorkflowNodeDataUpdater(updateNodeData);
+    return () => setWorkflowNodeDataUpdater(null);
+  }, [updateNodeData]);
+
   const addNode = useCallback((type: WorkflowNodeType, position: { x: number; y: number }, data?: Record<string, unknown>) => {
     const meta = NODE_META[type];
     if (!meta) return null;
@@ -2696,7 +2702,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             <BrowserPreview workflowId={workflow.id} />
           ) : null}
 
-          {activeNode ? (
+          {activeNode && activeNode.type !== "note" ? (
             <PropertyPanel
               node={activeNode}
               nativeBrowser={nativeBrowser}
@@ -3734,7 +3740,7 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
             </button>
             <span className="wf-subflow__tip">右键画布添加节点 · 拖动圆点连线 · Delete 删除选中节点</span>
           </div>
-          {activeNode ? (
+          {activeNode && activeNode.type !== "note" ? (
             <PropertyPanel
               node={activeNode}
               nativeBrowser={nativeBrowser}
@@ -3755,6 +3761,7 @@ function SubflowModal({ title, body, nativeBrowser, contextVar, outerVars, onCha
             y={picker.y}
             anchor="cursor"
             nativeBrowser={nativeBrowser}
+            excludeTypes={["note"]}
             onOpenPlugins={openPluginLibrary}
             onOpenWorkflows={openWorkflowPicker}
             onPick={addFromPicker}

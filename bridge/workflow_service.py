@@ -793,6 +793,11 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
 
     # 边端点存在性
     known = set(ids)
+    # 便利贴为纯注释节点：禁止作为任何边的端点
+    types_by_id: dict[str, str] = {}
+    for n in raw_nodes:
+        if isinstance(n, dict) and isinstance(n.get("id"), str):
+            types_by_id[str(n["id"])] = str(n.get("type") or "")
     for i, e in enumerate(raw_edges):
         if not isinstance(e, dict):
             errors.append(f"第 {i + 1} 条边格式非法")
@@ -807,6 +812,10 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
             errors.append(f"边 {label} 缺少 target")
         elif dst not in known:
             errors.append(f"边 {label} 的终点节点不存在：{dst}")
+        # 便利贴不能连线（端点为 note 节点的边直接拒绝）
+        if (isinstance(src, str) and src in known and types_by_id.get(src) == "note"
+                or isinstance(dst, str) and dst in known and types_by_id.get(dst) == "note"):
+            errors.append(f"边 {label} 连接了便利贴节点，便利贴不能连线")
 
     # 环校验：剔除 IF 回跳边后跑 Kahn，剩余仍成环则报错
     lb_edges = _loopback_edges(workflow)
@@ -1014,6 +1023,21 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
 
     # 顶层局部变量：保存与运行都会拦截（自动保存由 strict=False 放行中间态）
     errors.extend(_variable_errors(workflow.get("variables")))
+
+    # 子画布（loop / batch / async_task）不允许包含便利贴节点（保存与运行都拦截）
+    for n in raw_nodes:
+        if not isinstance(n, dict):
+            continue
+        ntype = str(n.get("type") or "")
+        if ntype in ("loop", "batch", "async_task"):
+            data = n.get("data") if isinstance(n.get("data"), dict) else {}
+            body = data.get("body")
+            body_nodes = body.get("nodes") if isinstance(body, dict) else None
+            if isinstance(body_nodes, list) and any(
+                    isinstance(bn, dict) and bn.get("type") == "note"
+                    for bn in body_nodes):
+                errors.append(
+                    f"节点 {n.get('id')}（{ntype}）的子画布不能包含便利贴节点")
 
     # 节点必填配置只在运行前校验；保存时允许保留未完成配置
     if not check_tools:
@@ -2950,9 +2974,13 @@ def _execute_node(node: dict, data: dict, run: dict, emit=None):
 
 
 def _topo_order(workflow: dict) -> list[str]:
-    """Kahn 拓扑排序（保持节点声明顺序，结果稳定），剔除 IF 回跳触发边（连接器保留参与排序）。"""
+    """Kahn 拓扑排序（保持节点声明顺序，结果稳定），剔除 IF 回跳触发边（连接器保留参与排序）。
+
+    便利贴（note）为纯注释节点，不进执行序：构建图前即从参与集合中剔除。
+    """
     nodes = [n for n in (workflow.get("nodes") or [])
-             if isinstance(n, dict) and isinstance(n.get("id"), str)]
+             if isinstance(n, dict) and isinstance(n.get("id"), str)
+             and str(n.get("type") or "") != "note"]
     ids = [n["id"] for n in nodes]
     # 只剔除触发边 key；连接器（IF_i→IF_{i+1}）保留在 Kahn 图中
     triggers_map, _ = _loopback_triggers(workflow)

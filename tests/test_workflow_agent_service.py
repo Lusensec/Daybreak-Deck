@@ -108,6 +108,38 @@ def test_auto_layout_and_variables(iso_root):
         agent._op_set_variables(draft, {"variables": [{"name": "bad-name", "type": "string"}]})
 
 
+def test_add_note_node_and_layout_preserves_note(iso_root):
+    """add_node(type="note") 成功；auto_layout 不改变 note 的 x/y。"""
+    wf = ws.create_workflow("便利贴布局")
+    session = _session(wf)
+    draft = session["draft"]
+    start_id = next(n["id"] for n in draft["nodes"] if n["type"] == "start")
+
+    # 添加 note
+    note = agent._op_add_node(draft, {"type": "note"})
+    note_node = agent._find_node(draft, note["node_id"])
+    assert note_node is not None
+    assert note_node["type"] == "note"
+    assert "content" in note_node["data"]
+    assert note_node["data"]["color"] == "purple"
+    orig_x, orig_y = note_node["x"], note_node["y"]
+
+    # 添加 end + delay，连线后做 auto_layout
+    end = agent._op_add_node(draft, {"type": "end"})
+    delay = agent._op_add_node(draft, {"type": "delay", "data": {"seconds": 1}})
+    agent._op_connect(draft, {"source": start_id, "target": delay["node_id"]})
+    agent._op_connect(draft, {"source": delay["node_id"], "target": end["node_id"]})
+    agent._op_auto_layout(draft, {})
+
+    # note 的 x/y 保持不变
+    note_after = agent._find_node(draft, note["node_id"])
+    assert note_after["x"] == orig_x, "auto_layout 不应改变 note 的 x"
+    assert note_after["y"] == orig_y, "auto_layout 不应改变 note 的 y"
+    # 非 note 节点被重排
+    start_node = next(n for n in draft["nodes"] if n["type"] == "start")
+    assert float(start_node["x"]) >= 80, "start 节点应被布局"
+
+
 def test_finish_proposal_apply_and_undo(iso_root):
     wf = ws.create_workflow("应用建议")
     session, _start, delay_id, _end = _draft_with_end(wf)

@@ -1,15 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Handle, Position, useNodesStore, type Node, type NodeProps } from "@xyflow/react";
 import {
   AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, FileText, Flag,
   FolderOpen, GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
-  ScanText, Send, Sparkles, Terminal, Video, Workflow as WorkflowIcon, Wrench, XCircle, Zap,
+  ScanText, Send, Sparkles, StickyNote, Terminal, Video, Workflow as WorkflowIcon, Wrench, XCircle, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useMenuStore } from "../menu/store";
 import { usePluginStore } from "./plugins";
-import { useWorkflowStore } from "./store";
+import { useWorkflowStore, patchWorkflowNodeData } from "./store";
 import type { WorkflowNodeType } from "./store";
 import { referenceNodeId } from "./variables";
 import { apiUrl, bridgeToken, sendCommand } from "../../services/ws";
@@ -65,6 +65,7 @@ const NODE_ICONS: Record<WorkflowNodeType, LucideIcon> = {
   batch: Layers,
   aggregate: Combine,
   async_task: Zap,
+  note: StickyNote,
   tool: Wrench,
   command: Terminal,
   http: Send,
@@ -152,6 +153,11 @@ export function nodeSummary(type: string, data: Record<string, unknown>): string
       const base = type === "batch" ? `批处理 ${text(data.items) || "未配置数组"}`
         : "异步分支";
       return `${base} · 子节点 ${count}`;
+    }
+    case "note": {
+      const noteContent = text(data.content);
+      if (!noteContent) return "空白便利贴";
+      return noteContent.slice(0, 30);
     }
     case "aggregate": {
       const items = Array.isArray(data.items) ? data.items : [];
@@ -793,6 +799,115 @@ function NodeRunPanel({ nodeId, type, input }: {
   );
 }
 
+/** 便利贴颜色选项（5 档，与 data.color 字段对应） */
+const NOTE_COLORS = ["yellow", "green", "blue", "purple", "orange"] as const;
+
+/** 便利贴卡片：无 Handle、无运行状态；双击就地编辑，右上角色点切换颜色 */
+function NoteCard({ id, data }: { id: string; data: NodeData }) {
+  const content = String(data.content ?? "");
+  const color = String(data.color ?? "purple");
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const taRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // 进入编辑态时自动聚焦 textarea，光标移到末尾
+  useEffect(() => {
+    if (editing && taRef.current) {
+      taRef.current.focus();
+      const len = taRef.current.value.length;
+      taRef.current.setSelectionRange(len, len);
+    }
+  }, [editing]);
+
+  function startEdit() {
+    setDraft(content);
+    setEditing(true);
+  }
+
+  /** 保存编辑：内容无变化则不触发 store 更新 */
+  function commit() {
+    if (draft !== content) patchWorkflowNodeData(id, { content: draft });
+    setEditing(false);
+  }
+
+  function cancelEdit() {
+    setEditing(false);
+  }
+
+  function onTextKeyDown(e: ReactKeyboardEvent<HTMLTextAreaElement>) {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      commit();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelEdit();
+    }
+  }
+
+  function setColor(c: string) {
+    patchWorkflowNodeData(id, { color: c });
+  }
+
+  const lines = content.split("\n");
+  const firstLine = lines[0];
+  const restLines = lines.slice(1);
+  const isEmpty = content.trim() === "";
+
+  /** 阻止画布拖拽/缩放事件冒泡（React Flow 约定） */
+  const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+
+  return (
+    <div
+      className={`wf-node wf-node--note wf-note--${color}`}
+      onDoubleClick={(e) => { e.stopPropagation(); startEdit(); }}
+      onMouseDown={stop}
+    >
+      {/* 右上角色点：只读态 hover 显示，编辑态常显（wf-note__colors--visible） */}
+      <div className={`wf-note__colors${editing ? " wf-note__colors--visible" : ""}`}>
+        {NOTE_COLORS.map((c) => (
+          <button
+            key={c}
+            type="button"
+            className={`wf-note__dot wf-note__dot--${c}${c === color ? " is-active" : ""}`}
+            title={c}
+            onMouseDown={stop}
+            onClick={(e) => { e.stopPropagation(); setColor(c); }}
+          />
+        ))}
+      </div>
+
+      {editing ? (
+        <textarea
+          ref={taRef}
+          className="wf-note__editor nodrag nopan"
+          value={draft}
+          rows={Math.max(3, Math.min(8, draft.split("\n").length))}
+          placeholder="输入便利贴内容…"
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onTextKeyDown}
+          onBlur={commit}
+          onMouseDown={stop}
+        />
+      ) : (
+        <div className="wf-note__content nodrag nopan">
+          {isEmpty ? (
+            <div className="wf-note__line wf-note__line--empty">（空白）</div>
+          ) : (
+            <>
+              <div className="wf-note__line wf-note__line--first">{firstLine}</div>
+              {restLines.map((line, i) => (
+                <div key={i} className="wf-note__line">{line}</div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 自定义节点：按 type 展示中文名与图标，按 data.__status 展示运行状态色 */
 export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
   const meta = NODE_META[type as WorkflowNodeType];
@@ -826,6 +941,15 @@ export function WorkflowNodeCard({ id, type, data }: NodeProps<FlowNode>) {
     ? (text(data.icon_path) || pluginRef?.icon_path || "")
     : "";
   const [iconFailed, setIconFailed] = useState(false);
+
+  // 便利贴节点：独立渲染分支，无 Handle、无状态色、无运行面板
+  if (type === "note") {
+    return (
+      <div className="wf-nodewrap wf-nodewrap--note">
+        <NoteCard id={id} data={data} />
+      </div>
+    );
+  }
 
   return (
     <div className="wf-nodewrap">

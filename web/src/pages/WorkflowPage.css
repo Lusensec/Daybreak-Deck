@@ -1292,6 +1292,107 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 
 /* ---- 节点下方运行状态下拉 ---- */
+
+/* ---- 便利贴（note）节点 ---- */
+.wf-nodewrap--note {
+  width: 240px;
+}
+.wf-node--note {
+  --wf-kind: var(--color-text-secondary);
+  width: 240px;
+  padding: 12px 14px;
+  border: none;
+  border-radius: 8px;
+  background: #d8c9f5;
+  color: #3b2f5b;
+  font-size: var(--text-xs);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  cursor: default;
+  position: relative;
+  overflow: visible;
+  transition: box-shadow 0.12s;
+}
+.wf-node--note:hover { box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16); }
+
+/* 5 色变体：背景 + 文字色（保证对比度） */
+.wf-note--yellow { background: #fdeaa6; color: #5a4a10; }
+.wf-note--green  { background: #c8f0c4; color: #1f5a20; }
+.wf-note--blue   { background: #c5dff5; color: #1a3a5c; }
+.wf-note--purple { background: #d8c9f5; color: #3b2f5b; }
+.wf-note--orange { background: #f5d4a8; color: #5a3a10; }
+
+/* 首行加粗 */
+.wf-note__line--first {
+  font-weight: var(--weight-semibold);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.wf-note__line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+}
+.wf-note__line--empty {
+  color: rgba(59, 47, 91, 0.45);
+  font-style: italic;
+}
+
+/* 右上角色点：只读态 hover 显示，编辑态常显（wf-note__colors--visible） */
+.wf-note__colors {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 3px;
+  opacity: 0;
+  transition: opacity 0.12s;
+  z-index: 1;
+}
+.wf-node--note:hover .wf-note__colors,
+.wf-note__colors--visible {
+  opacity: 1;
+}
+.wf-note__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  cursor: pointer;
+  padding: 0;
+  flex: 0 0 auto;
+  transition: transform 0.1s;
+}
+.wf-note__dot:hover { transform: scale(1.3); }
+.wf-note__dot--yellow { background: #fdeaa6; }
+.wf-note__dot--green  { background: #c8f0c4; }
+.wf-note__dot--blue   { background: #c5dff5; }
+.wf-note__dot--purple { background: #d8c9f5; }
+.wf-note__dot--orange { background: #f5d4a8; }
+.wf-note__dot.is-active {
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.25);
+}
+
+/* 编辑态 textarea */
+.wf-note__editor {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  resize: none;
+  padding: 0;
+}
+
+/* 节点卡片编辑区在 React Flow 里需要 nodrag nopan，参考现有 .wf-noderun__head 做法 */
+.wf-node--note .wf-note__content,
+.wf-node--note .wf-note__editor {
+  pointer-events: auto;
+}
+
+/* ---- 节点下方运行状态下拉（续） ---- */
 .wf-noderun {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);

@@ -200,6 +200,15 @@ export const NODE_SCHEMA: NodeSchemaItem[] = [
     },
   },
   {
+    type: "note",
+    label: "便利贴",
+    category: "system",
+    defaultData: {
+      "content": "",
+      "color": "purple"
+    },
+  },
+  {
     type: "tool",
     label: "工具",
     category: "tool",
@@ -380,6 +389,7 @@ export const NODE_ORDER = [
   "batch",
   "aggregate",
   "async_task",
+  "note",
   "tool",
   "command",
   "http",

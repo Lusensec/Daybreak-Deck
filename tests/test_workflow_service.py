@@ -1340,6 +1340,63 @@ def test_code_value_coerce_supports_file_and_array_subtypes():
     assert ws._coerce_code_value('{"a": 1}', "object") == {"a": 1}
 
 
+def test_validate_note_without_edges_ok(iso_root):
+    """含无边便利贴的工作流：note 无边、无必填项，校验通过。"""
+    note = _node("n1", "note", content="这是一条便利贴", color="purple")
+    assert ws.validate_workflow(_wf([_node("s", "start"), note, _node("e", "end")], [])) == []
+
+
+def test_validate_edge_connecting_note_rejected(iso_root):
+    """便利贴不能连线：source 或 target 为 note 的边报"便利贴"错误。"""
+    note = _node("n1", "note", content="x")
+    # source 是 note
+    errors = ws.validate_workflow(
+        _wf([_node("s", "start"), note, _node("e", "end")],
+            [{"id": "e1", "source": "n1", "target": "e"}]))
+    assert any("便利贴" in e for e in errors)
+    # target 是 note
+    errors = ws.validate_workflow(
+        _wf([_node("s", "start"), note, _node("e", "end")],
+            [{"id": "e1", "source": "s", "target": "n1"}]))
+    assert any("便利贴" in e for e in errors)
+
+
+def test_validate_container_body_note_rejected(iso_root):
+    """loop / batch / async_task 的子画布不允许包含 note。"""
+    for ctype in ("loop", "batch", "async_task"):
+        body = {"nodes": [
+            _node("s2", "start"),
+            _node("n2", "note", content="子画布里的便利贴"),
+            _node("e2", "end"),
+        ], "edges": []}
+        if ctype == "loop":
+            container = _node("l", "loop", loop_type="count", count=1, body=body)
+        elif ctype == "batch":
+            container = _node("b", "batch", items="", concurrency=1, body=body)
+        else:
+            container = _node("a", "async_task", timeout=30, body=body)
+        errors = ws.validate_workflow(_wf([_node("s", "start"), container], []))
+        assert any("子画布" in e and "便利贴" in e for e in errors), (
+            f"{ctype} 子画布含 note 应报错，实际：{errors}")
+
+
+def test_run_note_not_in_execution_records(iso_root):
+    """含 note 的工作流运行成功：note 不在 run['nodes']，其他节点正常执行。"""
+    note = _node("n1", "note", content="运行记录里不该出现我")
+    wf = _persist(
+        [_node("s", "start"), note, _node("d", "delay", seconds=0.01), _node("e", "end")],
+        _chain("s", "d", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "success"
+    assert run["nodes"]["s"]["status"] == "success"
+    assert run["nodes"]["d"]["status"] == "success"
+    assert run["nodes"]["e"]["status"] == "success"
+    assert "n1" not in run["nodes"], "note 节点不应出现在运行记录中"
+    # _topo_order 直接验证
+    order = ws._topo_order(wf)
+    assert "n1" not in order
+
+
 def test_async_task_result_is_written_back(iso_root):
     body = {"nodes": [_node("ac", "code", code="print('async-ok')")], "edges": []}
     nodes = [

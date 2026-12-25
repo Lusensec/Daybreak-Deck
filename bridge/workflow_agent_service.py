@@ -507,7 +507,13 @@ def _op_set_variables(draft: dict, args: dict) -> dict:
 
 
 def _op_auto_layout(draft: dict, _args: dict) -> dict:
-    nodes = [n for n in (draft.get("nodes") or []) if isinstance(n, dict)]
+    """BFS 深度自动布局；便利贴（note）不参与布局，保留用户摆放位置。"""
+    # 布局只处理非 note 节点
+    layout_nodes = [
+        n for n in (draft.get("nodes") or [])
+        if isinstance(n, dict) and str(n.get("type") or "") != "note"
+    ]
+    nodes = layout_nodes
     edges = [e for e in (draft.get("edges") or []) if isinstance(e, dict)]
     ids = [str(n.get("id")) for n in nodes]
     index = {nid: n for nid, n in zip(ids, nodes)}

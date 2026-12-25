@@ -10,6 +10,7 @@ export type WorkflowNodeType =
   | "start" | "end" | "tool" | "command" | "http" | "delay"
   | "llm" | "image_ai" | "video_ai" | "audio_ai"
   | "code" | "if" | "error" | "loop" | "batch" | "aggregate" | "async_task"
+  | "note"
   | "browser_open" | "browser_wait" | "browser_click" | "browser_input"
   | "browser_extract" | "browser_js" | "browser_screenshot";
 
@@ -969,6 +970,22 @@ export function setWorkflowCanvasSaver(fn: (() => Promise<boolean>) | null): voi
 /** 注册静默自动保存器（离开守卫优先使用） */
 export function setWorkflowCanvasAutoSaver(fn: (() => Promise<boolean>) | null): void {
   _canvasAutoSaver = fn;
+}
+
+/** 编辑页挂载时注册的「更新画布节点 data」实现：供 note 卡片就地编辑 / 换色使用。
+ *  画布 nodes 在编辑页本地 state，note 卡片无法直接拿到 setNodes，故走此注册器。 */
+let _nodeDataUpdater: ((nodeId: string, patch: Record<string, unknown>) => void) | null = null;
+
+/** 注册节点数据更新器（画布挂载时调用；卸载时传 null 注销） */
+export function setWorkflowNodeDataUpdater(
+  fn: ((nodeId: string, patch: Record<string, unknown>) => void) | null,
+): void {
+  _nodeDataUpdater = fn;
+}
+
+/** 调用已注册的节点数据更新器（无注册器时为 no-op） */
+export function patchWorkflowNodeData(nodeId: string, patch: Record<string, unknown>): void {
+  if (_nodeDataUpdater) _nodeDataUpdater(nodeId, patch);
 }
 
 /**

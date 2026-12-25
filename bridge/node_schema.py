@@ -128,6 +128,11 @@ NODE_SCHEMA: list[dict] = [
         "type": "async_task", "label": "异步任务", "category": "system",
         "default_data": {"timeout": 60, "body": {"nodes": [], "edges": []}},
     },
+    # 便利贴：纯注释节点，不连线、不执行、不参与自动布局；子画布禁用
+    {
+        "type": "note", "label": "便利贴", "category": "system",
+        "default_data": {"content": "", "color": "purple"},
+    },
     {
         "type": "tool", "label": "工具", "category": "tool",
         "default_data": {"menu": "", "name": ""},
