@@ -21,6 +21,7 @@ import { RUN_STATUS_LABEL, bindWorkflowEvents, bindWorkflowRunEvents, setWorkflo
 import type { Workflow, WorkflowGroup, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport, RunStatus } from "../features/workflow/store";
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
+import { useWorkflowStatusStore } from "../store/workflowStatus";
 import { AgentChatPanel } from "../features/workflow/agent/AgentChatPanel";
 import { AgentSkillPicker } from "../features/workflow/agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKnowledgePicker";
@@ -1326,6 +1327,9 @@ export function WorkflowEditorPage() {
         // 顶部标签栏：确保当前工作流在标签列表中并激活
         useWorkflowTabs.getState().ensure(wf.id, wf.name);
         useWorkflowTabs.getState().setActive(wf.id);
+        // 进入该工作流 = 已查看：清除「完成未查看」标记（标签三色点唯一清除点，
+        // 主窗/浮窗经 localStorage + storage 事件互清，见 workflowStatus store）
+        useWorkflowStatusStore.getState().markViewed(wf.id);
         // 页面加载/切换工作流：恢复最近一次运行状态
         void loadLatestRun(id);
       }

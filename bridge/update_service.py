@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.55"
+APP_VERSION = "3.2.56"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.56":
+"""
+工作流标签三色点（与全局 Agent 三色点同机制）：
+1、未激活的工作流标签在运行中（黄）/完成未查看（绿）/失败未查看（红）时用三色点顶替 × 关闭按钮，防误关、只能点击查看；点击打开进入编辑页后自动清除「完成未查看」标记并恢复 ×
+2、运行事件全局感知（即使没打开该工作流也能感知后台/定时运行），完成/失败时右上角 toast 提示并可一键跳转该工作流；主窗/浮窗经 localStorage + storage 事件互清
+3、新增只读 RPC workflow.running.list（暴露 _runs 注册表在途工作流快照），窗口重载/桥接连后回灌「运行中」黄点
+""",
     "v3.2.55":
 """
 便利贴节点编辑与尺寸优化：

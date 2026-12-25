@@ -3667,6 +3667,19 @@ def has_active_run(workflow_id) -> bool:
                    for r in _runs.values())
 
 
+def list_running_workflows() -> list:
+    """当前运行中的工作流 id 列表（去重、排序）：前端重载后重建工作流「运行中」黄点。
+
+    只读，读 _runs 注册表即返回，不影响在途运行。顶层运行以真实 workflow_id 登记；
+    子画布/嵌套调用的 workflow_id 带 '::call::' 前缀，不会命中任何标签 id，随顶层
+    一起被列出（父工作流在跑即视为该工作流在途），前端按标签 id 精确匹配即自然过滤。"""
+    with _runs_lock:
+        ids = {str(r.get("workflow_id") or "") for r in _runs.values()
+               if r.get("status") == "running"}
+    ids.discard("")
+    return sorted(ids)
+
+
 def list_runs(workflow_id=None) -> list:
     """最近运行摘要（按 started_at 倒序），可按工作流过滤。"""
     wid = str(workflow_id).strip() if workflow_id else None

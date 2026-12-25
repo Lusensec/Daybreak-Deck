@@ -61,7 +61,8 @@ from .workflow_service import (list_workflows, get_workflow, create_workflow,
                                list_groups, create_group, rename_group,
                                set_group_color, reorder_groups, delete_group,
                                validate_workflow, run_workflow, cancel_run,
-                               get_run_status, list_runs, debug_node, WorkflowError)
+                               get_run_status, list_runs, list_running_workflows,
+                               debug_node, WorkflowError)
 from . import node_schema
 from . import workflow_agent_service
 from . import workflow_chat_service
@@ -521,6 +522,12 @@ def _register_builtin_commands() -> None:
             run = await asyncio.to_thread(get_run_status, runs[0]["run_id"]) if runs else None
         return {"run": run}
 
+    async def _workflow_running_list(_p, _ws) -> dict:
+        # 只读：运行中工作流 id 快照（前端重载后重建工作流「运行中」黄点），
+        # 读 _runs 注册表即返回，已加入 server.UNTETHERED_COMMANDS 免全局写锁排队
+        ids = await asyncio.to_thread(list_running_workflows)
+        return {"running": ids}
+
     _bus.register("workflow.list", _workflow_list)
     _bus.register("workflow.get", _workflow_get)
     _bus.register("workflow.create", _workflow_create)
@@ -565,6 +572,7 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.run_now", _workflow_run_now)
     _bus.register("workflow.cancel", _workflow_cancel)
     _bus.register("workflow.status", _workflow_status)
+    _bus.register("workflow.running.list", _workflow_running_list)
 
     async def _workflow_node_debug(p, _ws) -> dict:
         return await asyncio.to_thread(

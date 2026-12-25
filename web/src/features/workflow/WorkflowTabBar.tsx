@@ -1,11 +1,42 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Loader2, Plus, X } from "lucide-react";
 import { useWorkflowStore, confirmLeaveWorkflow } from "./store";
 import type { WorkflowSummary } from "./store";
-import { useWorkflowTabs } from "./tabs";
+import { useWorkflowTabs, type WorkflowTab } from "./tabs";
 import { useToast } from "../../components/toast";
-import { DetachableTab } from "../floating/DetachableTab";
+import { DetachableTab, type DetachableTabStatus } from "../floating/DetachableTab";
+import { useWorkflowStatus } from "../../store/workflowStatus";
+
+/** 单个工作流标签：按该工作流状态（运行中/完成未查看/失败未查看）显示三色点，
+ *  未激活且有点时顶替关闭按钮（防误关，只能点击查看）；激活或无状态时保持 × 可关闭 */
+function WorkflowTabItem({ tab, active, barRef, onOpen, onClose, onDetached }: {
+  tab: WorkflowTab;
+  active: boolean;
+  barRef: RefObject<HTMLElement | null>;
+  onOpen: () => void;
+  onClose: () => void;
+  onDetached?: () => void;
+}) {
+  const { running, unviewed } = useWorkflowStatus();
+  const unv = unviewed.get(tab.id);
+  const status: DetachableTabStatus | null = running.has(tab.id)
+    ? "running"
+    : unv ? (unv.ok ? "ok" : "err") : null;
+  return (
+    <DetachableTab
+      kind="workflow"
+      targetId={tab.id}
+      name={tab.name}
+      active={active}
+      barRef={barRef}
+      status={status}
+      onOpen={onOpen}
+      onClose={onClose}
+      onDetached={onDetached}
+    />
+  );
+}
 
 /** 工作流顶部标签栏：固定「全部工作流」+ 已打开工作流标签（类似浏览器标签页） */
 export function WorkflowTabBar() {
@@ -103,11 +134,9 @@ export function WorkflowTabBar() {
       </button>
 
       {tabs.map((t) => (
-        <DetachableTab
+        <WorkflowTabItem
           key={t.id}
-          kind="workflow"
-          targetId={t.id}
-          name={t.name}
+          tab={t}
           active={!routeId ? false : t.id === routeId}
           barRef={barRef}
           onOpen={() => void openWorkflow(t.id, t.name)}

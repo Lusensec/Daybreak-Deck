@@ -14,12 +14,15 @@ import { useSettingsModal } from "../store/settingsModal";
 import { bindMenuEvents, useMenuStore } from "../features/menu/store";
 import { FIXED_MENUS } from "../features/menu/fixedMenus";
 import { useBrowserStore } from "../features/browser/store";
-import { confirmLeaveWorkflow } from "../features/workflow/store";
+import { confirmLeaveWorkflow, useWorkflowStore } from "../features/workflow/store";
 import { useLiveRunBootstrap, useLiveRun } from "../features/agent/liveRun";
 import {
   useAgentStatusStore, bindAgentStatusSync,
   refreshAgentNameCache, getAgentName,
 } from "../store/agentStatus";
+import {
+  useWorkflowStatusStore, bindWorkflowStatusSync, seedWorkflowRunning,
+} from "../store/workflowStatus";
 import { useDetachStore } from "../features/floating/detachStore";
 import { closeFloat, bindFloatEvents, syncFloats } from "../features/floating/floatClient";
 import { FloatingWindowHost } from "../features/floating/FloatingWindow";
@@ -360,8 +363,10 @@ export default function AppShell() {
         );
       })
       .catch(() => {});
-    const unbind = bindAgentStatusSync(); // 主窗/浮窗互清：storage 事件 + focus 重读回灌
-    return unbind;
+    void seedWorkflowRunning(); // 工作流黄点：在途工作流快照回灌（重载后重建运行中）
+    const unbind = bindAgentStatusSync();      // 主窗/浮窗互清：storage 事件 + focus 重读回灌
+    const unbindWf = bindWorkflowStatusSync(); // 工作流完成标记同理跨实例互清
+    return () => { unbind(); unbindWf(); };
   }, []);
 
   // 桥接「未连接 → 已连接」跳变时补拉：挂载时的 agent.list / agent.running.list
@@ -380,7 +385,44 @@ export default function AppShell() {
         );
       })
       .catch(() => {});
+    void seedWorkflowRunning(); // 重连后同样回灌在途工作流
   }, [online]);
+
+  // 工作流状态指示点接线（仿 Agent add-agent-status-indicator）：
+  //  运行事件是全局总线事件——即使当前没打开该工作流也能感知（store 那条只管 current 展示）。
+  //   run.started → 加入 running；run.finished → 移出 running，
+  //   success/failed 写「完成未查看」标记且当前不在该工作流编辑页 → toast（带「查看」跳编辑页）；
+  //   cancelled/skipped 用户主动/无实质结果不打标不弹。嵌套调用（workflow_id 带 '::'）忽略。
+  useEffect(() => {
+    const onStarted = (p: Record<string, unknown>) => {
+      const wfId = String(p.workflow_id ?? "");
+      if (!wfId || wfId.includes("::")) return; // 顶层运行才计标签
+      useWorkflowStatusStore.getState().addRunning(wfId);
+    };
+    const onFinished = (p: Record<string, unknown>) => {
+      const wfId = String(p.workflow_id ?? "");
+      if (!wfId || wfId.includes("::")) return;
+      useWorkflowStatusStore.getState().removeRunning(wfId);
+      const status = String(p.status ?? "");
+      if (status !== "success" && status !== "failed") return; // 取消/跳过不打标不弹
+      const ok = status === "success";
+      useWorkflowStatusStore.getState().markCompleted(wfId, ok);
+      // 正在该工作流编辑页 → 不弹（进入即由 markViewed 清除标记）
+      if (location.pathname === "/workflows/" + encodeURIComponent(wfId)) return;
+      const name = useWorkflowStore.getState().list.find((w) => w.id === wfId)?.name || "工作流";
+      toast.push(ok ? "ok" : "err", `${name} ${ok ? "运行完成" : "运行失败"}`, 8000, {
+        action: "查看",
+        onAction: () => {
+          void confirmLeaveWorkflow().then((allowed) => {
+            if (allowed) navigate("/workflows/" + encodeURIComponent(wfId));
+          });
+        },
+      });
+    };
+    const u1 = subscribeEvent("workflow.run.started", onStarted);
+    const u2 = subscribeEvent("workflow.run.finished", onFinished);
+    return () => { u1(); u2(); };
+  }, [location.pathname, toast, navigate]);
 
   // 子窗口「主窗口打开」入口（window.navigate，后端已把主窗提前）：导航到目标路由，
   // 走 confirmLeaveWorkflow 守卫（主窗正在编辑工作流画布时先确认）

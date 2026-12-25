@@ -6,14 +6,16 @@ import { useToast } from "../../components/toast";
 import { useLiveRun } from "../agent/liveRun";
 import { getAgentSessionSnapshot, hasLiveRunForAgent } from "../agent/sessionSnapshot";
 
-/** 标签状态点：黄=运行中脉冲 / 绿=已完成未查看 / 红=失败未查看（Agent 标签专用） */
+/** 标签状态点：黄=运行中脉冲 / 绿=已完成未查看 / 红=失败未查看（Agent / 工作流通用） */
 export type DetachableTabStatus = "running" | "ok" | "err";
 
+/** 标签状态点文案（按 kind 加前缀） */
 const TAB_STATUS_TITLE: Record<DetachableTabStatus, string> = {
-  running: "Agent 运行中，点击查看",
-  ok: "Agent 已完成，点击查看",
-  err: "Agent 执行失败，点击查看",
+  running: "运行中，点击查看",
+  ok: "已完成，点击查看",
+  err: "执行失败，点击查看",
 };
+const KIND_LABEL: Record<"workflow" | "agent", string> = { workflow: "工作流", agent: "Agent" };
 
 /**
  * 可拖出为子窗口的标签（工作流 / Agent 共用）。
@@ -85,7 +87,7 @@ export function DetachableTab({
 
   // 未激活且有状态点：状态点顶替关闭按钮，不可关闭，只能点击切换查看
   const showStatus = !active && status != null;
-  const statusTitle = status ? TAB_STATUS_TITLE[status] : "";
+  const statusTitle = status ? `${KIND_LABEL[kind]} ${TAB_STATUS_TITLE[status]}` : "";
   return (
     <div
       className={

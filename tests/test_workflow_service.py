@@ -714,6 +714,29 @@ def test_run_status_and_list(iso_root):
     assert ws.list_runs("other-workflow-id") == []
 
 
+def test_list_running_workflows_reflects_registry(iso_root):
+    """list_running_workflows 只列出 _runs 中 status==running 的 workflow_id。"""
+    saved = dict(ws._runs)
+    try:
+        ws._runs.clear()
+        ws._runs["r1"] = {"run_id": "r1", "workflow_id": "wfA", "status": "running",
+                           "started_at": "2024-01-01T00:00:00"}
+        ws._runs["r2"] = {"run_id": "r2", "workflow_id": "wfB", "status": "success",
+                           "started_at": "2024-01-01T00:00:00"}
+        # 嵌套调用：顶层 wfA 调 wfC，子 run 以 '::call::' 前缀登记，随顶层一起在列
+        ws._runs["r3"] = {"run_id": "r3", "workflow_id": "wfA::call:wfC", "status": "running",
+                           "started_at": "2024-01-01T00:00:00"}
+        running = ws.list_running_workflows()
+        assert "wfA" in running
+        assert "wfA::call:wfC" in running
+        assert "wfB" not in running  # 已结束的不在列
+        # 排序稳定
+        assert running == sorted(running)
+    finally:
+        ws._runs.clear()
+        ws._runs.update(saved)
+
+
 def test_archive_node_artifacts(iso_root):
     """节点输出中的本地文件复制到 data/runs/<工作流>/<运行>/<节点>/。"""
     src = iso_root / "data" / "workflow-assets" / "a.png"

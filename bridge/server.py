@@ -186,6 +186,8 @@ UNTETHERED_COMMANDS = frozenset({
     "agent.ask_user.resolve",
     # 只读快命令：在途对话快照（读锁快照即返回），免全局写锁排队
     "agent.running.list",
+    # 只读快命令：运行中工作流快照（读 _runs 注册表即返回），前端重建工作流黄点
+    "workflow.running.list",
     # 拉取上游 /models 最长等待 20 秒，不应阻塞其他设置与菜单操作
     "llm.remote_models",
 })
