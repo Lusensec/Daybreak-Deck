@@ -12,7 +12,7 @@ def test_note_entry_in_schema():
     assert note is not None, "NODE_SCHEMA 缺少 note 条目"
     assert note["label"] == "便利贴"
     assert note["category"] == "system"
-    assert note["default_data"] == {"content": "", "color": "purple"}
+    assert note["default_data"] == {"content": "", "color": "purple", "width": 240, "height": 0}
     # node_types 中也能找到
     assert "note" in node_schema.node_types()
 

@@ -205,7 +205,9 @@ export const NODE_SCHEMA: NodeSchemaItem[] = [
     category: "system",
     defaultData: {
       "content": "",
-      "color": "purple"
+      "color": "purple",
+      "width": 240,
+      "height": 0
     },
   },
   {

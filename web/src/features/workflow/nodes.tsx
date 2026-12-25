@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import {
+  useEffect, useMemo, useRef, useState,
+  type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent, type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
-import { Handle, Position, useNodesStore, type Node, type NodeProps } from "@xyflow/react";
+import { Handle, Position, useNodesStore, useViewportStore, type Node, type NodeProps } from "@xyflow/react";
 import {
   AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, FileText, Flag,
   FolderOpen, GitBranch, Globe, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
@@ -802,13 +806,35 @@ function NodeRunPanel({ nodeId, type, input }: {
 /** 便利贴颜色选项（5 档，与 data.color 字段对应） */
 const NOTE_COLORS = ["yellow", "green", "blue", "purple", "orange"] as const;
 
-/** 便利贴卡片：无 Handle、无运行状态；双击就地编辑，右上角色点切换颜色 */
+/** 便利贴尺寸 clamp 范围：宽 160–640，高 80–480 */
+const NOTE_W_MIN = 160, NOTE_W_MAX = 640, NOTE_H_MIN = 80, NOTE_H_MAX = 480;
+
+/** 便利贴卡片：无 Handle、无运行状态；双击就地编辑，右上角色点切换颜色，
+ *  右下角手柄拖拽调整宽高（width 默认 240；height=0 自动高度随内容全展开，
+ *  显式设值后内容超出时内部滚动），尺寸落盘到节点 data */
 function NoteCard({ id, data }: { id: string; data: NodeData }) {
   const content = String(data.content ?? "");
   const color = String(data.color ?? "purple");
+  const width = Number(data.width ?? 240) || 240;
+  const height = Number(data.height ?? 0) || 0; // 0 = 自动高度
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [preview, setPreview] = useState<{ w: number; h: number } | null>(null);
   const taRef = useRef<HTMLTextAreaElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const zoom = useViewportStore((s) => s.transform[2]); // transform = [x, y, zoom]
+
+  const dispW = preview ? preview.w : width;
+  const dispH = preview ? preview.h : height;
+  const fixedH = dispH > 0;
+
+  // 自动高度模式：textarea 高度随内容自适应（无滚轮、不收缩）；固定高度模式交给容器 flex/滚动
+  useEffect(() => {
+    if (!editing || fixedH || !taRef.current) return;
+    const el = taRef.current;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + "px";
+  }, [editing, draft, fixedH, dispW]);
 
   // 进入编辑态时自动聚焦 textarea，光标移到末尾
   useEffect(() => {
@@ -850,6 +876,30 @@ function NoteCard({ id, data }: { id: string; data: NodeData }) {
     patchWorkflowNodeData(id, { color: c });
   }
 
+  /** 右下角拉伸手柄：屏幕位移 ÷ 画布 zoom = 画布位移，clamped 实时预览，松手落盘 */
+  function startResize(e: ReactPointerEvent) {
+    e.stopPropagation();
+    const zoomNow = Math.max(0.05, zoom);
+    const startW = dispW;
+    const startH = dispH > 0 ? dispH : (cardRef.current ? cardRef.current.offsetHeight : 200);
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const clampSize = (cx: number, cy: number) => ({
+      w: Math.round(Math.min(NOTE_W_MAX, Math.max(NOTE_W_MIN, startW + (cx - sx) / zoomNow))),
+      h: Math.round(Math.min(NOTE_H_MAX, Math.max(NOTE_H_MIN, startH + (cy - sy) / zoomNow))),
+    });
+    const onMove = (ev: PointerEvent) => setPreview(clampSize(ev.clientX, ev.clientY));
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      const size = clampSize(ev.clientX, ev.clientY);
+      setPreview(null);
+      if (size.w !== width || size.h !== height) patchWorkflowNodeData(id, { width: size.w, height: size.h });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
+
   const lines = content.split("\n");
   const firstLine = lines[0];
   const restLines = lines.slice(1);
@@ -860,7 +910,9 @@ function NoteCard({ id, data }: { id: string; data: NodeData }) {
 
   return (
     <div
-      className={`wf-node wf-node--note wf-note--${color}`}
+      ref={cardRef}
+      className={`wf-node wf-node--note wf-note--${color}${fixedH ? " is-fixed-h" : ""}`}
+      style={{ width: dispW, height: fixedH ? dispH : undefined }}
       onDoubleClick={(e) => { e.stopPropagation(); startEdit(); }}
       onMouseDown={stop}
     >
@@ -883,7 +935,7 @@ function NoteCard({ id, data }: { id: string; data: NodeData }) {
           ref={taRef}
           className="wf-note__editor nodrag nopan"
           value={draft}
-          rows={Math.max(3, Math.min(8, draft.split("\n").length))}
+          rows={1}
           placeholder="输入便利贴内容…"
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={onTextKeyDown}
@@ -905,6 +957,15 @@ function NoteCard({ id, data }: { id: string; data: NodeData }) {
           )}
         </div>
       )}
+
+      {/* 右下角拉伸手柄：拖拽调整宽高（屏幕位移 ÷ zoom = 画布位移） */}
+      <div
+        className="wf-note__resize nodrag nopan"
+        title="拖拽调整大小"
+        onPointerDown={startResize}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onMouseDown={stop}
+      />
     </div>
   );
 }

@@ -129,9 +129,11 @@ NODE_SCHEMA: list[dict] = [
         "default_data": {"timeout": 60, "body": {"nodes": [], "edges": []}},
     },
     # 便利贴：纯注释节点，不连线、不执行、不参与自动布局；子画布禁用
+    # width/height：卡片尺寸（width 默认 240；height=0 表示自动高度随内容全展开，
+    # 显式设值后内容超出时内部滚动）；右下角拖拽手柄调整，落盘到节点 data
     {
         "type": "note", "label": "便利贴", "category": "system",
-        "default_data": {"content": "", "color": "purple"},
+        "default_data": {"content": "", "color": "purple", "width": 240, "height": 0},
     },
     {
         "type": "tool", "label": "工具", "category": "tool",

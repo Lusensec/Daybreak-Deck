@@ -1311,7 +1311,8 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 
 /* ---- 便利贴（note）节点 ---- */
 .wf-nodewrap--note {
-  width: 240px;
+  /* 宽度由卡片内联 style 决定（可拖拽拉伸），外层不再写死 240px */
+  width: fit-content;
 }
 .wf-node--note {
   --wf-kind: var(--color-text-secondary);
@@ -1329,6 +1330,19 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   transition: box-shadow 0.12s;
 }
 .wf-node--note:hover { box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16); }
+
+/* 固定高度模式（用户拉伸设过 height）：卡片纵向 flex，内容/编辑器在剩余区域内滚动 */
+.wf-node--note.is-fixed-h {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.wf-node--note.is-fixed-h .wf-note__content,
+.wf-node--note.is-fixed-h .wf-note__editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
 
 /* 5 色变体：背景 + 文字色（保证对比度） */
 .wf-note--yellow { background: #fdeaa6; color: #5a4a10; }
@@ -1388,8 +1402,9 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.25);
 }
 
-/* 编辑态 textarea */
+/* 编辑态 textarea：自动高度模式下由 JS 按 scrollHeight 撑开，不出现滚动条 */
 .wf-note__editor {
+  display: block;
   width: 100%;
   border: none;
   outline: none;
@@ -1400,6 +1415,39 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   line-height: 1.5;
   resize: none;
   padding: 0;
+  overflow: hidden;
+  min-height: 1.5em;
+}
+
+/* 右下角拉伸手柄：拖拽调整宽高；hover / 固定高度 / 拖拽中显示 */
+.wf-note__resize {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 14px;
+  height: 14px;
+  cursor: nwse-resize;
+  opacity: 0;
+  transition: opacity 0.12s;
+  z-index: 2;
+  touch-action: none;
+}
+.wf-note__resize::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  border-radius: 0 0 3px 0;
+  opacity: 0.45;
+}
+.wf-node--note:hover .wf-note__resize,
+.wf-node--note.is-fixed-h .wf-note__resize,
+.wf-note__resize:active {
+  opacity: 1;
 }
 
 /* 节点卡片编辑区在 React Flow 里需要 nodrag nopan，参考现有 .wf-noderun__head 做法 */
