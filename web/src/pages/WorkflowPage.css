@@ -1487,11 +1487,19 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 
 /* ---- 多选悬浮工具条 ---- */
-.wf-seltoolbar {
+/* 选区工具条包裹层：承载定位（水平居中对齐选区、底部贴选区上沿 8px），
+   transform: translate(-50%,-100%) 使 left/top 即「选区顶边中点」；
+   wrapper 本身 pointer-events:none，避免偏移出的透明区挡住节点交互 */
+.wf-seltoolbar-wrap {
   position: absolute;
-  top: 14px;
-  left: 50%;
   z-index: 25;
+  transform: translate(-50%, -100%);
+  will-change: left, top;
+  pointer-events: none;
+}
+.wf-seltoolbar-wrap > .wf-seltoolbar { pointer-events: auto; }
+/* 工具条视觉样式：定位由外层 wrap 承担，此处仅外观 */
+.wf-seltoolbar {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -1501,13 +1509,12 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   background: color-mix(in srgb, var(--color-surface) 92%, transparent);
   backdrop-filter: blur(8px);
   box-shadow: var(--shadow-8, 0 8px 24px rgba(0, 0, 0, 0.16));
-  transform: translateX(-50%);
   white-space: nowrap;
   animation: wf-seltoolbar-in 0.12s ease-out;
 }
 @keyframes wf-seltoolbar-in {
-  from { opacity: 0; transform: translateX(-50%) translateY(-6px); }
-  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
+  from { opacity: 0; }
+  to   { opacity: 1; }
 }
 .wf-seltoolbar__btn {
   display: inline-flex;

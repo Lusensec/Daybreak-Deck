@@ -1488,6 +1488,42 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const nodeDragRef = useRef(false);
   const moveRafRef = useRef<number>(0);
 
+  /** 选区工具条：紧贴选区包围盒上沿 8px，随平移/缩放/拖动实时跟随 */
+  const selToolbarRef = useRef<HTMLDivElement | null>(null);
+  const [selToolbarPos, setSelToolbarPos] = useState<{ left: number; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const visible = selectedCount >= 2 || hasGroupInSelection;
+    if (!visible) { setSelToolbarPos(null); return; }
+    const inst = instRef.current;
+    const canvas = canvasRef.current;
+    if (!inst || !canvas) return;
+    const sel = nodes.filter((n) => n.selected);
+    if (sel.length === 0) { setSelToolbarPos(null); return; }
+    // 顶层项：自身被选中且父组未被选中（组内子节点跟随组，不单独参与定位）
+    const selIds = new Set(sel.map((n) => n.id));
+    const items = sel.filter((n) => !(n.parentId && selIds.has(n.parentId)));
+    // 包围盒（顶层项 position 即绝对坐标）
+    let minX = Infinity, minY = Infinity, maxX = -Infinity;
+    for (const n of items) {
+      const w = n.type === "group" ? (Number(n.data?.width ?? 520) || 520) : (n.measured?.width ?? 256);
+      minX = Math.min(minX, n.position.x);
+      minY = Math.min(minY, n.position.y);
+      maxX = Math.max(maxX, n.position.x + w);
+    }
+    // 选区顶边中点 → 视口(client)坐标，再换算为相对 .wf-canvas 的坐标
+    const anchor = inst.flowToScreenPosition({ x: (minX + maxX) / 2, y: minY });
+    const cRect = canvas.getBoundingClientRect();
+    const bar = selToolbarRef.current;
+    const barW = bar?.offsetWidth ?? 240;
+    const barH = bar?.offsetHeight ?? 40;
+    const canvasW = canvas.clientWidth;
+    const canvasH = canvas.clientHeight;
+    // 水平夹取在画布内（工具条中心对齐选区）；垂直：选区上沿再上 8px，且不出画布
+    const left = Math.max(barW / 2 + 6, Math.min(anchor.x - cRect.left, canvasW - barW / 2 - 6));
+    const top = Math.max(6, Math.min(anchor.y - cRect.top - 8, canvasH - barH - 6));
+    setSelToolbarPos({ left, top });
+  }, [nodes, viewport, selectedCount, hasGroupInSelection]);
+
   // 外部文档同步（画布 Agent 应用/撤销、其他窗口写入）：就地更新画布，不重挂编辑器，
   // 这样右侧 Agent 面板与聊天记录不会丢失。自己的保存不会递增 syncToken。
   const syncToken = useWorkflowStore((s) => s.syncToken);
@@ -2891,18 +2927,24 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         <div className="wf-canvas" ref={canvasRef}>
           <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Shift + 单击多选 · Ctrl + 拖拽框选</div>
           {selectedCount >= 2 || hasGroupInSelection ? (
-            <SelectionToolbar
-              count={selectedCount}
-              hasGroup={hasGroupInSelection}
-              canGroup={selectedCount >= 2 && !hasGroupInSelection}
-              onAlignRow={alignRow}
-              onAlignColumn={alignColumn}
-              onAlignGrid={alignGrid}
-              onDuplicate={duplicateSelection}
-              onGroup={groupSelection}
-              onUngroup={ungroupSelection}
-              onDelete={() => { void deleteNodes(getSelectedIds()); }}
-            />
+            <div
+              className="wf-seltoolbar-wrap"
+              ref={selToolbarRef}
+              style={selToolbarPos ? { left: selToolbarPos.left, top: selToolbarPos.top } : undefined}
+            >
+              <SelectionToolbar
+                count={selectedCount}
+                hasGroup={hasGroupInSelection}
+                canGroup={selectedCount >= 2 && !hasGroupInSelection}
+                onAlignRow={alignRow}
+                onAlignColumn={alignColumn}
+                onAlignGrid={alignGrid}
+                onDuplicate={duplicateSelection}
+                onGroup={groupSelection}
+                onUngroup={ungroupSelection}
+                onDelete={() => { void deleteNodes(getSelectedIds()); }}
+              />
+            </div>
           ) : null}
           {conflict ? (
             <div className="wf-conflict" role="alert">

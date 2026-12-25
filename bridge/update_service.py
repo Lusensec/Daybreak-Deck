@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.60"
+APP_VERSION = "3.2.61"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.61":
+"""
+多选选区工具条跟随显示在选区包围盒上沿：
+1、选中多个节点时工具条显示在选区包围盒顶边上方 8px、水平居中对齐选区，随画布平移/缩放/节点拖动实时跟随
+2、工具条位置在画布内夹取不溢出；组内子节点不单独参与定位（以父组为准），选组时不会出现错位
+""",
     "v3.2.60":
 """
 工作流画布多选工具条与分组容器节点：
