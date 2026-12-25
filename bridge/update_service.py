@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.57"
+APP_VERSION = "3.2.58"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.58":
+"""
+变量菜单二级展开层位置修复：
+1、变量选择菜单（节点参数输入框 / 属性面板）的二级展开层不再固定贴菜单顶部，改为跟随悬停的行对齐展开，并做视口顶/底 8px 夹紧，列表滚动后自动重新对齐
+2、菜单贴近左边缘时二级层不会被裁：「{}」按钮菜单左侧预留展开层宽度；小视口下二级层高度自动收缩不溢出屏幕
+""",
     "v3.2.57":
 """
 Agent 死循环误判与消息长度上限优化：

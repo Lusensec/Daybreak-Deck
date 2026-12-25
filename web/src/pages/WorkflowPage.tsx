@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
 import {
@@ -6367,13 +6367,19 @@ function WorkflowVarModal({ scope, variables, onSave, onClose }: {
 }
 
 /** 变量选择菜单正文：全局变量 / 局部变量 → 分隔线 → 上游节点变量（两级结构） */
-function VarPickerBody({ groups, onPick, onClose }: {
+function VarPickerBody({ groups, onPick, onClose, menuRef }: {
   groups: VarGroup[];
   onPick: (token: string) => void;
   onClose: () => void;
+  /** 菜单容器 ref（fixed 定位）：二级层对齐悬停行时用它换算纵向偏移 */
+  menuRef?: { current: HTMLElement | null };
 }) {
   const scopeCtx = useContext(ScopeVarsContext);
   const [active, setActive] = useState("");
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const flyRef = useRef<HTMLDivElement | null>(null);
+  /** 二级层顶边相对菜单容器的偏移：默认 0（容器顶），悬停/展开时对齐到该行 */
+  const [flyTop, setFlyTop] = useState(0);
   const activeScope: "global" | "local" | null =
     active === "scope:global" ? "global" : active === "scope:local" ? "local" : null;
   const activeGroup = groups.find((g) => g.id === active);
@@ -6384,10 +6390,29 @@ function VarPickerBody({ groups, onPick, onClose }: {
       : [];
   const scopeLabel = activeScope === "global" ? "全局变量" : "局部变量";
 
+  /** 把二级层顶边对齐到指定行：按行相对菜单容器的视觉偏移计算，视口顶 8px / 底 8px 夹紧 */
+  const alignFlyTo = (row: HTMLElement) => {
+    const c = menuRef?.current;
+    if (!c) return;
+    const cr = c.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    const fh = flyRef.current?.offsetHeight ?? 0;
+    const top = rr.top - cr.top;
+    const minT = 8 - cr.top; // 顶边不低于视口 8px
+    const maxT = fh ? window.innerHeight - fh - 8 - cr.top : top; // 底边不超视口 8px
+    setFlyTop(Math.max(minT, Math.min(top, maxT)));
+  };
+
+  // 展开内容变化后按新高度重新夹紧（仍对齐当前悬停/激活行）
+  useLayoutEffect(() => {
+    const el = listRef.current?.querySelector<HTMLElement>(".wf-gemenu__row.is-active");
+    if (el) alignFlyTo(el);
+  }, [active, menuRef]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const scopeRow = (scope: "global" | "local", label: string) => (
     <div
       className={"wf-gemenu__row" + (active === `scope:${scope}` ? " is-active" : "")}
-      onMouseEnter={() => setActive(`scope:${scope}`)}
+      onMouseEnter={(e) => { setActive(`scope:${scope}`); alignFlyTo(e.currentTarget); }}
       onClick={() => setActive(`scope:${scope}`)}
     >
       <span className="wf-gemenu__dot" />
@@ -6399,7 +6424,15 @@ function VarPickerBody({ groups, onPick, onClose }: {
   return (
     <>
       <div className="wf-gemenu__title">选择变量</div>
-      <div className="wf-gemenu__list">
+      <div
+        ref={listRef}
+        className="wf-gemenu__list"
+        onScroll={() => {
+          // 列表滚动后行位置变化：把二级层重新对齐到当前激活行
+          const el = listRef.current?.querySelector<HTMLElement>(".wf-gemenu__row.is-active");
+          if (el) alignFlyTo(el);
+        }}
+      >
         {scopeRow("global", "全局变量")}
         {scopeRow("local", "局部变量")}
         <div className="wf-gemenu__sep" />
@@ -6411,7 +6444,7 @@ function VarPickerBody({ groups, onPick, onClose }: {
           <div
             key={g.id}
             className={"wf-gemenu__row" + (active === g.id ? " is-active" : "")}
-            onMouseEnter={() => setActive(g.id)}
+            onMouseEnter={(e) => { setActive(g.id); alignFlyTo(e.currentTarget); }}
             onClick={() => setActive(g.id)}
           >
             <span className="wf-gemenu__dot" />
@@ -6421,7 +6454,7 @@ function VarPickerBody({ groups, onPick, onClose }: {
         ))}
       </div>
       {activeScope ? (
-        <div className="wf-gemenu__flyout">
+        <div className="wf-gemenu__flyout" ref={flyRef} style={{ top: flyTop }}>
           <div className="wf-gemenu__flyhead">{scopeLabel}</div>
           <button
             type="button"
@@ -6448,7 +6481,7 @@ function VarPickerBody({ groups, onPick, onClose }: {
           ))}
         </div>
       ) : activeGroup ? (
-        <div className="wf-gemenu__flyout">
+        <div className="wf-gemenu__flyout" ref={flyRef} style={{ top: flyTop }}>
           <div className="wf-gemenu__flyhead">{activeGroup.label}</div>
           {activeGroup.fields.length === 0 ? (
             <div className="wf-gemenu__empty">该节点暂无输出变量</div>
@@ -6524,14 +6557,15 @@ function VarMenu({ onPick }: { onPick: (token: string) => void }) {
   const pos = useAnchorFollow(open, btnRef, (r) => {
     const width = 284;
     return {
-      left: Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8)),
+      // 左侧预留二级展开层宽度（248 + 8 间隙），避免按钮贴近左边缘时二级层被裁
+      left: Math.max(256, Math.min(r.right - width, window.innerWidth - width - 8)),
       top: Math.min(r.bottom + 4, window.innerHeight - 312),
     };
   });
 
   const menu = (
     <div ref={menuRef} className="wf-varmenu" style={{ left: pos.left, top: pos.top }} role="menu">
-      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} onClose={() => setOpen(false)} />
+      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} onClose={() => setOpen(false)} menuRef={menuRef} />
     </div>
   );
 
@@ -6574,7 +6608,7 @@ function VarGearMenu({ onPick }: { onPick: (token: string) => void }) {
 
   const menu = (
     <div ref={menuRef} className="wf-gemenu" style={{ left: pos.left, top: pos.top }} role="menu">
-      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} onClose={() => setOpen(false)} />
+      <VarPickerBody groups={groups} onPick={(t) => { onPick(t); setOpen(false); }} onClose={() => setOpen(false)} menuRef={menuRef} />
     </div>
   );
 

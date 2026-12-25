@@ -2727,9 +2727,9 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   position: absolute;
   right: calc(100% - 4px);
   left: auto;
-  top: 0;
+  top: 0; /* 默认贴容器顶；悬停行对齐时由内联 top 覆盖（见 VarPickerBody） */
   width: 248px;
-  max-height: 320px;
+  max-height: min(320px, calc(100vh - 16px)); /* 小视口下不溢出屏幕 */
   overflow: auto;
   padding: 4px;
   border: 1px solid var(--border);
