@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.53"
+APP_VERSION = "3.2.54"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,10 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.54":
+"""
+修复便利贴节点只读态无法拖拽正文的问题：正文区误挂 nodrag 标记导致抓文字不能移动节点，现只读态移除该标记（编辑态 textarea 保留），抓文字/边框任意位置均可拖动便利贴
+""",
     "v3.2.53":
 """
 全局 Agent 状态三色点迁移到标签栏：

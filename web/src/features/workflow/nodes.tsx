@@ -891,7 +891,8 @@ function NoteCard({ id, data }: { id: string; data: NodeData }) {
           onMouseDown={stop}
         />
       ) : (
-        <div className="wf-note__content nodrag nopan">
+        <div className="wf-note__content">
+          {/* 只读态正文区不加 nodrag：整卡（含文字）都是拖拽手柄；编辑态 textarea 保留 nodrag */}
           {isEmpty ? (
             <div className="wf-note__line wf-note__line--empty">（空白）</div>
           ) : (
