@@ -70,6 +70,22 @@
   cursor: pointer;
 }
 .wf-tab__close:hover { background: var(--heading-active); color: var(--text); }
+/* Agent 标签状态点：未激活且运行中/完成未查看/失败时顶替关闭按钮（防误关，只能点击查看） */
+.wf-tab__status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-right: -4px;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.wf-tab__status .nav-status-dot {
+  width: 8px;
+  height: 8px;
+  margin-left: 0;
+}
 .wf-tab__add {
   display: inline-flex;
   align-items: center;

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.52"
+APP_VERSION = "3.2.53"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.53":
+"""
+全局 Agent 状态三色点迁移到标签栏：
+1、移除左侧栏 Agent 入口右侧、动态菜单 Agent 字样的聚合点，以及 Agent 菜单导航行单点与浮动菜单导航行点
+2、未激活的 Agent 标签在对应 Agent 运行中（黄）/完成未查看（绿）/失败未查看（红）时，用状态点顶替右侧 × 关闭按钮，防误关、只能点击查看；点击打开后恢复 × 可关闭
+""",
     "v3.2.52":
 """
 工作流画布新增便利贴（note）注释节点：可自由摆放、双击就地编辑（失焦/Ctrl+Enter 保存、Esc 还原）、五档预设配色（默认紫）；便利贴不连线、不执行、不参与自动布局，子画布禁用；画布 Agent 可添加/修改便利贴留痕

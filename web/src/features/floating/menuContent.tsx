@@ -8,7 +8,6 @@ import { FIXED_MENUS } from "../menu/fixedMenus";
 import { useWheelScrollHorizontal } from "../../hooks/useWheelScroll";
 import { CtxMenu, ctxItemsFor, type CtxState } from "../../components/DynamicMenuNav";
 import { ToolIcon } from "../../components/ToolIcon";
-import { useAgentStatus, agentIdByName, useAgentNamesVersion } from "../../store/agentStatus";
 import { HomePage } from "../../pages/HomePage";
 import "../../pages/ToolCanvas.css";
 
@@ -64,21 +63,6 @@ interface ToolItem {
  * 导航行与主视图 NavBarRow **同款**：.nav-bar-row 单行按钮（原顺序、可拖拽重排 menu.reorder_nav、
  * 右键重命名/删除、滚轮横滚）；仅点击切换的是本浮层自己的 nav 状态，不跳主路由。
  */
-/** 单个 Agent 状态点（浮窗画布导航行按钮右侧，与主视图 NavBarRow 同款语义：
- *  黄=运行中脉冲 / 绿=完成未查看 / 红=失败未查看；label 对 agent.list 缓存映射，映射不到不渲染） */
-function FloatingNavAgentStatusDot({ label }: { label: string }) {
-  const { running, unviewed } = useAgentStatus();
-  useAgentNamesVersion();
-  const agentId = agentIdByName(label);
-  if (!agentId) return null;
-  if (running.has(agentId)) {
-    return <span className="nav-status-dot nav-status-dot--running" aria-label="运行中" />;
-  }
-  const unv = unviewed.get(agentId);
-  if (!unv) return null;
-  return <span className={"nav-status-dot " + (unv.ok ? "nav-status-dot--ok" : "nav-status-dot--err")} aria-hidden />;
-}
-
 export function FloatingMenuCanvas({ menu, initialNav, showNav = true }: {
   menu: string;
   initialNav?: string;
@@ -191,8 +175,6 @@ export function FloatingMenuCanvas({ menu, initialNav, showNav = true }: {
               onDragEnd={() => { dragFrom.current = null; setDragTo(null); }}
               title={n === "首页" ? "点选打开；「首页」固定首位不可移动；右键 重命名/删除" : "点选或拖拽排序；右键 重命名/删除"}
             >
-              {/* Agent 菜单的导航行：单 agent 状态点放**名称前**（与主视图 NavBarRow 同款；store 同源自动生效） */}
-              {menu === "Agent" ? <FloatingNavAgentStatusDot label={n} /> : null}
               {n}
             </button>
           ))}

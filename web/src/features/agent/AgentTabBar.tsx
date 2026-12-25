@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Loader2, Plus, X } from "lucide-react";
 import { sendCommand } from "../../services/ws";
 import { useToast } from "../../components/toast";
-import { useAgentTabs } from "./tabs";
-import { DetachableTab } from "../floating/DetachableTab";
+import { useAgentTabs, type AgentTab } from "./tabs";
+import { DetachableTab, type DetachableTabStatus } from "../floating/DetachableTab";
+import { useAgentStatus } from "../../store/agentStatus";
 
 interface AgentSummary {
   id: string;
@@ -13,6 +14,34 @@ interface AgentSummary {
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** 单个 Agent 标签：按该 Agent 的状态（运行中/完成未查看/失败未查看）显示状态点，
+ *  未激活且有点时顶替关闭按钮（防误关）；激活或无状态时保持 × 可关闭 */
+function AgentTabItem({ tab, active, barRef, onOpen, onClose }: {
+  tab: AgentTab;
+  active: boolean;
+  barRef: RefObject<HTMLElement | null>;
+  onOpen: () => void;
+  onClose: () => void;
+}) {
+  const { running, unviewed } = useAgentStatus();
+  const unv = unviewed.get(tab.id);
+  const status: DetachableTabStatus | null = running.has(tab.id)
+    ? "running"
+    : unv ? (unv.ok ? "ok" : "err") : null;
+  return (
+    <DetachableTab
+      kind="agent"
+      targetId={tab.id}
+      name={tab.name}
+      active={active}
+      barRef={barRef}
+      status={status}
+      onOpen={onOpen}
+      onClose={onClose}
+    />
+  );
 }
 
 /** Agent 顶部标签栏：固定「全部 Agent」+ 已打开 Agent 标签（与工作流标签栏一致） */
@@ -117,11 +146,9 @@ export function AgentTabBar() {
       </button>
 
       {tabs.map((t) => (
-        <DetachableTab
+        <AgentTabItem
           key={t.id}
-          kind="agent"
-          targetId={t.id}
-          name={t.name}
+          tab={t}
           active={!routeId ? false : t.id === routeId}
           barRef={barRef}
           onOpen={() => openAgent(t.id, t.name)}

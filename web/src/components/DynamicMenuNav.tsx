@@ -12,49 +12,6 @@ import { useDetachDrag } from "../features/floating/useDetachDrag";
 import { detachToFloat, closeFloat } from "../features/floating/floatClient";
 import { useBrowserStore, BROWSER_HOME_ID, type BrowserTab } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
-import { useAgentStatus, agentIdByName, useAgentNamesVersion } from "../store/agentStatus";
-
-/** 侧栏/浮窗固定的「Agent」入口 label（SideNav 固定入口、浮窗画布行同款判定） */
-const AGENT_MENU_LABEL = "Agent";
-
-/**
- * 单个 Agent 状态点（导航行按钮右侧）：
- *  - running → 黄点（脉冲）；
- *  - 未查看 → ok 绿 / 失败红；
- *  - 均无 → 不渲染。
- * label 经 agent.list 缓存映射出 agent_id，映射不到的行不显示（spec 冻结语义）。
- * useAgentNamesVersion 保证 agent.list 缓存异步到位后重新计算映射。
- */
-function NavAgentStatusDot({ label }: { label: string }) {
-  const { running, unviewed } = useAgentStatus();
-  useAgentNamesVersion();
-  const agentId = agentIdByName(label);
-  if (!agentId) return null;
-  if (running.has(agentId)) {
-    return <span className="nav-status-dot nav-status-dot--running" aria-label="运行中" />;
-  }
-  const unv = unviewed.get(agentId);
-  if (!unv) return null;
-  return <span className={"nav-status-dot " + (unv.ok ? "nav-status-dot--ok" : "nav-status-dot--err")} aria-hidden />;
-}
-
-/** 「Agent」菜单的聚合状态点（菜单按钮文字右侧）：
- *  任一 agent 运行中 → 黄点脉冲优先；否则任一未查看 → 任一失败红、否则绿；均无 → 不渲染。
- *  展开菜单/点选导航行**不**清除标记（仅进入 Agent 详情时由 AgentDetailGate markViewed）。 */
-function AgentMenuStatusDot() {
-  const { running, unviewed } = useAgentStatus();
-  if (running.size > 0) {
-    return <span className="nav-status-dot nav-status-dot--running" aria-label="有 Agent 运行中" />;
-  }
-  if (unviewed.size > 0) {
-    const anyErr = [...unviewed.values()].some((e) => !e.ok);
-    return <span
-      className={"nav-status-dot " + (anyErr ? "nav-status-dot--err" : "nav-status-dot--ok")}
-      aria-hidden
-    />;
-  }
-  return null;
-}
 
 /** 右键菜单目标：动态菜单栏 或 导航栏按钮 */
 export interface CtxTarget {
@@ -420,8 +377,6 @@ function DynamicMenuButton({ m, active, barRef, onClick, onInBarDrop, onCtx }: {
         >
           <span className="dynamic-menu__dot" style={{ background: m.menu_color || "#2980b9" }} />
           {m.name}
-          {/* Agent 菜单：聚合状态点（黄=任一运行中脉冲 / 绿=完成未查看 / 红=失败未查看；展开菜单不清除） */}
-          {m.name === AGENT_MENU_LABEL ? <AgentMenuStatusDot /> : null}
           {detached ? <span className="nav-link__detached-tag">已脱离</span> : null}
         </button>
         {/* v2.2.2：悬停时右侧浮现 × —— 收回左侧栏。
@@ -618,9 +573,6 @@ function NavButton({ menu, nav, active, barRef, onGo, onReorder, onCtx }: {
             : "点选打开；拖动排序；拖出导航栏脱离为子窗口；右键 重命名/删除"
         }
       >
-        {/* Agent 菜单的导航行：单 agent 状态点放**名称前**（精准定位该 Agent 状态）；
-            label 对 agent.list 缓存映射 agent_id（三级宽松匹配），映射不到不渲染 */}
-        {menu === AGENT_MENU_LABEL ? <NavAgentStatusDot label={nav} /> : null}
         {nav}
         {detached ? <span className="nav-link__detached-tag">已脱离</span> : null}
       </button>

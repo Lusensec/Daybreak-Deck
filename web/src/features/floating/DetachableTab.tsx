@@ -6,14 +6,24 @@ import { useToast } from "../../components/toast";
 import { useLiveRun } from "../agent/liveRun";
 import { getAgentSessionSnapshot, hasLiveRunForAgent } from "../agent/sessionSnapshot";
 
+/** 标签状态点：黄=运行中脉冲 / 绿=已完成未查看 / 红=失败未查看（Agent 标签专用） */
+export type DetachableTabStatus = "running" | "ok" | "err";
+
+const TAB_STATUS_TITLE: Record<DetachableTabStatus, string> = {
+  running: "Agent 运行中，点击查看",
+  ok: "Agent 已完成，点击查看",
+  err: "Agent 执行失败，点击查看",
+};
+
 /**
  * 可拖出为子窗口的标签（工作流 / Agent 共用）。
  *
  * 与浏览器标签一致：按住拖动，拖出标签栏松手 → 创建原生子窗口；
  * 点击仍是切换标签（拖拽后吞掉 click）。已脱离时标签显示虚线 +「已脱离」。
+ * Agent 标签传入 status 且未激活时，状态点顶替右侧关闭按钮（防误关，只能点击查看）。
  */
 export function DetachableTab({
-  kind, targetId, name, active, barRef, onOpen, onClose, onDetached,
+  kind, targetId, name, active, barRef, onOpen, onClose, onDetached, status = null,
 }: {
   kind: "workflow" | "agent";
   targetId: string;
@@ -24,6 +34,8 @@ export function DetachableTab({
   onClose: () => void;
   /** 原生子窗口创建成功后的回调（工作流用它把主窗口切走，保证单实例编辑） */
   onDetached?: () => void;
+  /** Agent 状态点（未激活且非 null 时顶替关闭按钮，不可关闭） */
+  status?: DetachableTabStatus | null;
 }) {
   const key = `${kind}::${targetId}`;
   const toast = useToast();
@@ -71,6 +83,9 @@ export function DetachableTab({
     },
   });
 
+  // 未激活且有状态点：状态点顶替关闭按钮，不可关闭，只能点击切换查看
+  const showStatus = !active && status != null;
+  const statusTitle = status ? TAB_STATUS_TITLE[status] : "";
   return (
     <div
       className={
@@ -85,11 +100,13 @@ export function DetachableTab({
       title={
         detached
           ? `${name}\n已在子窗口打开`
-          : `${name}\n点击切换；拖出标签栏可脱离为子窗口`
+          : showStatus
+            ? `${name}\n${statusTitle}`
+            : `${name}\n点击切换；拖出标签栏可脱离为子窗口`
       }
       onPointerDown={(e) => {
-        // 关闭按钮上的按下不启动拖拽（否则 pointer capture 会吞掉关闭按钮的 click）
-        if ((e.target as HTMLElement).closest(".wf-tab__close")) return;
+        // 关闭按钮/状态点上的按下不启动拖拽（否则 pointer capture 会吞掉 click）
+        if ((e.target as HTMLElement).closest(".wf-tab__close, .wf-tab__status")) return;
         startDrag(e);
       }}
       onClick={() => {
@@ -99,16 +116,22 @@ export function DetachableTab({
     >
       <span className="wf-tab__label">{name || (kind === "workflow" ? "未命名工作流" : "未命名 Agent")}</span>
       {detached ? <span className="nav-link__detached-tag">已脱离</span> : null}
-      <button
-        className="wf-tab__close"
-        title="关闭标签"
-        onClick={(e) => {
-          e.stopPropagation();
-          onClose();
-        }}
-      >
-        <X size={12} />
-      </button>
+      {showStatus && status ? (
+        <span className="wf-tab__status" role="img" aria-label={statusTitle} title={statusTitle}>
+          <span className={`nav-status-dot nav-status-dot--${status}`} />
+        </span>
+      ) : (
+        <button
+          className="wf-tab__close"
+          title="关闭标签"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+          }}
+        >
+          <X size={12} />
+        </button>
+      )}
       {ghost}
     </div>
   );
