@@ -1969,8 +1969,12 @@ def _browser_tab(run: dict) -> str:
 
     背景：工作流里的浏览器节点（browser_open 等）共用一个标签键。当工作流引用了
     绑定 profile 的 Agent 时，浏览器操作需落在正确的 profile，因此追加后缀区分。
+
+    工作流节点调用视作内联展开：子运行携带 browser_workflow_id 指向根画布，浏览器
+    节点复用根画布自己的会话（与根画布直接放 browser 节点同一上下文）。
     """
-    base = f"wf::{run['workflow_id']}"
+    wid = str(run.get("browser_workflow_id") or run.get("workflow_id") or "")
+    base = f"wf::{wid}"
     # 解析工作流数据里的 Agent 节点，取第一个非 shared 的 browser_profile_id
     try:
         data = run.get("data") or {}
@@ -2833,6 +2837,8 @@ def _run_workflow_node(node: dict, data: dict, run: dict, timeout: float,
     sub_run = {
         "run_id": uuid.uuid4().hex,
         "workflow_id": f"{parent_wid}::call:{target_id}",
+        # 调用子画布内联展开到根画布：其浏览器节点复用根画布会话（见 _browser_tab）
+        "browser_workflow_id": (call_stack[0] if call_stack else parent_wid),
         "status": "running",
         "started_at": _now(),
         "finished_at": None,

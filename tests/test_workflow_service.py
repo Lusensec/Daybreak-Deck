@@ -2568,3 +2568,106 @@ def test_run_loopback_chain_layer_fallback(iso_root, monkeypatch):
     assert "已达最大重试 1 次" in f2_logs, f2_logs
     # 「否」出口下游执行
     assert run["nodes"]["out"]["status"] == "success", run["nodes"]["out"]
+
+
+# ---- 工作流调用：浏览器会话归属根画布（内联展开）----
+def test_browser_tab_inlines_call_subrun_to_root():
+    assert ws._browser_tab({"workflow_id": "A"}) == "wf::A"
+    assert ws._browser_tab({
+        "workflow_id": "A::call:B",
+        "browser_workflow_id": "A",
+        "call_stack": ["A", "B"],
+    }) == "wf::A"
+    assert ws._browser_tab({
+        "workflow_id": "A::call:B::call:C",
+        "browser_workflow_id": "A",
+        "call_stack": ["A", "B", "C"],
+    }) == "wf::A"
+    # loop/batch/async 子画布不携带 browser_workflow_id，仍用独立会话键
+    assert ws._browser_tab({"workflow_id": "A::call:B::loop"}) == "wf::A::call:B::loop"
+
+
+def _stub_browser(monkeypatch, sessions=None):
+    calls = {"ensure": [], "navigate": [], "released": []}
+    monkeypatch.setattr(
+        ws.browser_automation, "ensure_session",
+        lambda tab_id, url="about:blank": (calls["ensure"].append((tab_id, url)),
+                                          {"tab_id": tab_id})[1])
+    monkeypatch.setattr(
+        ws.browser_automation, "navigate",
+        lambda tab_id, url, timeout=30, cancel_event=None: (
+            calls["navigate"].append((tab_id, url)), {"url": url, "title": "T"})[1])
+    from bridge import native_browser
+    monkeypatch.setattr(native_browser, "list_sessions",
+                        lambda: [{"tab_id": t} for t in (sessions or [])])
+    monkeypatch.setattr(native_browser, "release_session",
+                        lambda tab_id: calls["released"].append(tab_id))
+    return calls
+
+
+def test_workflow_call_browser_uses_root_tab(iso_root, monkeypatch, win32):
+    target = _persist([
+        _node("bs", "start"),
+        _node("b", "browser_open", url="https://chatgpt.com/", timeout=30),
+        _node("be", "end"),
+    ], _chain("bs", "b", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+    root_tab = f"wf::{caller['id']}"
+    calls = _stub_browser(monkeypatch, sessions=[root_tab])
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "success", run["nodes"]
+    assert calls["ensure"] and calls["ensure"][0][0] == root_tab
+    assert calls["navigate"] and calls["navigate"][0][0] == root_tab
+    # 子运行结束不会误释放根会话
+    assert calls["released"] == []
+
+
+def test_workflow_call_nested_browser_uses_root_tab(iso_root, monkeypatch, win32):
+    leaf = _persist([
+        _node("cs", "start"),
+        _node("cb", "browser_open", url="https://chatgpt.com/", timeout=30),
+        _node("ce", "end"),
+    ], _chain("cs", "cb", "ce"))
+    mid = _persist([
+        _node("ms", "start"),
+        _call_node("mw", leaf["id"]),
+        _node("me", "end"),
+    ], _chain("ms", "mw", "me"))
+    root = _persist([
+        _node("rs", "start"),
+        _call_node("rw", mid["id"]),
+        _node("re", "end"),
+    ], _chain("rs", "rw", "re"))
+    root_tab = f"wf::{root['id']}"
+    calls = _stub_browser(monkeypatch, sessions=[root_tab])
+
+    run = _wait_run(ws.run_workflow(root["id"]))
+    assert run["status"] == "success", run["nodes"]
+    assert calls["ensure"] and calls["ensure"][0][0] == root_tab
+    assert calls["released"] == []
+
+
+def test_workflow_call_loop_subgraph_keeps_own_tab(iso_root, monkeypatch, win32):
+    body = {"nodes": [_node("lb", "browser_open", url="https://x/", timeout=30)], "edges": []}
+    target = _persist([
+        _node("bs", "start"),
+        _node("l", "loop", loop_type="count", count=1, max_iterations=5, body=body),
+        _node("be", "end"),
+    ], _chain("bs", "l", "be"))
+    caller = _persist([
+        _node("s", "start"),
+        _call_node("wf1", target["id"]),
+        _node("e", "end"),
+    ], _chain("s", "wf1", "e"))
+    loop_tab = f"wf::{caller['id']}::call:{target['id']}::loop"
+    calls = _stub_browser(monkeypatch, sessions=[loop_tab, f"wf::{caller['id']}"])
+
+    run = _wait_run(ws.run_workflow(caller["id"]))
+    assert run["status"] == "success", run["nodes"]
+    assert calls["ensure"] and calls["ensure"][0][0] == loop_tab
+    assert calls["released"] == [loop_tab]

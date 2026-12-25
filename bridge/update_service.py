@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.58"
+APP_VERSION = "3.2.59"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.59":
+"""
+工作流调用内联复用根画布浏览器会话：
+1、工作流节点同步调用子流程时视作内联展开，子流程内 browser_* 节点复用根画布（调用方）自己的浏览器会话（wf::<根画布id>），不再每次调用新建/释放临时隐藏会话
+2、loop/batch/async 子画布仍保持各自独立会话键与释放行为，嵌套调用（A→B→C）同样归到最顶层根画布
+""",
     "v3.2.58":
 """
 变量菜单二级展开层位置修复：
