@@ -62,6 +62,45 @@ function newId(): string {
   return genId().replace(/-/g, "").slice(0, 12);
 }
 
+/** 分组容器四周留白（打组 / refit 共用，避免两处写死值漂移） */
+const GROUP_PAD = 16;
+
+/** 按「从组左上原点向右/下扩缩」重算所有 group 的宽高（box 跟随组内子节点）。
+ *  只调整 group 的 style/data，不动子节点；无变化时返回原引用，供 setNodes bail 避免死循环。 */
+function refitGroups(ns: FlowNode[]): FlowNode[] {
+  const childMap = new Map<string, FlowNode[]>();
+  for (const n of ns) {
+    if (!n.parentId) continue;
+    const arr = childMap.get(n.parentId);
+    if (arr) arr.push(n);
+    else childMap.set(n.parentId, [n]);
+  }
+  let changed = false;
+  const next = ns.map((n) => {
+    if (n.type !== "group") return n;
+    const kids = childMap.get(n.id) ?? [];
+    const pad = GROUP_PAD;
+    let w = pad * 2;
+    let h = pad * 2;
+    if (kids.length > 0) {
+      for (const k of kids) {
+        w = Math.max(w, k.position.x + (k.measured?.width ?? 256) + pad);
+        h = Math.max(h, k.position.y + (k.measured?.height ?? 80) + pad);
+      }
+    }
+    const style = { width: w, height: h };
+    const data = { ...n.data, width: w, height: h };
+    const gData = n.data as Record<string, unknown> | undefined;
+    if (n.style?.width === w && n.style?.height === h
+      && gData?.width === w && gData?.height === h) {
+      return n;
+    }
+    changed = true;
+    return { ...n, style, data };
+  });
+  return changed ? next : ns;
+}
+
 function toFlowNodes(nodes: Workflow["nodes"]): FlowNode[] {
   // 先识别 group 节点，收集它们的绝对位置供子节点换算相对坐标
   const groupMap = new Map<string, { x: number; y: number; width: number; height: number }>();
@@ -102,7 +141,6 @@ function toFlowNodes(nodes: Workflow["nodes"]): FlowNode[] {
       return {
         ...base,
         parentId: groupId,
-        extent: "parent",
         position: { x: n.x - g.x, y: n.y - g.y },
       };
     }
@@ -1524,6 +1562,13 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     setSelToolbarPos({ left, top });
   }, [nodes, viewport, selectedCount, hasGroupInSelection]);
 
+  // 分组背景自适应：组内子节点位置/成员一变化（拖拽、排列、复制、删除、解组、挂载）就重算
+  // 各 group 宽高，让 box 从左上原点向右/下套住节点；refitGroups 无变化时返回原引用 → setNodes
+  // bail 出，不会死循环。触发它的动作（拖拽/增删）已各自 markDirty，这里不再重复。
+  useLayoutEffect(() => {
+    setNodes((ns) => refitGroups(ns));
+  }, [nodes, setNodes]);
+
   // 外部文档同步（画布 Agent 应用/撤销、其他窗口写入）：就地更新画布，不重挂编辑器，
   // 这样右侧 Agent 面板与聊天记录不会丢失。自己的保存不会递增 syncToken。
   const syncToken = useWorkflowStore((s) => s.syncToken);
@@ -2419,7 +2464,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         ...(n.type === "group"
           ? { style: n.style, zIndex: 0, selectable: true }
           : { zIndex: maxZRef.current + 1 }),
-        ...(newParentId ? { parentId: newParentId, extent: "parent" as const } : {}),
+        ...(newParentId ? { parentId: newParentId } : {}),
       });
     }
     maxZRef.current += newNodes.length;
@@ -2448,9 +2493,9 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       maxX = Math.max(maxX, n.position.x + w);
       maxY = Math.max(maxY, n.position.y + h);
     }
-    const pad = 16;
-    const groupW = Math.max(520, maxX - minX + pad * 2);
-    const groupH = Math.max(360, maxY - minY + pad * 2);
+    const pad = GROUP_PAD;
+    const groupW = maxX - minX + pad * 2;
+    const groupH = maxY - minY + pad * 2;
     const gx = minX - pad;
     const gy = minY - pad;
     const groupId = newId();
@@ -2470,7 +2515,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
         return {
           ...n,
           parentId: groupId,
-          extent: "parent" as const,
           position: { x: n.position.x - gx, y: n.position.y - gy },
           data: { ...n.data, group_id: groupId },
         };

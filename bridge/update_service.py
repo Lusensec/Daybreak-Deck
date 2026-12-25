@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.61"
+APP_VERSION = "3.2.62"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.62":
+"""
+分组背景自适应：box 跟随组内节点从左上原点向右/下扩缩，不再写死 520×360 固定尺寸
+1、打组 / 拖动子节点 / 复制 / 删除 / 解组 / 打开工作流后，box 宽高按组内子节点包围盒 + 留白实时重算
+2、移除子节点 extent:"parent" 钳制（保留 parentId 的整组拖动跟随与级联删除），box 才能向外扩套住被拖出的节点
+""",
     "v3.2.61":
 """
 多选选区工具条跟随显示在选区包围盒上沿：
