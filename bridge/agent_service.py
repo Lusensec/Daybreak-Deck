@@ -1854,6 +1854,15 @@ def _tool_signature(name: str, args) -> str:
     return f"{name}|{payload}"
 
 
+def _result_fingerprint(observation) -> str:
+    """结果指纹：回传给模型的 observation 的定长哈希（sha1 前 16 位）。
+
+    无进展检测用「工具签名 + 结果指纹」联合判定：同名同参但结果在变化
+    （如 browser_js 翻页每次拿到不同页内容）不算重复，只有同参且同果
+    连续出现才判定为无进展死循环。"""
+    return hashlib.sha1(str(observation or "").encode("utf-8", "replace")).hexdigest()[:16]
+
+
 def _clamp_subagent_timeout(tool_timeout: float, configured) -> float:
     """子 Agent 超时：受父级剩余时间与配置共同约束，并加上单次上限。"""
     value = _float_or(configured, float(tool_timeout))
@@ -2825,7 +2834,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         truncated = False
         ctx = {"workflow_id": workflow_id, "run_id": run_id,
                "agent_id": agent_id, "request_id": request_id}
-        recent_sigs: list = []
+        recent_attempts: list = []  # (工具签名, 结果指纹) 滑动窗口，无进展检测用
         browser_streak = 0
         # 视觉回传（P2）：仅视觉模型开启（data["vision"]，如全局 Agent 对话）；
         # 截图工具结果附带压缩图像 part，让模型"看见"页面状态
@@ -2834,6 +2843,22 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         def _abort_no_progress(code: str, message: str) -> None:
             _emit_terminal("agent_error", code=code, message=message)
             raise AgentError(code, message)
+
+        def _note_tool_attempt(name: str, sig: str, observation: str) -> None:
+            """记录一次「工具签名 + 结果指纹」，达到重复阈值即判定无进展死循环。
+
+            在工具调用拿到 observation（正常结果 / 工具异常 / 审批拒绝 / 参数错误 /
+            未知工具 / 自定义 tool_result）之后调用：同参不同果（如翻页）结果指纹
+            不同不计入重复，只有同参且同果连续达到阈值才中止。"""
+            recent_attempts.append((sig, _result_fingerprint(observation)))
+            if len(recent_attempts) > _REPEAT_WINDOW:
+                recent_attempts.pop(0)
+            count = recent_attempts.count((sig, _result_fingerprint(observation)))
+            if count >= _REPEAT_SIGNATURE_LIMIT:
+                _abort_no_progress(
+                    "AGENT_LOOP_DETECTED",
+                    f"工具 {name} 以相同参数和相同结果重复调用 {count} 次，"
+                    "判定为无进展死循环，已中止")
 
         for round_no in range(1, max_steps + 1):
             _check_cancel()
@@ -2938,6 +2963,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     })
                     messages.append({"role": "tool", "tool_call_id": call_id,
                                      "content": observation})
+                    # 参数错误 observation 同样参与「同参同果」无进展统计
+                    _note_tool_attempt(name, _tool_signature(name, args), observation)
                     continue
                 entry = registry.get(name)
                 if entry is None:
@@ -2950,18 +2977,14 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     })
                     messages.append({"role": "tool", "tool_call_id": call_id,
                                      "content": _serialize({"error": error_text})})
+                    # 未知工具 observation 同样参与「同参同果」无进展统计
+                    _note_tool_attempt(name, _tool_signature(name, args),
+                                       _serialize({"error": error_text}))
                     continue
 
-                # 重复动作检测：同名同参在最近窗口内出现过多，判定无进展并中止
+                # 重复动作检测：「工具签名 + 结果指纹」记录在拿到 observation 之后
+                # （见 _note_tool_attempt）；同参但结果在变化（如翻页）不计入重复
                 sig = _tool_signature(name, args)
-                recent_sigs.append(sig)
-                if len(recent_sigs) > _REPEAT_WINDOW:
-                    recent_sigs.pop(0)
-                if recent_sigs.count(sig) >= _REPEAT_SIGNATURE_LIMIT:
-                    _abort_no_progress(
-                        "AGENT_LOOP_DETECTED",
-                        f"工具 {name} 以相同参数重复调用 {_REPEAT_SIGNATURE_LIMIT} 次，"
-                        "判定为无进展死循环，已中止")
 
                 tool_timeout = _remaining()
                 tool_started = time.monotonic()
@@ -2991,6 +3014,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         })
                         messages.append({"role": "tool", "tool_call_id": call_id,
                                          "content": observation})
+                        # 自定义 observation（如反问回填）参与「同参同果」统计
+                        _note_tool_attempt(name, sig, observation)
                         continue
                     if not isinstance(decision, dict) or decision.get("approved") is False:
                         reason = str((decision or {}).get("reason")
@@ -3010,6 +3035,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         })
                         messages.append({"role": "tool", "tool_call_id": call_id,
                                          "content": observation})
+                        # 审批拒绝 observation 参与「同参同果」统计（反复拒绝同参同果）
+                        _note_tool_attempt(name, sig, observation)
                         continue
                 try:
                     if tool_runner is not None:
@@ -3058,8 +3085,11 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         "error": error_text,
                         "duration_ms": int((time.monotonic() - tool_started) * 1000),
                     })
+                    observation = _serialize({"error": error_text})
                     messages.append({"role": "tool", "tool_call_id": call_id,
-                                     "content": _serialize({"error": error_text})})
+                                     "content": observation})
+                    # 工具异常 observation 同样参与「同参同果」统计
+                    _note_tool_attempt(name, sig, observation)
                     if entry.get("kind") == "browser":
                         browser_streak += 1
                         if browser_streak >= _UNPRODUCTIVE_BROWSER_LIMIT:
@@ -3097,6 +3127,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 messages.append({"role": "tool", "tool_call_id": call_id,
                                  "content": _tool_observation_content(
                                      entry, result, observation, vision_feedback)})
+                # 「同参同果」无进展统计：结果变化（如翻页）指纹不同不计入重复
+                _note_tool_attempt(name, sig, observation)
         else:
             # 到达 max_steps 仍有工具调用请求：标记截断
             truncated = True

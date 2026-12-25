@@ -241,6 +241,41 @@ def test_chat_rejects_bad_effort(profile):
     assert ei.value.code == "AGENT_CHAT_OPTION_INVALID"
 
 
+def test_chat_message_limit_scales_with_model_context(profile, monkeypatch):
+    """_chat_turn 单条消息上限走 message_char_limit 动态推导（不再写死 8000 常量）。
+
+    注：profile fixture 由 resolve 生成（patch get_config 早于 resolve），
+    未配置 max_input_tokens 时档案值为 0 → 回退 8000；456704 场景通过
+    patch message_char_limit 模拟「模型已配 456704 tokens」时的推导结果。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+
+    # 默认（max_input_tokens 未配置）→ 回退 8000：8001 拒绝、8000 放行
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service.chat(profile["id"], "x" * 8001)
+    assert ei.value.code == "AGENT_CHAT_MESSAGE_TOO_LONG"
+    assert "8000" in str(ei.value)
+    assert agent_chat_service.chat(profile["id"], "x" * 8000)["reply"] == "收到"
+
+    # 模拟模型已配置 456704 tokens：上限 228352，2 万字符通过、超限拒绝
+    monkeypatch.setattr(llm_service, "message_char_limit",
+                       lambda _max_tokens: max(8000, int(456704 * 0.5)))
+    assert agent_chat_service.chat(profile["id"], "x" * 20000)["reply"] == "收到"
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service.chat(profile["id"], "x" * 300000)
+    assert ei.value.code == "AGENT_CHAT_MESSAGE_TOO_LONG"
+    assert "228352" in str(ei.value)
+
+
+def test_enqueue_message_limit_scales_with_model_context(profile, monkeypatch):
+    """enqueue 入队校验与 _chat_turn 同源：上限走 message_char_limit 动态推导。"""
+    # 默认（未配置 max_input_tokens）→ 8000
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service.enqueue(profile["id"], "x" * 8001)
+    assert ei.value.code == "AGENT_CHAT_MESSAGE_TOO_LONG"
+    assert "8000" in str(ei.value)
+
+
 def test_chat_missing_agent(iso_root):
     with pytest.raises(agent_profile_service.AgentProfileError) as ei:
         agent_chat_service.chat("missing", "hi")

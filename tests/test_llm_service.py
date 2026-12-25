@@ -161,6 +161,18 @@ def test_chat_passes_optional_model_params(monkeypatch):
     assert body["reasoning_effort"] == "high"
 
 
+def test_message_char_limit():
+    """Agent 单条消息字符上限推导：未配置回退 8000，已配置取 max(8000, tokens*0.5)。"""
+    assert llm_service.message_char_limit(0) == 8000
+    assert llm_service.message_char_limit(None) == 8000
+    assert llm_service.message_char_limit("bad") == 8000
+    # 推导值低于兜底时仍不低于 8000
+    assert llm_service.message_char_limit(1000) == 8000
+    assert llm_service.message_char_limit(16384) == 8192
+    # 456704 tokens → 228352 字符
+    assert llm_service.message_char_limit(456704) == 228352
+
+
 def test_chat_omits_unset_optional_model_params(monkeypatch):
     """0 / 空值时不发送可选参数，兼容不支持这些字段的接口。"""
     captured = _capture_chat(monkeypatch)

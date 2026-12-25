@@ -380,6 +380,31 @@ def test_chat_rejects_missing_knowledge_base(iso_root, monkeypatch):
     assert "kb_missing" in str(e.value)
 
 
+def test_message_length_limit_scales_with_model_context(iso_root, monkeypatch):
+    """单条消息上限按激活模型 max_input_tokens 动态推导（未配置回退 8000）。"""
+    wf = ws.create_workflow("消息长度")
+    _mock_llm(monkeypatch, [])
+
+    # max_input_tokens=456704 → 上限 228352：2 万字符通过、超限拒绝
+    monkeypatch.setattr(agent.llm_service, "get_config", lambda: {
+        "model": "m", "base_url": "https://fake.example/v1", "api_key": "sk",
+        "max_input_tokens": 456704})
+    assert agent.llm_service.message_char_limit(456704) == 228352
+    assert agent.agent_chat(wf["id"], "x" * 20000)["reply"] == "好的"
+    with pytest.raises(agent.WorkflowChatError) as e:
+        agent.agent_chat(wf["id"], "x" * 300000)
+    assert e.value.code == "CHAT_MESSAGE_TOO_LONG"
+    assert "300000" not in str(e.value) and "228352" in str(e.value)
+
+    # 未配置 max_input_tokens（0/缺失）→ 回退 8000：8001 字符拒绝
+    monkeypatch.setattr(agent.llm_service, "get_config", lambda: {
+        "model": "m", "base_url": "https://fake.example/v1", "api_key": "sk"})
+    with pytest.raises(agent.WorkflowChatError) as e:
+        agent.agent_chat(wf["id"], "x" * 8001)
+    assert e.value.code == "CHAT_MESSAGE_TOO_LONG"
+    assert "8000" in str(e.value)
+
+
 # ---------------------------------------------------------------- 三档模式
 def _tool_call(name: str, args: dict, call_id: str) -> dict:
     return {

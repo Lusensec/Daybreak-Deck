@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.56"
+APP_VERSION = "3.2.57"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.57":
+"""
+Agent 死循环误判与消息长度上限优化：
+1、无进展死循环检测从「同名同参」升级为「同名同参且同结果指纹」：翻页等场景下 browser_js 同参但结果在变化时不再误判中止，只有参数与结果完全一致重复 6 次才判死循环；浏览器连续无有效结果检测保持不变
+2、Agent 单条消息长度上限不再写死 8000 字符：全局 Agent 与画布 Agent 均按模型 max_input_tokens 动态推导（max(8000, 50% 上下文)），如 456704 tokens 模型上限 228352 字符；未配置时仍回退 8000
+""",
     "v3.2.56":
 """
 工作流标签三色点（与全局 Agent 三色点同机制）：

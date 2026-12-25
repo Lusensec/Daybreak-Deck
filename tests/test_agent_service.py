@@ -1986,3 +1986,74 @@ def test_tool_signature_same_args_different_order():
     assert a == b
     assert a != agent_service._tool_signature("browser_open", {"a": 1, "b": 3})
 
+
+def test_repeat_detection_ignores_result_changes():
+    """同参不同果（如 browser_js 翻页每次拿到不同页内容）不触发死循环中止。"""
+    rounds = {"n": 0}
+    results = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] <= 8:
+            return {
+                "content": "",
+                "tool_calls": [{
+                    "id": f"c{rounds['n']}",
+                    "function": {"name": "read_file",
+                                 "arguments": "{\"path\": \"a.txt\"}"},
+                }],
+                "message": {"role": "assistant", "content": ""},
+                "usage": {},
+            }
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"}, "usage": {}}
+
+    def fake_tool(name, args, timeout):
+        results["n"] += 1
+        return {"ok": True, "page": results["n"]}  # 每次结果都不同
+
+    out = agent_service.run_agent(
+        {"prompt": "翻页读取", "model": "m", "base_url": "https://fake.example/v1",
+         "api_key": "sk", "tools": ["builtin:read_file"], "max_steps": 12},
+        chat_fn=fake_chat, tool_runner=fake_tool,
+    )
+    # 8 次同参不同果调用后正常收尾，未被 AGENT_LOOP_DETECTED 中止
+    assert out["content"] == "完成"
+    assert len([s for s in out["steps"] if s["type"] == "tool"]) == 8
+
+
+def test_repeat_detection_aborts_on_same_args_same_result():
+    """同参且同果达到阈值（窗口 12 内 6 次）判定无进展死循环。"""
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        return {
+            "content": "",
+            "tool_calls": [{
+                "id": f"c{rounds['n']}",
+                "function": {"name": "read_file",
+                             "arguments": "{\"path\": \"missing.txt\"}"},
+            }],
+            "message": {"role": "assistant", "content": ""},
+            "usage": {},
+        }
+
+    def fake_tool(name, args, timeout):
+        return {"ok": False, "error": "文件不存在"}  # 结果恒定
+
+    with pytest.raises(agent_service.AgentError) as e:
+        agent_service.run_agent(
+            {"prompt": "循环读文件", "model": "m", "base_url": "https://fake.example/v1",
+             "api_key": "sk", "tools": ["builtin:read_file"], "max_steps": 12},
+            chat_fn=fake_chat, tool_runner=fake_tool,
+        )
+    assert e.value.code == "AGENT_LOOP_DETECTED"
+    assert "read_file" in e.value.message
+
+
+def test_result_fingerprint_stable_and_content_sensitive():
+    assert agent_service._result_fingerprint("a") == agent_service._result_fingerprint("a")
+    assert agent_service._result_fingerprint("a") != agent_service._result_fingerprint("b")
+    assert len(agent_service._result_fingerprint("x")) == 16
+

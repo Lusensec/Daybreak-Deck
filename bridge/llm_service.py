@@ -321,6 +321,28 @@ def get_model_config(model_id: str = "") -> dict:
     return get_config()
 
 
+# Agent 单条用户消息的字符上限推导：
+#  - 模型 max_input_tokens > 0：允许用户输入占用上下文比例 _MESSAGE_MAX_CHARS_RATIO
+#    （1 字符 ≈ 1 token 保守估算，剩余一半留给系统提示 / 工具 schema / 历史 / 工具结果）
+#  - 未配置（0 / 缺失 / 非法）：保守回退 _MESSAGE_MAX_CHARS_FALLBACK
+_MESSAGE_MAX_CHARS_FALLBACK = 8000
+_MESSAGE_MAX_CHARS_RATIO = 0.5
+
+
+def message_char_limit(max_input_tokens) -> int:
+    """按模型 max_input_tokens 推导 Agent 单条用户消息的字符上限。
+
+    max_input_tokens > 0 → max(8000, int(max_input_tokens * 0.5))；
+    未配置（0/缺失/非法）→ 回退 8000。"""
+    try:
+        tokens = int(float(max_input_tokens or 0))
+    except (TypeError, ValueError):
+        tokens = 0
+    if tokens <= 0:
+        return _MESSAGE_MAX_CHARS_FALLBACK
+    return max(_MESSAGE_MAX_CHARS_FALLBACK, int(tokens * _MESSAGE_MAX_CHARS_RATIO))
+
+
 def _coerce(key: str, value: Any) -> Any:
     if key not in _MODEL_FIELD_DEFAULTS and key not in ("name", "id", "provider"):
         raise LLMError("LLM_KEY_INVALID", f"未知配置项 {key}")

@@ -34,7 +34,6 @@ from . import (agent_profile_service, agent_service, browser_profile_service,
                history_service, llm_service,
                memory_service, upload_service, workflow_service)
 
-_MAX_MESSAGE = 8000
 _MAX_HISTORY = 40
 _MAX_SESSION_ID = 96
 _MAX_ATTACHMENTS = 4
@@ -745,9 +744,6 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     request_id：本次请求标识；event_sink(event, payload) 用于向外抛流式增量/阶段事件。"""
     aid = agent_profile_service._check_id(agent_id)
     text = str(message or "").strip()
-    if len(text) > _MAX_MESSAGE:
-        raise AgentChatError(
-            "AGENT_CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_MAX_MESSAGE} 字符）")
 
     opts = _normalize_options(options)
     safe_attachments = _prepare_attachments(attachments)
@@ -792,6 +788,13 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     # 请求级模型切换：优先用请求指定模型，其次档案 model_override，最后跟随 profile（= resolve 后的激活模型）
     _model_id = opts["model"] or str(profile.get("model_override") or "")
     model_cfg = llm_service.get_model_config(_model_id) if _model_id else profile
+    # 单条消息字符上限按模型 max_input_tokens 动态推导（未配置时回退 8000），
+    # 避免写死 8000 与模型上下文能力（如 456704 tokens）脱钩
+    _limit = llm_service.message_char_limit(
+        model_cfg.get("max_input_tokens", profile.get("max_input_tokens") or 0))
+    if len(text) > _limit:
+        raise AgentChatError(
+            "AGENT_CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_limit} 字符）")
     # 图片附件能力校验：当前模型未勾选「支持图片输入」时提前拒绝，
     # 避免走到 API 才报 400 / 图片被静默忽略
     has_image_att = any(str(a.get("type") or "") == "image" for a in safe_attachments)
@@ -1516,13 +1519,19 @@ def enqueue(agent_id: str, message: str, session_id: str = "",
     避免坏任务占着队列位置才在执行时报错。"""
     aid = agent_profile_service._check_id(agent_id)
     text = str(message or "").strip()
-    if len(text) > _MAX_MESSAGE:
-        raise AgentChatError(
-            "AGENT_CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_MAX_MESSAGE} 字符）")
     opts = _normalize_options(options)
     safe_attachments = _prepare_attachments(attachments)
     if not text and not safe_attachments:
         raise AgentChatError("AGENT_CHAT_MESSAGE_EMPTY", "请输入消息或附加文件")
+    # 单条消息字符上限按模型 max_input_tokens 动态推导（与 _chat_turn 同源；未配置回退 8000）
+    profile = agent_profile_service.resolve(aid)
+    _model_id = str(opts.get("model") or "") or str(profile.get("model_override") or "")
+    _model_cfg = llm_service.get_model_config(_model_id) if _model_id else profile
+    _limit = llm_service.message_char_limit(
+        _model_cfg.get("max_input_tokens", profile.get("max_input_tokens") or 0))
+    if len(text) > _limit:
+        raise AgentChatError(
+            "AGENT_CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_limit} 字符）")
     sid = _resolve_session_id(session_id, context)
     key = _session_key(aid, sid)
     rid = str(request_id or uuid.uuid4().hex)

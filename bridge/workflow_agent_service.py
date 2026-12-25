@@ -24,7 +24,6 @@ _MAX_STEPS = 12
 _MAX_NODES = 200
 _MAX_EDGES = 400
 _MAX_VARIABLES = 100
-_MAX_MESSAGE = 8000
 _MAX_HISTORY = 16
 _SESSION_TTL = 2 * 60 * 60
 _MAX_SESSIONS = 200
@@ -1260,8 +1259,14 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
     text = str(message or "").strip()
     if not text:
         raise WorkflowChatError("CHAT_MESSAGE_EMPTY", "请输入消息")
-    if len(text) > _MAX_MESSAGE:
-        raise WorkflowChatError("CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_MAX_MESSAGE} 字符）")
+    # 单条消息字符上限按激活模型 max_input_tokens 动态推导（未配置时回退 8000），
+    # 避免写死 8000 与模型上下文能力（如 456704 tokens）脱钩
+    try:
+        _limit = llm_service.message_char_limit(llm_service.get_config().get("max_input_tokens"))
+    except Exception:  # noqa: BLE001 —— 配置读取失败按保守上限
+        _limit = 8000
+    if len(text) > _limit:
+        raise WorkflowChatError("CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_limit} 字符）")
 
     # 先校验用户输入，避免无效选项/附件在校验模型配置之后才暴露
     incoming_options = _normalize_incoming_options(options)
