@@ -577,7 +577,9 @@ function NodeRunPanel({ nodeId, type, input }: {
 }) {
   const state = useWorkflowStore((s) => s.nodeStates[nodeId]);
   const runId = useWorkflowStore((s) => s.runId);
-  const [open, setOpen] = useState(false);
+  const open = useWorkflowStore((s) => !!s.openRunPanels[nodeId]);
+  const toggleRunPanel = useWorkflowStore((s) => s.toggleRunPanel);
+  const setRunPanelOpen = useWorkflowStore((s) => s.setRunPanelOpen);
   const [debugging, setDebugging] = useState(false);
   const [debugResult, setDebugResult] = useState<{
     status: string;
@@ -619,7 +621,7 @@ function NodeRunPanel({ nodeId, type, input }: {
     setDebugging(true);
     setDebugError("");
     setDebugResult(null);
-    setOpen(true);
+    setRunPanelOpen(nodeId, true);
     try {
       const r = await sendCommand(
         "workflow.node_debug", { run_id: runId, node_id: nodeId }, 600000);
@@ -697,7 +699,7 @@ function NodeRunPanel({ nodeId, type, input }: {
         type="button"
         className="wf-noderun__head nodrag nopan"
         onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+        onClick={(e) => { e.stopPropagation(); toggleRunPanel(nodeId); }}
         title={open ? "收起运行详情" : "展开运行详情"}
       >
         <Icon size={14} className={status === "running" ? "spin" : ""} />

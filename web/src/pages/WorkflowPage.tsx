@@ -65,6 +65,9 @@ function newId(): string {
 /** 分组容器四周留白（打组 / refit 共用，避免两处写死值漂移） */
 const GROUP_PAD = 16;
 
+/** 展开运行详情框的节点置顶层：高于 auto 叠层与 bringToFront 的递增区间 */
+const RUN_PANEL_Z = 100000;
+
 /** 按「从组左上原点向右/下扩缩」重算所有 group 的宽高（box 跟随组内子节点）。
  *  只调整 group 的 style/data，不动子节点；无变化时返回原引用，供 setNodes bail 避免死循环。 */
 function refitGroups(ns: FlowNode[]): FlowNode[] {
@@ -1463,11 +1466,41 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const [edges, setEdges, onEdgesChangeBase] = useEdgesState<FlowEdge>(initialEdges);
   // v3.2.8 层叠管理：节点 zIndex 单调递增计数器（点击/拖拽结束/右键/复制 时提层 → 最近操作的节点恒在最上层）
   const maxZRef = useRef(0);
+  // 运行详情框展开态（store），驱动下方「置顶」层叠；须声明在 bringToFront 之前
+  const openRunPanels = useWorkflowStore((s) => s.openRunPanels);
   const bringToFront = useCallback((id: string) => {
+    if (openRunPanels[id]) {
+      // 详情框展开的节点保持置顶层，不被 maxZRef 降级
+      setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, zIndex: RUN_PANEL_Z } : n)));
+      return;
+    }
     maxZRef.current += 1;
     const z = maxZRef.current;
     setNodes((ns) => ns.map((n) => (n.id === id ? { ...n, zIndex: z } : n)));
-  }, [setNodes]);
+  }, [setNodes, openRunPanels]);
+
+  // 展开运行详情框的节点 → 置顶层 RUN_PANEL_Z（高于 auto 叠层与 bringToFront），
+  // 使其向下展开的详情框不被空间上位于其下方的节点遮挡；收起时删回 auto 叠层
+  useEffect(() => {
+    setNodes((ns) => {
+      let changed = false;
+      const next = ns.map((n) => {
+        if (openRunPanels[n.id]) {
+          if (n.zIndex === RUN_PANEL_Z) return n;
+          changed = true;
+          return { ...n, zIndex: RUN_PANEL_Z };
+        }
+        if (n.zIndex === RUN_PANEL_Z) {
+          const c = { ...n };
+          delete c.zIndex;
+          changed = true;
+          return c;
+        }
+        return n;
+      });
+      return changed ? next : ns;
+    });
+  }, [openRunPanels, setNodes]);
 
   /** 当前选中节点数与是否含 group（供 SelectionToolbar 可用性判断） */
   const selectedCount = useMemo(() => nodes.filter((n) => n.selected).length, [nodes]);
@@ -1525,6 +1558,8 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const hoverEdgeRef = useRef<string | null>(null);
   const nodeDragRef = useRef(false);
   const moveRafRef = useRef<number>(0);
+  /** 拖拽平移画布门控（canvas onPointerDown 置真 / 全局 pointerup 置假），供 onMoveStart 区分平移与滚轮缩放 */
+  const panDownRef = useRef(false);
 
   /** 选区工具条：紧贴选区包围盒上沿 8px，随平移/缩放/拖动实时跟随 */
   const selToolbarRef = useRef<HTMLDivElement | null>(null);
@@ -1568,6 +1603,17 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   useLayoutEffect(() => {
     setNodes((ns) => refitGroups(ns));
   }, [nodes, setNodes]);
+
+  // 拖拽平移门控复位：全局 pointerup / pointercancel 清除 panDownRef（canvas onPointerDown 负责置真）
+  useEffect(() => {
+    const clear = () => { panDownRef.current = false; };
+    window.addEventListener("pointerup", clear);
+    window.addEventListener("pointercancel", clear);
+    return () => {
+      window.removeEventListener("pointerup", clear);
+      window.removeEventListener("pointercancel", clear);
+    };
+  }, []);
 
   // 外部文档同步（画布 Agent 应用/撤销、其他窗口写入）：就地更新画布，不重挂编辑器，
   // 这样右侧 Agent 面板与聊天记录不会丢失。自己的保存不会递增 syncToken。
@@ -2780,8 +2826,8 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       const selected = nodes.filter((n) => n.selected).map((n) => n.id);
       ids = selected.length ? selected : [node.id];
     } else {
+      // 右键仅选中该节点并弹菜单，不联动打开右侧详情框（详情框只在左键点击时打开）
       setNodes((ns) => ns.map((n) => ({ ...n, selected: n.id === node.id })));
-      setSelectedId(node.id);
       ids = [node.id];
     }
     setNodeMenu({ x: e.clientX, y: e.clientY, ids });
@@ -2968,7 +3014,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       </div>
 
       <div className="wf-editor">
-        <div className="wf-canvas" ref={canvasRef}>
+        <div className="wf-canvas" ref={canvasRef} onPointerDown={() => { panDownRef.current = true; }}>
           <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Shift + 单击多选 · Ctrl + 拖拽框选</div>
           {selectedCount >= 2 || hasGroupInSelection ? (
             <div
@@ -3013,6 +3059,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             edgesReconnectable
             zIndexMode="auto"
             onInit={(inst) => { instRef.current = inst; }}
+            onMoveStart={() => {
+              // 拖拽平移画布（鼠标按住）→ 收起节点详情框；滚轮缩放（无拖拽）不收起
+              if (panDownRef.current) setSelectedId(null);
+            }}
             onMoveEnd={(_e, vp) => {
               const prev = viewportRef.current;
               viewportRef.current = vp;

@@ -298,6 +298,7 @@ function handleRunStarted(payload: Record<string, unknown>): void {
     runStatus: "running",
     running: true,
     nodeStates: {},
+    openRunPanels: {},
     runLogs: [makeRunLog(
       `运行开始${total > 0 ? `（共 ${total} 个节点）` : ""}`,
       { nodeStatus: "running" },
@@ -397,6 +398,8 @@ interface WorkflowStore {
   nodeStates: Record<string, NodeRunState>;
   runLogs: RunLogEntry[];
   running: boolean;
+  /** 各节点运行详情框展开态（跨节点 z-index 联动；瞬时 UI 状态，不持久化） */
+  openRunPanels: Record<string, boolean>;
 
   loadList: () => Promise<void>;
   /** 加载分组注册表（workflow.group.list） */
@@ -440,6 +443,9 @@ interface WorkflowStore {
   loadLatestRun: (id: string) => Promise<void>;
   setCurrent: (workflow: Workflow | null) => void;
   markDirty: () => void;
+  /** 展开/收起某节点的运行详情框（跨节点 z-index 联动用） */
+  toggleRunPanel: (nodeId: string) => void;
+  setRunPanelOpen: (nodeId: string, open: boolean) => void;
 }
 
 function errorText(e: unknown): string {
@@ -523,6 +529,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   nodeStates: {},
   runLogs: [],
   running: false,
+  openRunPanels: {},
 
   loadList: async () => {
     set({ loading: true });
@@ -870,6 +877,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       runId: null,
       runStatus: "running",
       nodeStates: {},
+      openRunPanels: {},
       runLogs: [],
       running: true,
       errors: [],
@@ -913,7 +921,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     const before = get();
     if (!before.current || before.current.id !== id) return;
     // 切换工作流时先清掉上一份状态：旧工作流可能仍在后台运行，但不能显示在新页面上
-    set({ runId: null, runStatus: "", nodeStates: {}, runLogs: [], running: false });
+    set({ runId: null, runStatus: "", nodeStates: {}, openRunPanels: {}, runLogs: [], running: false });
     try {
       const r = await sendCommand("workflow.status", { id });
       const st = get();
@@ -924,7 +932,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       if (!run) {
         // 等待期间已经收到运行事件：保留实时状态
         if (st.runId) return;
-        set({ runId: null, runStatus: "", nodeStates: {}, runLogs: [], running: false });
+        set({ runId: null, runStatus: "", nodeStates: {}, openRunPanels: {}, runLogs: [], running: false });
         return;
       }
       const runId = String(run.run_id ?? "");
@@ -940,6 +948,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
         runId,
         runStatus: status,
         nodeStates,
+        openRunPanels: {},
         runLogs,
         running: status === "running",
       });
@@ -955,6 +964,11 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   }),
 
   markDirty: () => set((s) => ({ dirty: true, revision: s.revision + 1 })),
+
+  toggleRunPanel: (nodeId) =>
+    set((s) => ({ openRunPanels: { ...s.openRunPanels, [nodeId]: !s.openRunPanels[nodeId] } })),
+  setRunPanelOpen: (nodeId, open) =>
+    set((s) => ({ openRunPanels: { ...s.openRunPanels, [nodeId]: open } })),
 }));
 
 /** 编辑页注册的「用画布最新状态保存」实现：画布节点/连线在编辑页本地 state，
