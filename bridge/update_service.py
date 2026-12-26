@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.64"
+APP_VERSION = "3.2.65"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.65":
+"""
+运行参数弹窗支持回车开跑：
+开始节点运行参数弹窗在输入框内按 Enter 即与点「运行」按钮等价（含必填校验）——焦点在输入框按回车提交/启动运行，焦点在按钮上不误触发
+""",
     "v3.2.64":
 """
 展开运行详情框的节点自动置顶，避免被下方节点遮挡：

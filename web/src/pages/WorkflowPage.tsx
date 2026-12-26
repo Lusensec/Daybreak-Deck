@@ -1531,6 +1531,20 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     id: string;
     fields: { name: string; required: boolean; value: string }[];
   } | null>(null);
+  /** 运行参数弹窗提交：校验必填 → 启动运行 → 关弹窗；「运行」按钮与输入框 Enter 共用 */
+  const submitRun = () => {
+    if (!runParams) return;
+    const fields = runParams.fields;
+    const missing = fields.find((f) => f.required && !f.value.trim());
+    if (missing) {
+      toast.err(`「${missing.name}」为必填项`);
+      return;
+    }
+    const inputs: Record<string, string> = {};
+    for (const f of fields) inputs[f.name] = f.value;
+    setRunParams(null);
+    void launchRun(inputs);
+  };
   const [picker, setPicker] = useState<{
     x: number;
     y: number;
@@ -3310,7 +3324,18 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
 
       {runParams ? (
         <div className="prompt-mask" onMouseDown={(e) => { if (e.target === e.currentTarget) setRunParams(null); }}>
-          <div className="prompt-dialog" role="dialog" aria-modal="true">
+          <div
+            className="prompt-dialog"
+            role="dialog"
+            aria-modal="true"
+            onKeyDown={(e) => {
+              // 焦点在输入框内按 Enter → 与点「运行」等价（含必填校验）；焦点在按钮上不触发
+              if (e.key === "Enter" && e.target instanceof HTMLInputElement) {
+                e.preventDefault();
+                submitRun();
+              }
+            }}
+          >
             <div className="prompt-dialog__title">
               运行参数
               <button className="prompt-dialog__close" title="取消" onClick={() => setRunParams(null)}>
@@ -3345,21 +3370,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               <span className="prompt-dialog__hint">各开始节点声明的变量将作为本次运行输入（同名变量合并填写）</span>
               <div className="prompt-dialog__btns">
                 <button className="prompt-dialog__btn" onClick={() => setRunParams(null)}>取消</button>
-                <button
-                  className="prompt-dialog__btn primary"
-                  onClick={() => {
-                    const fields = runParams.fields;
-                    const missing = fields.find((f) => f.required && !f.value.trim());
-                    if (missing) {
-                      toast.err(`「${missing.name}」为必填项`);
-                      return;
-                    }
-                    const inputs: Record<string, string> = {};
-                    for (const f of fields) inputs[f.name] = f.value;
-                    setRunParams(null);
-                    void launchRun(inputs);
-                  }}
-                >
+                <button className="prompt-dialog__btn primary" onClick={submitRun}>
                   <Play size={13} /> 运行
                 </button>
               </div>
