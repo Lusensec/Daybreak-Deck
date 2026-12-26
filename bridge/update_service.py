@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.65"
+APP_VERSION = "3.2.66"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.66":
+"""
+连线悬空弹出「添加节点」菜单时避让幽灵虚线：
+从输出圆点拖出连线、落在空白处松手弹出的添加节点菜单，改放到源锚点的异侧（源在右→菜单开在松手点左侧、源在左→开在右侧），避免 310px 宽的面板盖住从源输出锚点伸向松手点的幽灵虚线
+""",
     "v3.2.65":
 """
 运行参数弹窗支持回车开跑：

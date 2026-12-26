@@ -1552,7 +1552,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     flowY: number;
     anchor: "cursor" | "panel";
     /** 从输出圆点拖出、落在空白处时携带：选完节点后自动把这条线接到新节点输入 */
-    connect?: { source: string; sourceHandle: string | null };
+    connect?: { source: string; sourceHandle: string | null; /** 连线场景菜单相对松手点的摆放侧（避让幽灵虚线） */ side?: "left" | "right" };
   } | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
   const [pluginLib, setPluginLib] = useState<typeof picker>(null);
@@ -2010,6 +2010,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       : { x: event.clientX, y: event.clientY };
     const inst = instRef.current;
     const flow = inst ? inst.screenToFlowPosition(pt) : { x: 200, y: 200 };
+    // 幽灵虚线避让：菜单放到源锚点异侧（源在右侧 → 菜单开在松手点左侧），
+    // 避免 310px 宽的面板盖住从源输出锚点伸向松手点的幽灵虚线
+    const srcScreen = inst ? inst.flowToScreenPosition({ x: from.x, y: from.y }) : null;
+    const side: "left" | "right" = srcScreen && srcScreen.x > pt.x ? "left" : "right";
     setNodeMenu(null);
     setPicker({
       x: pt.x,
@@ -2018,7 +2022,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       flowX: flow.x - 90,
       flowY: flow.y - 24,
       anchor: "cursor",
-      connect: { source: from.nodeId, sourceHandle: from.id ?? null },
+      connect: { source: from.nodeId, sourceHandle: from.id ?? null, side },
     });
   }, [setEdges]);
 
@@ -3262,6 +3266,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
           x={picker.x}
           y={picker.y}
           anchor={picker.anchor}
+          connectSide={picker.connect?.side}
           nativeBrowser={nativeBrowser}
           onOpenPlugins={openPluginLibrary}
           onOpenWorkflows={openWorkflowPicker}
@@ -3767,10 +3772,12 @@ function useAnchorFollow(
 }
 
 /** ============ 添加节点浮层（画布右键 / 底部工具栏面板） ============ */
-function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick, onOpenPlugins, onOpenWorkflows, onClose }: {
+function NodePickerMenu({ x, y, anchor, connectSide, nativeBrowser, excludeTypes = [], onPick, onOpenPlugins, onOpenWorkflows, onClose }: {
   x: number;
   y: number;
   anchor: "cursor" | "panel";
+  /** 连线场景菜单相对松手点的摆放侧（left = 松手点左侧，right = 右侧），让幽灵虚线不被面板盖住 */
+  connectSide?: "left" | "right";
   nativeBrowser: boolean | null;
   /** 不出现在列表中的节点类型（如子画布排除开始/结束） */
   excludeTypes?: WorkflowNodeType[];
@@ -3782,7 +3789,11 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   const [query, setQuery] = useState("");
-  const [pos, setPos] = useState({ left: x, top: y });
+  // 连线场景先落在松手点旁侧（初值用 CSS 固定宽 310 估算），下一帧再按实测宽高夹紧，避免先闪现到线上再跳位
+  const [pos, setPos] = useState(() => {
+    const off = connectSide === "right" ? 12 : connectSide === "left" ? -322 : 0;
+    return { left: x + off, top: y };
+  });
   useDismiss(ref, onClose);
 
   useEffect(() => {
@@ -3790,11 +3801,12 @@ function NodePickerMenu({ x, y, anchor, nativeBrowser, excludeTypes = [], onPick
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
+    const off = connectSide === "right" ? 12 : connectSide === "left" ? -(12 + r.width) : 0;
     setPos({
-      left: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)),
+      left: Math.max(8, Math.min(x + off, window.innerWidth - r.width - 8)),
       top: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)),
     });
-  }, [x, y, anchor]);
+  }, [x, y, anchor, connectSide]);
 
   const q = query.trim().toLowerCase();
   const browserAvailable = nativeBrowser !== false;
