@@ -956,13 +956,18 @@ def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
         captured["timeout"] = timeout
         return {"found": True}
 
+    def _fake_eval_js(tab_id, script, timeout=30):
+        return {"url": "https://example.com", "title": "Example", "ready": "complete"}
+
     monkeypatch.setattr(agent_service.browser_automation, "wait_element", _fake_wait)
+    monkeypatch.setattr(agent_service.browser_automation, "eval_js", _fake_eval_js)
     ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
 
     # 缺省 timeout → 默认 30s（不再钳到 300s 烧满 Agent 预算）
     out = agent_service._run_browser_tool(
         "browser_wait", {"selector": "#a"}, 30000, None, "tab-1", ctx)
-    assert out == {"found": True, "selector": "#a", "timeout": 30.0}
+    assert out == {"found": True, "selector": "#a", "timeout": 30.0,
+                   "url": "https://example.com", "title": "Example", "readyState": "complete"}
     assert captured["timeout"] == 30.0
 
     # 显式 timeout：正常值 / 超上限按 120 计 / 非法值回落默认 30
@@ -980,6 +985,24 @@ def test_agent_browser_wait_caps_tool_timeout(iso_root, monkeypatch):
     agent_service._run_browser_tool(
         "browser_wait", {"selector": "#a", "timeout": 90}, 5, None, "tab-1", ctx)
     assert captured["timeout"] == 5
+
+
+def test_agent_browser_wait_diagnostics_failure(iso_root, monkeypatch):
+    """browser_wait 诊断获取失败时静默降级，仅返回原有三字段。"""
+    def _fake_wait(tab_id, selector, timeout=30, visible=True, **_kw):
+        return {"found": True}
+
+    def _fake_eval_js_fail(tab_id, script, timeout=30):
+        raise RuntimeError("CDP disconnected")
+
+    monkeypatch.setattr(agent_service.browser_automation, "wait_element", _fake_wait)
+    monkeypatch.setattr(agent_service.browser_automation, "eval_js", _fake_eval_js_fail)
+    ctx = {"workflow_id": "wf", "run_id": "run", "step_no": 1}
+
+    out = agent_service._run_browser_tool(
+        "browser_wait", {"selector": "#a"}, 30000, None, "tab-1", ctx)
+    # 诊断失败 → 仅返回原有三字段
+    assert out == {"found": True, "selector": "#a", "timeout": 30.0}
 
 
 def test_agent_browser_click_xy_branch(iso_root, monkeypatch):
@@ -2050,6 +2073,41 @@ def test_repeat_detection_aborts_on_same_args_same_result():
         )
     assert e.value.code == "AGENT_LOOP_DETECTED"
     assert "read_file" in e.value.message
+
+
+def test_browser_wait_exempt_from_repeat_detection():
+    """browser_wait 是幂等探测工具，同参同果 6+ 次不触发 AGENT_LOOP_DETECTED。"""
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] <= 8:
+            return {
+                "content": "",
+                "tool_calls": [{
+                    "id": f"c{rounds['n']}",
+                    "function": {"name": "browser_wait",
+                                 "arguments": "{\"selector\": \".content\"}"},
+                }],
+                "message": {"role": "assistant", "content": ""},
+                "usage": {},
+            }
+        return {"content": "确认完成", "message": {"role": "assistant", "content": "确认完成"},
+                "usage": {}}
+
+    def fake_tool(name, args, timeout):
+        # browser_wait 总是返回相同结果（页面静止）
+        return {"found": True, "selector": ".content", "timeout": 30.0,
+                "url": "https://example.com", "title": "Test", "readyState": "complete"}
+
+    out = agent_service.run_agent(
+        {"prompt": "确认页面加载", "model": "m", "base_url": "https://fake.example/v1",
+         "api_key": "sk", "tools": ["browser:browser_wait"], "max_steps": 12},
+        chat_fn=fake_chat, tool_runner=fake_tool,
+    )
+    # 8 次相同 browser_wait 调用后正常收尾，未被 AGENT_LOOP_DETECTED 中止
+    assert out["content"] == "确认完成"
+    assert len([s for s in out["steps"] if s["type"] == "tool"]) == 8
 
 
 def test_result_fingerprint_stable_and_content_sensitive():

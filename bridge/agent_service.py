@@ -140,9 +140,10 @@ _BROWSER_TOOLS = {
         "required": ["url"],
     },
     "browser_wait": {
-        "description": "等待页面元素出现并可见；到 timeout 仍不满足则失败（ELEMENT_TIMEOUT），"
-                       "报错附带页面诊断（加载状态 / iframe 数 / 相似候选节点），据此换策略，"
-                       "勿原样重试",
+        "description": "等待页面元素出现并可见；成功时附带页面状态（url/title/readyState），"
+                       "据此判断是否可执行下一步操作，无需重复 wait。到 timeout 仍不满足"
+                       "则失败（ELEMENT_TIMEOUT），报错附带页面诊断（加载状态 / iframe 数 / "
+                       "相似候选节点），据此换策略，勿原样重试",
         "properties": {
             "selector": {"type": "string", "description": "CSS 选择器"},
             "visible": {"type": "boolean", "description": "是否要求元素可见",
@@ -1964,7 +1965,19 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         browser_automation.wait_element(
             tab_id, selector, timeout=timeout, visible=visible,
             cancel_event=cancel_event)
-        return {"found": True, "selector": selector, "timeout": timeout}
+        result = {"found": True, "selector": selector, "timeout": timeout}
+        try:
+            diag = browser_automation.eval_js(
+                tab_id,
+                "(() => ({ url: location.href, title: document.title, ready: document.readyState }))()",
+                timeout=5)
+            if isinstance(diag, dict):
+                result["url"] = str(diag.get("url") or "")
+                result["title"] = str(diag.get("title") or "")[:200]
+                result["readyState"] = str(diag.get("ready") or "")
+        except Exception:
+            pass  # 诊断失败静默降级，不阻断 Agent 循环
+        return result
     if browser_name == "browser_click":
         timeout = _light_browser_timeout(args, remaining)
         # 坐标模式：x/y 同时提供时走 CDP 视口坐标点击，绕过（可能不可靠的）选择器
@@ -2849,7 +2862,10 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
 
             在工具调用拿到 observation（正常结果 / 工具异常 / 审批拒绝 / 参数错误 /
             未知工具 / 自定义 tool_result）之后调用：同参不同果（如翻页）结果指纹
-            不同不计入重复，只有同参且同果连续达到阈值才中止。"""
+            不同不计入重复，只有同参且同果连续达到阈值才中止。
+            browser_wait 是幂等探测工具，合法高频轮询不应触发 abort，故豁免。"""
+            if name == "browser_wait":
+                return
             recent_attempts.append((sig, _result_fingerprint(observation)))
             if len(recent_attempts) > _REPEAT_WINDOW:
                 recent_attempts.pop(0)

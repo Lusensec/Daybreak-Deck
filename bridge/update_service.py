@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.66"
+APP_VERSION = "3.2.67"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.67":
+"""
+browser_wait 结果附带页面状态 + 死循环检测豁免：
+1、browser_wait 等待成功时附带页面状态（url / title / readyState），Agent 据以判断是否可执行下一步操作，无需重复 wait 或再查页面；诊断获取失败静默降级不阻断循环
+2、browser_wait 属幂等探测工具，合法高频轮询不应触发无进展死循环中止，检测器对其豁免（同名同参同果重复 6 次的判定不再计入该工具）
+""",
     "v3.2.66":
 """
 连线悬空弹出「添加节点」菜单时避让幽灵虚线：
