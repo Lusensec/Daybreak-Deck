@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.67"
+APP_VERSION = "3.2.68"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,11 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.68":
+"""
+修复连线悬空时幽灵虚线不显示：
+xyflow v13 会静默丢弃指向 1px 声明 handle 的幽灵目标边（幽灵节点在、边被丢），导致从输出圆点悬空拖出后看不到虚线；改为用 ViewportPortal 在画布内自绘一条「源输出锚点 → 落点」虚线，随缩放/平移自动变换，不再依赖边创建
+""",
     "v3.2.67":
 """
 browser_wait 结果附带页面状态 + 死循环检测豁免：

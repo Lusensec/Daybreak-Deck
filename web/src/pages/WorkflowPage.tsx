@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
 import {
-  addEdge, Background, BackgroundVariant, EdgeChangeset, MarkerType, MiniMap, NodeChangeset, ReactFlow, SelectionMode,
+  addEdge, Background, BackgroundVariant, EdgeChangeset, MarkerType, MiniMap, NodeChangeset, ReactFlow, SelectionMode, ViewportPortal,
   useEdgesState, useNodesState,
   type Connection, type Edge, type FinalConnectionState,
   type ReactFlowInstance,
@@ -56,6 +56,43 @@ const GHOST_EDGE_ID = "wf-ghost-edge";
 /** 幽灵线终点占位：1px 透明，DOM 不可见也不参与交互，仅供 React Flow 定位画线 */
 function GhostTerminusNode() {
   return <div style={{ width: 1, height: 1, opacity: 0, pointerEvents: "none" }} />;
+}
+
+/**
+ * 连线悬空时的幽灵虚线。xyflow v13 会静默丢弃「指向 1px 声明 handle 的幽灵目标边」
+ * （节点在、边被丢），故不依赖 edges 通道，改用 ViewportPortal 在 flow 坐标系自绘一条
+ * 「源输出锚点 → 落点」的虚线：随画布缩放/平移自动变换，落点即新节点将落位处。
+ */
+function GhostConnectionLine({ picker, nodes }: {
+  picker: { flowX: number; flowY: number; connect?: { source: string; handlePos?: string } } | null;
+  nodes: FlowNode[];
+}) {
+  const c = picker?.connect;
+  if (!c || !picker) return null;
+  const src = nodes.find((n) => n.id === c.source);
+  if (!src) return null;
+  const w = src.measured?.width ?? 280;
+  const h = src.measured?.height ?? 90;
+  const side = c.handlePos ?? "right";
+  const ax = side === "left" ? src.position.x : side === "right" ? src.position.x + w : src.position.x + w / 2;
+  const ay = side === "top" ? src.position.y : side === "bottom" ? src.position.y + h : src.position.y + h / 2;
+  const bx = picker.flowX;
+  const by = picker.flowY;
+  return (
+    <ViewportPortal>
+      <svg className="wf-ghost-line" style={{ position: "absolute", left: 0, top: 0, width: 1, height: 1, overflow: "visible", pointerEvents: "none" }}>
+        <path
+          d={`M ${ax} ${ay} L ${bx} ${by}`}
+          fill="none"
+          stroke="var(--color-accent)"
+          strokeWidth={2}
+          strokeDasharray="5 4"
+          opacity={0.7}
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+    </ViewportPortal>
+  );
 }
 
 function newId(): string {
@@ -1552,7 +1589,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     flowY: number;
     anchor: "cursor" | "panel";
     /** 从输出圆点拖出、落在空白处时携带：选完节点后自动把这条线接到新节点输入 */
-    connect?: { source: string; sourceHandle: string | null; /** 连线场景菜单相对松手点的摆放侧（避让幽灵虚线） */ side?: "left" | "right" };
+    connect?: { source: string; sourceHandle: string | null; /** 连线场景菜单相对松手点的摆放侧（避让幽灵虚线） */ side?: "left" | "right"; /** 源输出锚点方位（left/right/top/bottom），自绘幽灵线起点用 */ handlePos?: string };
   } | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
   const [pluginLib, setPluginLib] = useState<typeof picker>(null);
@@ -1951,27 +1988,12 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     return result;
   }, [nodes, edges]);
   const displayEdges = useMemo<FlowEdge[]>(() => {
-    const base = edges.map((e) => {
-      // 回跳边注入虚线强调样式，普通边不受影响
-      if (loopbackEdgeIds.has(e.id)) {
-        return { ...e, className: "wf-edge--loopback" };
-      }
-      return e;
-    });
-    if (!(ghostNode && picker?.connect)) return base;
-    const ghost: FlowEdge = {
-      id: GHOST_EDGE_ID,
-      source: picker.connect.source,
-      sourceHandle: picker.connect.sourceHandle ?? undefined,
-      target: GHOST_TERMINUS,
-      /* 与幽灵节点声明的 target handle id 对应（v13 边创建必需，缺失则静默跳过该边） */
-      targetHandle: "in",
-      className: "wf-edge--ghost",
-      selectable: false,
-      focusable: false,
-    };
-    return [...base, ghost];
-  }, [edges, ghostNode, picker, loopbackEdgeIds]);
+    // 回跳边注入虚线强调样式，普通边不受影响；幽灵虚线改由 GhostConnectionLine 覆盖层自绘
+    // （xyflow v13 会静默丢弃指向 1px 声明 handle 的幽灵目标边，故不再走 edges 通道）
+    return edges.map((e) =>
+      loopbackEdgeIds.has(e.id) ? { ...e, className: "wf-edge--loopback" } : e,
+    );
+  }, [edges, loopbackEdgeIds]);
   /** 渲染派生：nodeTypes 附加幽灵占位组件（ghostNode 存在才替换，平时引用原常量） */
   const displayNodeTypes = useMemo(
     () => (ghostNode ? { ...nodeTypes, [GHOST_TERMINUS]: GhostTerminusNode } : nodeTypes),
@@ -2022,7 +2044,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       flowX: flow.x - 90,
       flowY: flow.y - 24,
       anchor: "cursor",
-      connect: { source: from.nodeId, sourceHandle: from.id ?? null, side },
+      connect: { source: from.nodeId, sourceHandle: from.id ?? null, side, handlePos: from.position },
     });
   }, [setEdges]);
 
@@ -3125,6 +3147,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             proOptions={{ hideAttribution: true }}
           >
             <Background variant={BackgroundVariant.Dots} gap={18} size={1.6} />
+            <GhostConnectionLine picker={picker} nodes={nodes} />
             {showMiniMap ? <MiniMap pannable zoomable /> : null}
           </ReactFlow>
 
