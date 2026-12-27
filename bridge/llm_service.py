@@ -38,6 +38,7 @@ import base64
 import json
 import mimetypes
 import os
+import queue
 import sys
 import tempfile
 import threading
@@ -788,6 +789,116 @@ def _llm_open(target, timeout: float):
     return urllib.request.urlopen(target, timeout=timeout)
 
 
+# 流式响应空闲超时：连续 N 秒没收到「有效内容增量」（正文 / 思考 / 工具调用分片）
+# 即判定上游挂起并中止。SSE 心跳（注释行 / 空行 / event: 行）不算进度，避免服务商
+# 周期性心跳让 socket 读超时无限续命；可用环境变量覆盖，实际生效值不超过本次调用总超时。
+_STREAM_IDLE_TIMEOUT_DEFAULT = 300.0
+
+
+def _stream_idle_timeout(total_timeout: float) -> float:
+    """本次流式调用的空闲超时：默认 300s（可环境变量覆盖），不超过总超时。"""
+    raw = os.environ.get("DAYBREAK_LLM_STREAM_IDLE_TIMEOUT", "").strip()
+    try:
+        limit = float(raw) if raw else _STREAM_IDLE_TIMEOUT_DEFAULT
+    except ValueError:
+        limit = _STREAM_IDLE_TIMEOUT_DEFAULT
+    if limit <= 0:
+        limit = _STREAM_IDLE_TIMEOUT_DEFAULT
+    total = max(1.0, float(total_timeout or 0))
+    return max(1.0, min(total, limit))
+
+
+class _StreamLines:
+    """流式响应行读取器：后台线程读 + 队列轮询，支持取消与空闲超时。
+
+    阻塞的 socket read 放在后台线程，主线程用带短超时的 queue.get 等待：
+      - cancel_event 置位：最多 _POLL 秒内抛出 LLM_CANCELLED；
+      - 连续 idle_timeout 秒没有调用 touch()（有效内容增量）：抛出
+        LLM_STREAM_IDLE_TIMEOUT。心跳 / 空行不调用 touch，无法为挂起续命。
+    """
+
+    _POLL = 0.2
+
+    def __init__(self, resp, idle_timeout: float, cancel_event=None):
+        self._resp = resp
+        self._idle_timeout = max(1.0, float(idle_timeout))
+        self._cancel_event = cancel_event
+        self._queue: "queue.Queue" = queue.Queue(maxsize=1024)
+        self._stopped = threading.Event()
+        self._last_progress = time.monotonic()
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
+
+    def _put(self, item) -> bool:
+        while not self._stopped.is_set():
+            try:
+                self._queue.put(item, timeout=self._POLL)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _pump(self) -> None:
+        try:
+            for raw_line in self._resp:
+                if self._stopped.is_set():
+                    return
+                if not self._put(("line", raw_line)):
+                    return
+        except Exception as exc:  # noqa: BLE001 —— 读取异常转交主线程统一处理
+            if not self._stopped.is_set():
+                self._put(("error", exc))
+        else:
+            self._put(("eof", None))
+
+    def touch(self) -> None:
+        """收到有效内容增量时调用，重置空闲计时。"""
+        self._last_progress = time.monotonic()
+
+    def _idle_error(self) -> LLMError:
+        return LLMError(
+            "LLM_STREAM_IDLE_TIMEOUT",
+            f"模型流式响应 {int(round(self._idle_timeout))} 秒无有效输出，"
+            "判定上游挂起，已中止本次生成")
+
+    def readline(self):
+        """读下一行原始数据；流结束返回 None。取消 / 空闲超时抛 LLMError。"""
+        while True:
+            if self._cancel_event is not None and self._cancel_event.is_set():
+                raise LLMError("LLM_CANCELLED", "[cancelled] model call stopped")
+            idle_left = self._last_progress + self._idle_timeout - time.monotonic()
+            if idle_left <= 0:
+                raise self._idle_error()
+            try:
+                kind, payload = self._queue.get(timeout=min(self._POLL, idle_left))
+            except queue.Empty:
+                continue
+            if kind == "line":
+                return payload
+            if kind == "error":
+                if isinstance(payload, TimeoutError):
+                    raise self._idle_error() from None
+                raise payload
+            return None
+
+    def close(self) -> None:
+        self._stopped.set()
+        try:
+            self._resp.close()
+        except Exception:  # noqa: BLE001 —— 关闭失败不影响主流程
+            pass
+
+    def __iter__(self):
+        try:
+            while True:
+                raw_line = self.readline()
+                if raw_line is None:
+                    return
+                yield raw_line
+        finally:
+            self.close()
+
+
 def _load_attachment_bytes(value: str, timeout: float) -> bytes:
     if value.startswith("data:"):
         try:
@@ -1115,11 +1226,11 @@ def _responses_call(root: str, key: str, model_name: str, messages: list[dict], 
     response_model = model_name
     finish_reason = ""
     completed_response: dict = {}
+    idle_limit = _stream_idle_timeout(timeout)
     try:
-        with _llm_open(req, max(1.0, float(timeout))) as resp:
-            for raw_line in resp:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise LLMError("LLM_CANCELLED", "[cancelled] model call stopped")
+        with _llm_open(req, idle_limit) as resp:
+            reader = _StreamLines(resp, idle_limit, cancel_event)
+            for raw_line in reader:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line or line.startswith(":") or line.startswith("event:"):
                     continue
@@ -1142,12 +1253,15 @@ def _responses_call(root: str, key: str, model_name: str, messages: list[dict], 
                     piece = str(event.get("delta") or "")
                     if piece:
                         content_parts.append(piece)
+                        reader.touch()
                         if on_delta is not None:
                             on_delta(piece)
                 elif etype == "response.reasoning_summary_text.delta":
                     piece = str(event.get("delta") or "")
-                    if piece and on_reasoning is not None:
-                        on_reasoning(piece)
+                    if piece:
+                        reader.touch()
+                        if on_reasoning is not None:
+                            on_reasoning(piece)
                 elif etype == "response.output_item.added":
                     item = event.get("item") if isinstance(event.get("item"), dict) else {}
                     if item.get("type") == "function_call":
@@ -1166,7 +1280,10 @@ def _responses_call(root: str, key: str, model_name: str, messages: list[dict], 
                         acc = {"id": item_id, "name": "", "arguments": ""}
                         tool_acc[item_id] = acc
                         tool_order.append(item_id)
-                    acc["arguments"] += str(event.get("delta") or "")
+                    args_delta = str(event.get("delta") or "")
+                    if args_delta:
+                        reader.touch()
+                    acc["arguments"] += args_delta
                 elif etype == "response.output_item.done":
                     item = event.get("item") if isinstance(event.get("item"), dict) else {}
                     if item.get("type") == "function_call":
@@ -1443,11 +1560,11 @@ def chat_completion_stream(
     finish_reason = ""
     response_model = model_name
     saw_event = False
+    idle_limit = _stream_idle_timeout(timeout)
     try:
-        with _llm_open(req, max(1.0, float(timeout))) as resp:
-            for raw_line in resp:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise LLMError("LLM_CANCELLED", "[cancelled] model call stopped")
+        with _llm_open(req, idle_limit) as resp:
+            reader = _StreamLines(resp, idle_limit, cancel_event)
+            for raw_line in reader:
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line or line.startswith(":") or line.startswith("event:"):
                     continue
@@ -1493,6 +1610,7 @@ def chat_completion_stream(
                     )
                 if isinstance(piece, str) and piece:
                     content_parts.append(piece)
+                    reader.touch()
                     if on_delta is not None:
                         on_delta(piece)
                 # DeepSeek 等兼容上游在流式 delta 里带 reasoning_content（思考增量）
@@ -1505,11 +1623,13 @@ def chat_completion_stream(
                     )
                 if isinstance(reasoning_piece, str) and reasoning_piece:
                     reasoning_parts.append(reasoning_piece)
+                    reader.touch()
                     if on_reasoning is not None:
                         on_reasoning(reasoning_piece)
                 for raw_call in delta.get("tool_calls") or []:
                     if not isinstance(raw_call, dict):
                         continue
+                    reader.touch()
                     try:
                         index = int(raw_call.get("index", 0))
                     except (TypeError, ValueError):

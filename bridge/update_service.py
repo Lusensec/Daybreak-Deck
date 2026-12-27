@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.68"
+APP_VERSION = "3.2.69"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.69":
+"""
+LLM 流式空闲超时——挂起的流不再无限卡死：
+1、流式响应加「空闲超时」：连续 300s 没有收到有效内容增量（正文/思考/工具调用分片）即判定上游挂起并中止；SSE 心跳（注释行/空行/event 行）不算进度，无法为挂起续命；可用环境变量 DAYBREAK_LLM_STREAM_IDLE_TIMEOUT 覆盖，实际生效值不超过本次调用总超时
+2、实现：后台线程读 socket + 主线程队列轮询（_StreamLines），cancel_event 置位后 0.2s 内响应取消；新增 LLM_STREAM_IDLE_TIMEOUT 错误类型，调用方可据此感知「挂起中止」而非普通超时
+""",
     "v3.2.68":
 """
 修复连线悬空时幽灵虚线不显示：

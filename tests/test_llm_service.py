@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -672,3 +674,134 @@ def test_responses_protocol_dispatches_all_chat_entrypoints(monkeypatch):
     assert calls[2]["stream"] is True
     assert llm_service._protocol("openai_responses") == "responses"
     assert llm_service._protocol("openai_chat") == "chat_completions"
+
+
+class _ScriptedStreamResponse:
+    """按脚本产出流式行：bytes 直接产出；('sleep', 秒) 表示静默等待一段。"""
+
+    def __init__(self, script):
+        self._script = script
+        self.closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def close(self):
+        self.closed = True
+
+    def __iter__(self):
+        for item in self._script:
+            if self.closed:
+                return
+            if isinstance(item, tuple) and item and item[0] == "sleep":
+                time.sleep(float(item[1]))
+                continue
+            yield item
+
+
+def test_stream_idle_timeout_resolution(monkeypatch):
+    """空闲超时默认 300s、不超过总超时；可用环境变量覆盖，非法值回落默认。"""
+    monkeypatch.delenv("DAYBREAK_LLM_STREAM_IDLE_TIMEOUT", raising=False)
+    assert llm_service._stream_idle_timeout(600) == 300.0
+    assert llm_service._stream_idle_timeout(30) == 30.0
+    assert llm_service._stream_idle_timeout(0) == 1.0
+    monkeypatch.setenv("DAYBREAK_LLM_STREAM_IDLE_TIMEOUT", "45")
+    assert llm_service._stream_idle_timeout(600) == 45.0
+    monkeypatch.setenv("DAYBREAK_LLM_STREAM_IDLE_TIMEOUT", "bad")
+    assert llm_service._stream_idle_timeout(600) == 300.0
+
+
+def test_chat_completion_stream_idle_timeout_ignores_heartbeat(monkeypatch):
+    """SSE 心跳不算有效进度：只发心跳不发内容时，空闲超时仍判定挂起并中止。"""
+    monkeypatch.delenv("DAYBREAK_LLM_STREAM_IDLE_TIMEOUT", raising=False)
+    monkeypatch.setattr(llm_service, "_STREAM_IDLE_TIMEOUT_DEFAULT", 1.0)
+
+    def fake_urlopen(req, timeout=60):
+        def _heartbeat():
+            while True:
+                time.sleep(0.05)
+                yield b": keepalive\n\n"
+        return _ScriptedStreamResponse(_heartbeat())
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(llm_service.LLMError) as e:
+        llm_service.chat_completion_stream(
+            [{"role": "user", "content": "hi"}],
+            model="m", base_url="https://fake.example/v1", api_key="sk-test",
+        )
+    assert e.value.code == "LLM_STREAM_IDLE_TIMEOUT"
+
+
+def test_chat_completion_stream_idle_timer_resets_on_content(monkeypatch):
+    """正文/思考增量会重置空闲计时：单次间隔短于空闲上限时，慢速长流可正常完成。"""
+    monkeypatch.delenv("DAYBREAK_LLM_STREAM_IDLE_TIMEOUT", raising=False)
+    monkeypatch.setattr(llm_service, "_STREAM_IDLE_TIMEOUT_DEFAULT", 1.0)
+
+    def fake_urlopen(req, timeout=60):
+        lines = []
+        for text in ("a", "b", "c"):
+            chunk = {"choices": [{"delta": {"content": text}}]}
+            lines.append(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8"))
+            lines.append(("sleep", 0.45))
+        lines.append(b"data: [DONE]\n\n")
+        return _ScriptedStreamResponse(lines)
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", fake_urlopen)
+    out = llm_service.chat_completion_stream(
+        [{"role": "user", "content": "hi"}],
+        model="m", base_url="https://fake.example/v1", api_key="sk-test",
+    )
+    assert out["content"] == "abc"
+
+
+def test_chat_completion_stream_cancel_event_interrupts_idle_stream(monkeypatch):
+    """流静默（无新行到达）期间置位取消事件：读取应立刻中止，不等空闲超时。"""
+    monkeypatch.delenv("DAYBREAK_LLM_STREAM_IDLE_TIMEOUT", raising=False)
+    monkeypatch.setattr(llm_service, "_STREAM_IDLE_TIMEOUT_DEFAULT", 300.0)
+
+    def fake_urlopen(req, timeout=60):
+        def _slow():
+            while True:
+                yield ("sleep", 0.1)
+        return _ScriptedStreamResponse(_slow())
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", fake_urlopen)
+    cancel = threading.Event()
+    timer = threading.Timer(0.1, cancel.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(llm_service.LLMError) as e:
+            llm_service.chat_completion_stream(
+                [{"role": "user", "content": "hi"}],
+                model="m", base_url="https://fake.example/v1", api_key="sk-test",
+                timeout=300.0, cancel_event=cancel,
+            )
+    finally:
+        timer.cancel()
+    assert e.value.code == "LLM_CANCELLED"
+    assert time.monotonic() - started < 5.0
+
+
+def test_responses_stream_idle_timeout_ignores_heartbeat(monkeypatch):
+    """Responses 流式路径同样受空闲超时约束：只有心跳没有有效增量会中止。"""
+    monkeypatch.delenv("DAYBREAK_LLM_STREAM_IDLE_TIMEOUT", raising=False)
+    monkeypatch.setattr(llm_service, "_STREAM_IDLE_TIMEOUT_DEFAULT", 1.0)
+
+    def fake_urlopen(req, timeout=60):
+        def _heartbeat():
+            while True:
+                time.sleep(0.05)
+                yield b": keepalive\n\n"
+        return _ScriptedStreamResponse(_heartbeat())
+
+    monkeypatch.setattr(llm_service.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(llm_service.LLMError) as e:
+        llm_service.chat_completion_stream(
+            [{"role": "user", "content": "hi"}], protocol="responses",
+            model="gpt", base_url="https://fake.example/v1", api_key="sk",
+        )
+    assert e.value.code == "LLM_STREAM_IDLE_TIMEOUT"
