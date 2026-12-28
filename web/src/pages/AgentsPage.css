@@ -349,6 +349,22 @@ body.agents-resizing {
   min-height: 0;
 }
 
+/* IDE 模式：对话区为右侧固定宽度列（宽度由 inline style 控制，可拖拽） */
+.agents-detail__chat--ide {
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.agents-detail__chat--ide .agents-chat__head {
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.agents-detail__chat--ide .agents-chat__actions {
+  gap: 6px;
+}
+
 .agents-chat__head {
   display: flex;
   align-items: center;

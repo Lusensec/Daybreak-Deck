@@ -6,7 +6,7 @@ import {
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   Activity, ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown,
-  ChevronLeft, ChevronRight, Clock, Copy, ExternalLink, FileText, Folder, FolderOpen,
+  ChevronLeft, ChevronRight, Clock, Code, Copy, ExternalLink, FileText, Folder, FolderOpen,
   Globe, History, Layers, Loader2, MessageCircle, PanelRight, Paperclip, Pencil, Plus, RefreshCw,
   Search, Settings,
   ShieldCheck, Sparkles, Square, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
@@ -19,6 +19,7 @@ import { PromptOptimizeDialog } from "../components/PromptOptimizeDialog";
 import { AgentHistoryPopover } from "../features/agent/AgentHistoryPopover";
 import { AgentUsagePopover } from "../features/agent/AgentUsagePopover";
 import { AgentSidebar } from "../features/agent/AgentSidebar";
+import { AgentIdeWorkspace } from "../features/agent/AgentIdeWorkspace";
 import { RichComposer, type RichComposerHandle } from "../features/agent/RichComposer";
 import { AgentTabBar } from "../features/agent/AgentTabBar";
 import { useAgentTabs } from "../features/agent/tabs";
@@ -1365,6 +1366,79 @@ export function AgentListPage() {
 /** 输入草稿按 Agent 隔离：切换 Agent 会重建详情页，草稿存这里避免互相覆盖或丢失 */
 const agentDrafts = new Map<string, string>();
 
+/** IDE 模式偏好：按 Agent 记忆（mode / treeOpen / browserOpen） */
+interface AgentIdePrefs {
+  mode: boolean;
+  treeOpen: boolean;
+  browserOpen: boolean;
+}
+
+const AGENT_IDE_PREFS_KEY = "agents.idePrefs";
+
+function readAgentIdePrefs(agentId: string): AgentIdePrefs {
+  const fallback: AgentIdePrefs = { mode: false, treeOpen: true, browserOpen: true };
+  if (!agentId) return fallback;
+  try {
+    const raw = window.localStorage.getItem(AGENT_IDE_PREFS_KEY);
+    if (!raw) return fallback;
+    const map = JSON.parse(raw) as Record<string, Partial<AgentIdePrefs>>;
+    const cur = map && typeof map === "object" ? map[agentId] : undefined;
+    if (!cur || typeof cur !== "object") return fallback;
+    return {
+      mode: cur.mode === true,
+      treeOpen: cur.treeOpen !== false,
+      browserOpen: cur.browserOpen !== false,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function writeAgentIdePrefs(agentId: string, prefs: AgentIdePrefs) {
+  if (!agentId) return;
+  try {
+    const raw = window.localStorage.getItem(AGENT_IDE_PREFS_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, AgentIdePrefs>) : {};
+    const next = { ...(map && typeof map === "object" ? map : {}), [agentId]: prefs };
+    window.localStorage.setItem(AGENT_IDE_PREFS_KEY, JSON.stringify(next));
+  } catch {
+    /* 隐私模式下 localStorage 不可用，忽略 */
+  }
+}
+
+/** IDE 展示区 tab 状态：已打开文件（按打开顺序）+ 末尾浏览器 tab（受图标栏按钮②控制） */
+interface IdeTabsState {
+  files: string[];
+  /** 激活 tab："browser" | 文件相对路径 | ""（空态） */
+  active: string;
+  browserOpen: boolean;
+  /** 最近激活的文件 tab（关闭浏览器 tab 时回退用） */
+  lastFile: string;
+  /** 正在被 Agent 写入的相对路径（"" = 无） */
+  writingPath: string;
+  /** 写入完成等触发预览重新读取的计数器 */
+  reloadTick: number;
+}
+
+/** 把工具参数里的路径归一化为工作区相对路径；不在工作区根下/非法路径返回 "" */
+function normalizeWorkspaceRelPath(raw: string, rootAbs: string): string {
+  let p = raw.trim().replace(/\\/g, "/");
+  if (!p) return "";
+  if (p.startsWith("./")) p = p.slice(2);
+  const normRoot = rootAbs.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  const isAbs = /^[A-Za-z]:\//.test(p) || p.startsWith("/");
+  if (isAbs) {
+    if (!normRoot) return "";
+    const pLower = p.toLowerCase();
+    const rootLower = normRoot.toLowerCase();
+    if (!pLower.startsWith(rootLower + "/")) return "";
+    p = p.slice(normRoot.length + 1);
+  }
+  p = p.replace(/^\/+/, "");
+  if (!p || p.split("/").includes("..")) return "";
+  return p;
+}
+
 export function AgentDetailPage() {
   const { id = "" } = useParams();
   const location = useLocation();
@@ -1627,6 +1701,31 @@ export function AgentDetailPage() {
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const sidebarDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  // ---- IDE 模式（图标栏 | 文件树 | 展示区 | 对话区）：模式/开关按 Agent 记忆 ----
+  const initialIdePrefs = useMemo(() => readAgentIdePrefs(id), [id]);
+  const [ideMode, setIdeMode] = useState(initialIdePrefs.mode);
+  const [ideTreeOpen, setIdeTreeOpen] = useState(initialIdePrefs.treeOpen);
+  const [ideTreeWidth, setIdeTreeWidth] = useState(() => {
+    const saved = Number(window.localStorage.getItem("agents.ideTreeWidth"));
+    return Number.isFinite(saved) && saved >= 180 ? saved : 260;
+  });
+  const [ideChatWidth, setIdeChatWidth] = useState(() => {
+    const saved = Number(window.localStorage.getItem("agents.ideChatWidth"));
+    return Number.isFinite(saved) && saved >= 360 ? saved : 440;
+  });
+  const [ideTabs, setIdeTabs] = useState<IdeTabsState>(() => ({
+    files: [],
+    active: initialIdePrefs.browserOpen ? "browser" : "",
+    browserOpen: initialIdePrefs.browserOpen,
+    lastFile: "",
+    writingPath: "",
+    reloadTick: 0,
+  }));
+  const [ideResizing, setIdeResizing] = useState(false);
+  const [ideRootAbs, setIdeRootAbs] = useState("");
+  const ideRootAbsRef = useRef("");
+  ideRootAbsRef.current = ideRootAbs;
+  const ideResizeDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
   useEffect(() => {
     try {
@@ -1659,6 +1758,27 @@ export function AgentDetailPage() {
       /* 隐私模式下 localStorage 不可用，忽略 */
     }
   }, [sidebarWidth]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("agents.ideTreeWidth", String(Math.round(ideTreeWidth)));
+    } catch {
+      /* 隐私模式下 localStorage 不可用，忽略 */
+    }
+  }, [ideTreeWidth]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("agents.ideChatWidth", String(Math.round(ideChatWidth)));
+    } catch {
+      /* 隐私模式下 localStorage 不可用，忽略 */
+    }
+  }, [ideChatWidth]);
+
+  // IDE 模式偏好按 Agent 落盘（mode / treeOpen / browserOpen）
+  useEffect(() => {
+    writeAgentIdePrefs(id, { mode: ideMode, treeOpen: ideTreeOpen, browserOpen: ideTabs.browserOpen });
+  }, [id, ideMode, ideTreeOpen, ideTabs.browserOpen]);
 
   useEffect(() => () => {
     document.body.classList.remove("agents-resizing");
@@ -1727,6 +1847,8 @@ export function AgentDetailPage() {
    * 顶部提示条提供「收回主窗口」入口。子窗口内（isFloatWindow）不受此影响，仍渲染全量页面。
    */
   const isDetachedHost = isFloatDetached && !isFloatWindow;
+  // IDE 模式仅在主窗口完整详情页生效：浮窗内禁用、detached host 无对话区
+  const ideActive = ideMode && !isFloatWindow && !isDetachedHost;
 
   async function openFloatWindow() {
     const vw = window.innerWidth;
@@ -1761,6 +1883,92 @@ export function AgentDetailPage() {
         : null,
     });
     if (!ok) toast.err("原生子窗口不可用（非窗口模式）");
+  }
+
+  // ---- IDE 模式操作 ----
+  function toggleIdeMode() {
+    if (isFloatWindow) return;
+    const next = !ideActive;
+    // 进入 IDE 模式时设置区默认折叠（保留对话区顶栏箭头可展开）
+    if (next) setConfigCollapsed(true);
+    setIdeMode(next);
+    if (next) {
+      setIdeTabs((cur) => (cur.active === "" && cur.browserOpen ? { ...cur, active: "browser" } : cur));
+    }
+  }
+
+  const ideOpenFile = useCallback((rel: string) => {
+    setIdeTabs((cur) => ({
+      ...cur,
+      files: cur.files.includes(rel) ? cur.files : [...cur.files, rel],
+      active: rel,
+      lastFile: rel,
+    }));
+  }, []);
+
+  const ideSelectTab = useCallback((tab: string) => {
+    setIdeTabs((cur) => ({
+      ...cur,
+      active: tab,
+      lastFile: tab !== "browser" ? tab : cur.lastFile,
+    }));
+  }, []);
+
+  const ideCloseFile = useCallback((rel: string) => {
+    setIdeTabs((cur) => {
+      const idx = cur.files.indexOf(rel);
+      if (idx === -1) return cur;
+      const nextFiles = cur.files.filter((p) => p !== rel);
+      let nextActive = cur.active;
+      if (cur.active === rel) {
+        nextActive = nextFiles[idx] ?? nextFiles[idx - 1] ?? (cur.browserOpen ? "browser" : "");
+      }
+      let nextLast = cur.lastFile;
+      if (nextActive !== "browser" && nextActive !== "") nextLast = nextActive;
+      else if (!nextFiles.includes(nextLast)) nextLast = nextFiles[nextFiles.length - 1] ?? "";
+      return { ...cur, files: nextFiles, active: nextActive, lastFile: nextLast };
+    });
+  }, []);
+
+  const ideToggleBrowser = useCallback(() => {
+    setIdeTabs((cur) => {
+      if (cur.browserOpen) {
+        // 关闭「浏览器」tab：若它正处于激活，回退到最近激活的文件 tab，否则空态
+        let nextActive = cur.active;
+        if (cur.active === "browser") {
+          nextActive = cur.files.includes(cur.lastFile) ? cur.lastFile : (cur.files[cur.files.length - 1] ?? "");
+        }
+        return { ...cur, browserOpen: false, active: nextActive };
+      }
+      return { ...cur, browserOpen: true, active: "browser" };
+    });
+  }, []);
+
+  // IDE 展示区 ↔ 对话区：向左拖对话区变宽、向右拖变窄
+  function onIdeChatDividerDown(e: ReactPointerEvent<HTMLDivElement>) {
+    e.preventDefault();
+    ideResizeDragRef.current = { startX: e.clientX, startWidth: ideChatWidth };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    document.body.classList.add("agents-resizing");
+    setIdeResizing(true);
+  }
+
+  function onIdeChatDividerMove(e: ReactPointerEvent<HTMLDivElement>) {
+    const drag = ideResizeDragRef.current;
+    if (!drag) return;
+    const max = Math.max(380, Math.min(760, window.innerWidth * 0.6));
+    const next = drag.startWidth - (e.clientX - drag.startX);
+    setIdeChatWidth(Math.max(360, Math.min(max, next)));
+  }
+
+  function onIdeChatDividerUp(e: ReactPointerEvent<HTMLDivElement>) {
+    if (!ideResizeDragRef.current) return;
+    ideResizeDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    document.body.classList.remove("agents-resizing");
+    setIdeResizing(false);
   }
 
   // 设置/对话列之间的分隔条：子窗口（.float-shell__body--page）内无既有 .agents-detail__divider，
@@ -2889,6 +3097,59 @@ export function AgentDetailPage() {
     };
   }, [id, doc?.browser_profile_id]);
 
+  // IDE 联动：Agent 调用 browser_* → 自动打开/激活浏览器 tab；
+  // read_file / write_file → 自动打开/激活对应文件 tab；write_file 完成后刷新预览
+  useEffect(() => {
+    if (!id || !ideActive) return;
+    const onStep = (p: Record<string, unknown>) => {
+      if (String(p.agent_id ?? "") !== id) return;
+      const ev = String(p.event ?? "");
+      if (ev !== "tool_start" && ev !== "tool_end") return;
+      const name = String(p.name ?? "");
+      const base = name.includes(":") ? name.split(":").pop()! : name;
+      if (base.startsWith("browser_")) {
+        if (ev === "tool_start") {
+          setIdeTabs((cur) => ({ ...cur, browserOpen: true, active: "browser" }));
+        }
+        return;
+      }
+      if (base !== "read_file" && base !== "write_file") return;
+      const args = (p.args && typeof p.args === "object" ? p.args : {}) as Record<string, unknown>;
+      const rel = normalizeWorkspaceRelPath(typeof args.path === "string" ? args.path : "", ideRootAbsRef.current);
+      if (!rel) return;
+      if (ev === "tool_start") {
+        setIdeTabs((cur) => ({
+          ...cur,
+          files: cur.files.includes(rel) ? cur.files : [...cur.files, rel],
+          active: rel,
+          lastFile: rel,
+          writingPath: base === "write_file" ? rel : cur.writingPath,
+        }));
+        return;
+      }
+      if (base === "write_file") {
+        if (p.error || p.denied) {
+          setIdeTabs((cur) => (cur.writingPath === rel ? { ...cur, writingPath: "" } : cur));
+          return;
+        }
+        setIdeTabs((cur) => ({
+          ...cur,
+          writingPath: cur.writingPath === rel ? "" : cur.writingPath,
+          reloadTick: cur.files.includes(rel) ? cur.reloadTick + 1 : cur.reloadTick,
+        }));
+      }
+    };
+    const unsubs = [subscribeEvent("agent.chat.step", onStep)];
+    const clearWriting = (p: Record<string, unknown>) => {
+      if (String(p.agent_id ?? "") !== id) return;
+      setIdeTabs((cur) => (cur.writingPath ? { ...cur, writingPath: "" } : cur));
+    };
+    unsubs.push(subscribeEvent("agent.chat.done", clearWriting));
+    unsubs.push(subscribeEvent("agent.chat.error", clearWriting));
+    unsubs.push(subscribeEvent("agent.chat.cancelled", clearWriting));
+    return () => { unsubs.forEach((fn) => fn()); };
+  }, [id, ideActive]);
+
   // 调试模式下取工作流名称，提示条避免直接暴露长 ID
   useEffect(() => {
     if (!debugMode) {
@@ -3998,7 +4259,7 @@ export function AgentDetailPage() {
         document.body,
       ) : null}
       {profileMgrOpen ? <ProfileManager onClose={() => setProfileMgrOpen(false)} /> : null}
-      <div className="agents-detail__body">
+      <div className={"agents-detail__body" + (ideActive ? " agents-detail__body--ide" : "")}>
         {isDetachedHost ? null : configCollapsed ? null : (
         <div className="agents-detail__config" style={{ width: configWidth }}>
           {debugMode ? (
@@ -4713,8 +4974,51 @@ export function AgentDetailPage() {
         </div>
         )}
 
+        {isDetachedHost ? null : ideActive ? (
+          <>
+            <AgentIdeWorkspace
+              agentId={id}
+              workspace={doc.workspace}
+              browserProfileId={doc.browser_profile_id}
+              treeOpen={ideTreeOpen}
+              treeWidth={ideTreeWidth}
+              onTreeWidthChange={setIdeTreeWidth}
+              onTreeResizeStart={() => setIdeResizing(true)}
+              onTreeResizeEnd={() => setIdeResizing(false)}
+              browserOpen={ideTabs.browserOpen}
+              onToggleTree={() => setIdeTreeOpen((cur) => !cur)}
+              onToggleBrowser={ideToggleBrowser}
+              files={ideTabs.files}
+              activeTab={ideTabs.active}
+              onSelectTab={ideSelectTab}
+              onOpenFile={ideOpenFile}
+              onCloseFile={ideCloseFile}
+              writingPath={ideTabs.writingPath}
+              reloadTick={ideTabs.reloadTick}
+              suspended={historyOpen || usageOpen || ideResizing}
+              onRootAbsChange={setIdeRootAbs}
+            />
+            <div
+              className="agents-detail__divider"
+              role="separator"
+              aria-orientation="vertical"
+              title="拖拽调整对话区宽度，双击复位"
+              onPointerDown={onIdeChatDividerDown}
+              onPointerMove={onIdeChatDividerMove}
+              onPointerUp={onIdeChatDividerUp}
+              onPointerCancel={onIdeChatDividerUp}
+              onDoubleClick={() => setIdeChatWidth(440)}
+            >
+              <span className="agents-detail__divider-grip" />
+            </div>
+          </>
+        ) : null}
+
         {isDetachedHost ? null : (
-        <div className="agents-detail__chat">
+        <div
+          className={"agents-detail__chat" + (ideActive ? " agents-detail__chat--ide" : "")}
+          style={ideActive ? { width: ideChatWidth, flex: "0 0 auto" } : undefined}
+        >
           <div className="agents-chat__head">
             {configCollapsed ? (
               <button
@@ -4787,6 +5091,16 @@ export function AgentDetailPage() {
               </button>
               <button
                 type="button"
+                className={"wf-btn wf-btn--sm agents-ide-toggle" + (ideActive ? " is-active" : "")}
+                onClick={toggleIdeMode}
+                title={ideActive ? "切回 Agent 模式" : "切换到 IDE 模式"}
+                aria-pressed={ideActive}
+                disabled={isFloatWindow}
+              >
+                <Code size={12} />
+              </button>
+              <button
+                type="button"
                 className={"wf-btn wf-btn--sm agents-float-toggle" + (isFloatDetached ? " is-active" : "")}
                 onClick={() => void openFloatWindow()}
                 title="悬浮在工作区上方（工作区全铺）"
@@ -4795,11 +5109,11 @@ export function AgentDetailPage() {
                 <Layers size={12} />
               </button>
               <button
-                className={"wf-btn wf-btn--sm agent-sidebar-toggle" + (sidebarOpen ? " is-active" : "")}
+                className={"wf-btn wf-btn--sm agent-sidebar-toggle" + (sidebarOpen && !ideActive ? " is-active" : "")}
                 onClick={() => setSidebarOpen((cur) => !cur)}
                 title="侧边栏"
-                aria-pressed={sidebarOpen}
-                disabled={isFloatWindow}
+                aria-pressed={sidebarOpen && !ideActive}
+                disabled={isFloatWindow || ideActive}
               >
                 <PanelRight size={12} />
               </button>
@@ -5768,7 +6082,7 @@ export function AgentDetailPage() {
           </div>
         ) : null}
 
-        {sidebarOpen && !isFloatWindow && !isDetachedHost ? (
+        {sidebarOpen && !isFloatWindow && !isDetachedHost && !ideActive ? (
           <>
             {/* 对话区与右侧侧边栏之间的拖拽分隔条 */}
             <div

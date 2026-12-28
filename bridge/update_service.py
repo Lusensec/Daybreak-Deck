@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.72"
+APP_VERSION = "3.2.73"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.73":
+"""
+Agent 详情接入 IDE 式工作区：
+1、新增 AgentIdeWorkspace（图标栏 | 文件树 | 展示区 | 对话区）：文件树列支持过滤与拖宽，展示区为多文件 tab + 末尾「浏览器」tab；文件预览支持文本 / Markdown 渲染·源文切换 / 沙箱 iframe HTML / 图片，Agent 正在写入的文件带「正在写入…」标记并在写入完成后自动重读，绑定私有浏览器 profile 的 Agent 走专属浏览器会话
+2、AgentBrowserView（Agent 专属浏览器：地址栏 + 原生 WebView2 / iframe 双形态）从 AgentSidebar 抽出复用；workspaceFiles 沉淀文件树构建、类型判断与字节格式化等共享逻辑，AgentSidebar 瘦身 470+ 行
+3、AgentsPage 按 Agent 记忆 IDE 模式与列宽偏好（agents.idePrefs / localStorage），支持文件 tab 管理、空态回退与根目录外部打开
+""",
     "v3.2.72":
 """
 工作流列表页分组支持拖拽排序：
