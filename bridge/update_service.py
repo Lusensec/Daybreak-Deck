@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.70"
+APP_VERSION = "3.2.71"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.71":
+"""
+撤销死循环硬检测，交给模型自主判断：
+1、移除「无进展死循环检测」（同工具同参同结果重复 6 次即中止）与「浏览器读取类工具连续无有效结果上限」：browser_js / browser_click 等的重复调用多为模型合法探索（页面变化后重试、再次点击），不应被硬切；重复/无效调用的判断交还给模型自身
+2、子 Agent 移除「失败后禁止重复调用」：同一子 Agent 超时/失败后模型可自主决定换策略重试，不再抛硬错误拦截
+3、保留总步数上限、单次工具超时、总超时与 LLM 流式空闲超时作为失控兜底
+""",
     "v3.2.70":
 """
 Agent 会话热缓存——再次进入 Agent 秒显：

@@ -1530,6 +1530,47 @@ def test_subagent_failure_becomes_observation(subagent_root):
     assert errors and "子模型崩溃" in errors[0]["error"]
 
 
+def test_subagent_can_retry_after_failure(subagent_root):
+    """子 Agent 一次失败后仍可再次调用（运行级失败黑名单已移除）。"""
+    subagent_service.save_subagent({"id": "demo", "max_steps": 1})
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        if _last_user(messages) == "第一次任务":
+            raise RuntimeError("子模型偶发失败")
+        if _last_user(messages) == "第二次任务":
+            return {"content": "子 Agent 结果", "tool_calls": [],
+                    "message": {"role": "assistant", "content": "子 Agent 结果"},
+                    "model": "child-model", "usage": _usage(1, 1)}
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "第一次任务"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        if rounds["parent"] == 2:
+            call = _tool_call("c2", "subagent_demo", {"task": "第二次任务"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "父级完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "父级完成"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["subagent:demo"], "max_steps": 5},
+        chat_fn=fake_chat,
+    )
+
+    assert out["content"] == "父级完成"
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert len(tool_steps) == 2
+    assert "子模型偶发失败" in (tool_steps[0].get("error") or "")
+    assert "子 Agent 结果" in json.loads(tool_steps[1]["result"])["content"]
+
+
 
 def test_builtin_tool_dispatch_and_workspace_hint(iso_root):
     rounds: list = []
@@ -1865,21 +1906,70 @@ def test_wrap_browser_script_keeps_expression_and_iife():
     assert agent_service._wrap_browser_script(iife) == iife
 
 
-@pytest.mark.parametrize(
-    "name,result,expect",
-    [
-        ("browser_open", {"url": "https://x", "title": ""}, True),
-        ("browser_open", {"url": "https://x", "title": "首页"}, False),
-        ("browser_extract", {"value": None}, True),
-        ("browser_extract", {"value": "文本"}, False),
-        ("browser_js", {"result": None}, True),
-        ("browser_js", {"result": 3}, False),
-        ("browser_click", {"ok": True}, False),
-        ("browser_screenshot", {"path": "a.png"}, False),
-    ],
-)
-def test_browser_call_unproductive(name, result, expect):
-    assert agent_service._browser_call_unproductive(name, result) is expect
+def test_browser_unproductive_results_do_not_abort():
+    """浏览器连续读取空结果不再按次数中止（AGENT_NO_PROGRESS 已移除）。"""
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] <= 12:
+            return {
+                "content": "",
+                "tool_calls": [{
+                    "id": f"c{rounds['n']}",
+                    "function": {"name": "browser_extract",
+                                 "arguments": "{\"selector\": \"body\"}"},
+                }],
+                "message": {"role": "assistant", "content": ""},
+                "usage": {},
+            }
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"}, "usage": {}}
+
+    def fake_tool(name, args, timeout):
+        return {"value": ""}  # 连续空结果
+
+    out = agent_service.run_agent(
+        {"prompt": "读取页面", "model": "m", "base_url": "https://fake.example/v1",
+         "api_key": "sk", "tools": ["browser:browser_extract"], "max_steps": 15},
+        chat_fn=fake_chat, tool_runner=fake_tool,
+    )
+    assert out["content"] == "完成"
+    assert len([s for s in out["steps"] if s["type"] == "tool"]) == 12
+
+
+def test_browser_consecutive_failures_do_not_abort():
+    """浏览器工具连续抛异常不再按次数中止。"""
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] <= 12:
+            return {
+                "content": "",
+                "tool_calls": [{
+                    "id": f"c{rounds['n']}",
+                    "function": {"name": "browser_click",
+                                 "arguments": "{\"selector\": \".next\"}"},
+                }],
+                "message": {"role": "assistant", "content": ""},
+                "usage": {},
+            }
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"}, "usage": {}}
+
+    def fake_tool(name, args, timeout):
+        raise RuntimeError("ELEMENT_TIMEOUT")
+
+    out = agent_service.run_agent(
+        {"prompt": "翻页", "model": "m", "base_url": "https://fake.example/v1",
+         "api_key": "sk", "tools": ["browser:browser_click"], "max_steps": 15},
+        chat_fn=fake_chat, tool_runner=fake_tool,
+    )
+    assert out["content"] == "完成"
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert len(tool_steps) == 12
+    assert all("ELEMENT_TIMEOUT" in (s.get("error") or "") for s in tool_steps)
 
 
 # ---- http_request 代理（Agent 级 proxy_spec + per-call 覆盖） ----
@@ -2003,15 +2093,8 @@ def test_clamp_subagent_timeout_caps_and_bounds():
     assert agent_service._clamp_subagent_timeout(50, None) == 50
 
 
-def test_tool_signature_same_args_different_order():
-    a = agent_service._tool_signature("browser_open", {"a": 1, "b": 2})
-    b = agent_service._tool_signature("browser_open", {"b": 2, "a": 1})
-    assert a == b
-    assert a != agent_service._tool_signature("browser_open", {"a": 1, "b": 3})
-
-
 def test_repeat_detection_ignores_result_changes():
-    """同参不同果（如 browser_js 翻页每次拿到不同页内容）不触发死循环中止。"""
+    """同参不同果（如 browser_js 翻页每次拿到不同页内容）不会被中止。"""
     rounds = {"n": 0}
     results = {"n": 0}
 
@@ -2045,38 +2128,41 @@ def test_repeat_detection_ignores_result_changes():
     assert len([s for s in out["steps"] if s["type"] == "tool"]) == 8
 
 
-def test_repeat_detection_aborts_on_same_args_same_result():
-    """同参且同果达到阈值（窗口 12 内 6 次）判定无进展死循环。"""
+def test_repeated_browser_click_same_args_same_result_not_aborted():
+    """同参同果的重复工具调用（如连续点击翻页返回恒定 {"ok": True}）不再因次数被中止。"""
     rounds = {"n": 0}
 
     def fake_chat(messages, **kwargs):
         rounds["n"] += 1
-        return {
-            "content": "",
-            "tool_calls": [{
-                "id": f"c{rounds['n']}",
-                "function": {"name": "read_file",
-                             "arguments": "{\"path\": \"missing.txt\"}"},
-            }],
-            "message": {"role": "assistant", "content": ""},
-            "usage": {},
-        }
+        if rounds["n"] <= 8:
+            return {
+                "content": "",
+                "tool_calls": [{
+                    "id": f"c{rounds['n']}",
+                    "function": {"name": "browser_click",
+                                 "arguments": "{\"selector\": \".next-page\"}"},
+                }],
+                "message": {"role": "assistant", "content": ""},
+                "usage": {},
+            }
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"}, "usage": {}}
 
     def fake_tool(name, args, timeout):
-        return {"ok": False, "error": "文件不存在"}  # 结果恒定
+        return {"ok": True}  # browser_click 成功结果恒定
 
-    with pytest.raises(agent_service.AgentError) as e:
-        agent_service.run_agent(
-            {"prompt": "循环读文件", "model": "m", "base_url": "https://fake.example/v1",
-             "api_key": "sk", "tools": ["builtin:read_file"], "max_steps": 12},
-            chat_fn=fake_chat, tool_runner=fake_tool,
-        )
-    assert e.value.code == "AGENT_LOOP_DETECTED"
-    assert "read_file" in e.value.message
+    out = agent_service.run_agent(
+        {"prompt": "连续翻页", "model": "m", "base_url": "https://fake.example/v1",
+         "api_key": "sk", "tools": ["browser:browser_click"], "max_steps": 12},
+        chat_fn=fake_chat, tool_runner=fake_tool,
+    )
+    # 8 次同参同果调用后正常收尾，未被次数检测中止
+    assert out["content"] == "完成"
+    assert len([s for s in out["steps"] if s["type"] == "tool"]) == 8
 
 
 def test_browser_wait_exempt_from_repeat_detection():
-    """browser_wait 是幂等探测工具，同参同果 6+ 次不触发 AGENT_LOOP_DETECTED。"""
+    """browser_wait 同参同果 6+ 次不会被中止。"""
     rounds = {"n": 0}
 
     def fake_chat(messages, **kwargs):
@@ -2105,13 +2191,7 @@ def test_browser_wait_exempt_from_repeat_detection():
          "api_key": "sk", "tools": ["browser:browser_wait"], "max_steps": 12},
         chat_fn=fake_chat, tool_runner=fake_tool,
     )
-    # 8 次相同 browser_wait 调用后正常收尾，未被 AGENT_LOOP_DETECTED 中止
+    # 8 次相同 browser_wait 调用后正常收尾，未被次数检测中止
     assert out["content"] == "确认完成"
     assert len([s for s in out["steps"] if s["type"] == "tool"]) == 8
-
-
-def test_result_fingerprint_stable_and_content_sensitive():
-    assert agent_service._result_fingerprint("a") == agent_service._result_fingerprint("a")
-    assert agent_service._result_fingerprint("a") != agent_service._result_fingerprint("b")
-    assert len(agent_service._result_fingerprint("x")) == 16
 
