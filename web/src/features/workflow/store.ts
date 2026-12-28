@@ -410,6 +410,8 @@ interface WorkflowStore {
   renameGroup: (id: string, name: string) => Promise<boolean>;
   setGroupColor: (id: string, color: string) => Promise<boolean>;
   deleteGroup: (id: string) => Promise<boolean>;
+  /** 按给定 id 顺序重排分组（走 workflow.group.reorder；失败回滚本地顺序） */
+  reorderGroups: (orderedIds: string[]) => Promise<boolean>;
   /** 把工作流移入某分组（"" = 未分组），走 workflow.get → workflow.save */
   moveWorkflowToGroup: (id: string, gid: string) => Promise<boolean>;
   open: (id: string) => Promise<Workflow | null>;
@@ -585,6 +587,23 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       await get().loadGroups();
       return true;
     } catch {
+      return false;
+    }
+  },
+
+  reorderGroups: async (orderedIds) => {
+    const prev = get().groups;
+    const pos = new Map(orderedIds.map((id, i) => [id, i]));
+    const optimistic = [...prev].sort(
+      (a, b) => (pos.get(a.id) ?? orderedIds.length) - (pos.get(b.id) ?? orderedIds.length),
+    );
+    set({ groups: optimistic });
+    try {
+      await sendCommand("workflow.group.reorder", { order: orderedIds });
+      await get().loadGroups();
+      return true;
+    } catch (e) {
+      set({ groups: prev, errors: [`分组排序失败：${errorText(e)}`] });
       return false;
     }
   },

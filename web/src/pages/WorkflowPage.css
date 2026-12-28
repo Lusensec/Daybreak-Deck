@@ -566,6 +566,11 @@
   cursor: pointer;
   user-select: none;
 }
+/* 分组顶行拖拽排序（仅工作流列表页真实分组带 draggable="true"） */
+.agent-group__head[draggable="true"] { cursor: grab; }
+.agent-group__head[draggable="true"]:active { cursor: grabbing; }
+.agent-group__head.is-dragging { opacity: 0.5; }
+.agent-group__head.drop-target { outline: 1px dashed var(--accent); outline-offset: -2px; }
 .agent-group__caret { display: inline-flex; color: var(--muted); }
 .agent-group__cube {
   width: 22px;

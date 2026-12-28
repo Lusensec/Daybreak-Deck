@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.71"
+APP_VERSION = "3.2.72"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.72":
+"""
+工作流列表页分组支持拖拽排序：
+1、分组顶行可直接拖动调整先后顺序（移动并插入到目标原位置），松手后经 workflow.group.reorder 持久化；「未分组」固定末尾不可拖动，搜索过滤时禁用拖拽
+2、拖拽中源行半透明、悬停目标行虚线高亮，松手不误触发分组折叠
+""",
     "v3.2.71":
 """
 撤销死循环硬检测，交给模型自主判断：

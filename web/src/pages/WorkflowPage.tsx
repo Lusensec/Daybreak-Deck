@@ -905,6 +905,7 @@ export function WorkflowListPage() {
   const renameGroup = useWorkflowStore((s) => s.renameGroup);
   const setGroupColor = useWorkflowStore((s) => s.setGroupColor);
   const deleteGroup = useWorkflowStore((s) => s.deleteGroup);
+  const reorderGroups = useWorkflowStore((s) => s.reorderGroups);
   const moveWorkflowToGroup = useWorkflowStore((s) => s.moveWorkflowToGroup);
   const create = useWorkflowStore((s) => s.create);
   const rename = useWorkflowStore((s) => s.rename);
@@ -926,6 +927,11 @@ export function WorkflowListPage() {
   const [listQuery, setListQuery] = useState("");
   const [groupEditor, setGroupEditor] = useState<{ open: boolean; id: string; name: string; color: string }>(
     { open: false, id: "", name: "", color: "" });
+  // 分组顶行拖拽排序：源 / 悬停目标用于视觉反馈，ref 在事件内同步读取
+  const [groupDragId, setGroupDragId] = useState<string | null>(null);
+  const [groupDragOverId, setGroupDragOverId] = useState<string | null>(null);
+  const groupDragFromRef = useRef<string | null>(null);
+  const groupSuppressClickRef = useRef(false);
 
   const loadSchedules = useCallback(async () => {
     try {
@@ -1210,11 +1216,54 @@ export function WorkflowListPage() {
           filteredSections.map((s) => {
             const isCollapsed = collapsed.has(s.id);
             const grp = groups.find((g) => g.id === s.id);
+            const dragEnabled = !s.isUngrouped && !listQuery.trim();
             return (
               <section className="agent-group" key={s.id}>
                 <div
-                  className="agent-group__head"
-                  onClick={() => toggleGroup(s.id)}
+                  className={
+                    "agent-group__head"
+                    + (dragEnabled && groupDragId === s.id ? " is-dragging" : "")
+                    + (groupDragOverId === s.id ? " drop-target" : "")
+                  }
+                  draggable={dragEnabled}
+                  onClick={() => {
+                    if (groupSuppressClickRef.current) return;
+                    toggleGroup(s.id);
+                  }}
+                  onDragStart={(e) => {
+                    if (!dragEnabled) return;
+                    groupDragFromRef.current = s.id;
+                    setGroupDragId(s.id);
+                    e.dataTransfer.effectAllowed = "move";
+                    try { e.dataTransfer.setData("text/plain", s.id); } catch { /* 旧浏览器 */ }
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragEnabled || !groupDragFromRef.current || groupDragFromRef.current === s.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (groupDragOverId !== s.id) setGroupDragOverId(s.id);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = groupDragFromRef.current;
+                    groupDragFromRef.current = null;
+                    setGroupDragOverId(null);
+                    if (!dragEnabled || !from || from === s.id) return;
+                    const ids = groups.map((g) => g.id);
+                    const fromIdx = ids.indexOf(from);
+                    const toIdx = ids.indexOf(s.id);
+                    if (fromIdx < 0 || toIdx < 0) return;
+                    ids.splice(fromIdx, 1);
+                    ids.splice(toIdx, 0, from);
+                    void reorderGroups(ids);
+                  }}
+                  onDragEnd={() => {
+                    groupDragFromRef.current = null;
+                    setGroupDragId(null);
+                    setGroupDragOverId(null);
+                    groupSuppressClickRef.current = true;
+                    window.setTimeout(() => { groupSuppressClickRef.current = false; }, 0);
+                  }}
                 >
                   <span className="agent-group__caret">
                     {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}

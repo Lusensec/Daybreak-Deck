@@ -2723,3 +2723,16 @@ def test_workflow_call_loop_subgraph_keeps_own_tab(iso_root, monkeypatch, win32)
     assert run["status"] == "success", run["nodes"]
     assert calls["ensure"] and calls["ensure"][0][0] == loop_tab
     assert calls["released"] == [loop_tab]
+
+
+def test_reorder_groups_persists(iso_root):
+    a = ws.create_group("A")
+    b = ws.create_group("B")
+    c = ws.create_group("C")
+    assert [g["id"] for g in ws.list_groups()] == [a["id"], b["id"], c["id"]]
+    reordered = ws.reorder_groups([c["id"], a["id"], b["id"]])
+    assert [g["id"] for g in reordered] == [c["id"], a["id"], b["id"]]
+    assert [g["id"] for g in ws.list_groups()] == [c["id"], a["id"], b["id"]]
+    # 未列出的分组按原相对顺序追加在后
+    ws.reorder_groups([b["id"]])
+    assert [g["id"] for g in ws.list_groups()] == [b["id"], c["id"], a["id"]]
