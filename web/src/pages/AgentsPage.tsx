@@ -42,6 +42,9 @@ import { useLiveAgentRun } from "../features/agent/liveAgentRun";
 import {
   setAgentSessionSnapshot, clearAgentSessionSnapshot,
 } from "../features/agent/sessionSnapshot";
+import {
+  getAgentSessionCache, setAgentSessionCache, clearAgentSessionCache, setAgentSessionCacheTitle,
+} from "../features/agent/sessionCache";
 import { detachToFloat } from "../features/floating/floatClient";
 import { useDetachStore } from "../features/floating/detachStore";
 import {
@@ -1936,6 +1939,8 @@ export function AgentDetailPage() {
   // 首帧不再被大 JSON 传输阻塞；摘要块恒置顶（isHistorySummary），不参与分页 ----
   const HISTORY_PAGE_SIZE = 10;
   const [histFetched, setHistFetched] = useState(0); // 已取的「最近端」落盘消息条数
+  // 与 histFetched 同步的 ref：供 loadAgent 后台校准判断用户是否已向上翻页
+  const histFetchedRef = useRef(0);
   const [histTotal, setHistTotal] = useState(0);     // 会话文件消息总数（RPC total）
   const histLoadingRef = useRef(false);
   const prependingRef = useRef(false);
@@ -1993,6 +1998,7 @@ export function AgentDetailPage() {
         : [];
       if (older.length) setMessages((prev) => [...older, ...prev]);
       setHistFetched(before + HISTORY_PAGE_SIZE);
+      histFetchedRef.current = before + HISTORY_PAGE_SIZE;
       if (typeof s.total === "number") setHistTotal(s.total);
     } catch {
       /* 请求失败：撤销锚定标记，保持可重试 */
@@ -2484,9 +2490,73 @@ export function AgentDetailPage() {
     return base;
   }
 
+  /** 历史消息 + 进行中运行快照的实时消息（冷加载与热缓存命中复用）：
+   *  该 Agent 有进行中的对话时，既保留之前轮次，又接回离开期间流过的那一轮 */
+  function withLiveMessages(historyMsgs: ChatMessage[], agentId: string, sid: string): ChatMessage[] {
+    const live = useLiveRun.getState().byAgent(agentId);
+    // 工作流驱动的运行：历史 + 快照里的实时正文/思考/工具时间线（结束后不再拼接，
+    // 改由落盘历史渲染，避免与已保存的同一轮重复）
+    const wf = useLiveRun.getState().wfByAgent(agentId);
+    const wfLive = wf && !wf.ended
+      && (wf.session_id ? wf.session_id === sid : sid === "main")
+      ? wf : null;
+    if (!live || !live.streaming) {
+      return wfLive ? [...historyMsgs, {
+        id: `stream-${wfLive.request_id}`,
+        role: "assistant" as const,
+        content: wfLive.content,
+        streaming: true,
+        status: wfLive.status || undefined,
+        timeline: wfLive.timeline,
+        expanded: wfLive.expanded,
+      }] : historyMsgs;
+    }
+    const uid = `user-${live.request_id}`;
+    const aid = `stream-${live.request_id}`;
+    return [...historyMsgs, {
+      id: uid, role: "user" as const, content: live.user_message,
+      sentAt: live.sent_at, attachmentNames: live.attachment_names,
+      attachPaths: live.attachment_paths,
+    }, {
+      id: aid, role: "assistant" as const, content: live.content,
+      streaming: live.streaming, status: live.status || undefined,
+      timeline: live.timeline, expanded: live.expanded,
+    }];
+  }
+
+  /** 当前会话是否有进行中的运行（页面发送或工作流驱动，未结束） */
+  function hasActiveRun(agentId: string, sid: string): boolean {
+    const st = useLiveRun.getState();
+    const pageRun = st.byAgent(agentId);
+    if (pageRun && !pageRun.ended) return true;
+    const wf = st.wfByAgent(agentId);
+    return !!(wf && !wf.ended && (wf.session_id ? wf.session_id === sid : sid === "main"));
+  }
+
+  // 请求序号守卫：快速切换会话或重复触发 loadAgent 时，旧响应不得覆盖新状态
+  const loadSeqRef = useRef(0);
+
   const loadAgent = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError("");
+    // 刚结束的一轮（liveRun 快照 ended 但尚未 remove）触发的重载：不能用旧缓存先渲染，
+    // 否则会话会短暂回退到上一轮；这种情况等 agent.session 拉取最新历史。
+    const liveState = useLiveRun.getState();
+    const pageEnded = !!liveState.byAgent(id)?.ended;
+    const wfSnap = liveState.wfByAgent(id);
+    const wfEnded = !!(wfSnap && wfSnap.ended
+      && (wfSnap.session_id ? wfSnap.session_id === sessionId : sessionId === "main"));
+    // 热缓存命中：立即用缓存历史秒显（消息骨架不再出现），随后后台静默校准
+    const cached = (pageEnded || wfEnded) ? null : getAgentSessionCache(id, sessionId);
+    if (cached) {
+      setHistTotal(cached.total);
+      setHistFetched(cached.fetched);
+      histFetchedRef.current = cached.fetched;
+      setSessionTitle(cached.title);
+      forceScrollRef.current = true;
+      setMessages(withLiveMessages(cached.messages as unknown as ChatMessage[], id, sessionId));
+    }
     // A3：浮窗里把 handoff 快照取数与 agent.get / agent.usage 并行发起（互不依赖），
     // 命中时尽早结束骨架，新浮窗的「正在载入对话」观感趋近于零
     const handoffPromise: Promise<Record<string, unknown> | null> = isFloatWindow
@@ -2501,8 +2571,16 @@ export function AgentDetailPage() {
         return null;
       })()
       : Promise.resolve(null);
+    // 首屏只取最近 HISTORY_PAGE_SIZE 条（后端分页），传输量从全量降到一窗，
+    // 更早消息滚到顶时经 loadEarlierMessages 按需拉取；与 agent.get 并行发起缩短首帧，
+    // 先挂 catch 防止浮窗 handoff 提前 return 时出现未处理拒绝
+    const sessionPromise = sendCommand("agent.session", {
+      id, session_id: sessionId, limit: HISTORY_PAGE_SIZE,
+    });
+    sessionPromise.catch(() => {});
     try {
       const r = await sendCommand("agent.get", { id });
+      if (seq !== loadSeqRef.current) return;
       const agentDoc = normalizeDoc(r.agent);
       setDoc(agentDoc);
       // 档案驱动的模型/思考等级/执行策略：直接读档案 JSON（重启后自动恢复）
@@ -2515,15 +2593,20 @@ export function AgentDetailPage() {
       // 直接访问 /agents/:id 时也把该 Agent 登记为顶部标签
       useAgentTabs.getState().ensure(agentDoc.id, agentDoc.name);
       setDirty(false);
-      const u = await sendCommand("agent.usage", { id });
-      setReferences(Array.isArray(u.references)
-        ? (u.references as AgentReference[]).filter((x) => x && x.workflow_id)
-        : []);
+      // agent.usage（扫描全部工作流 JSON）移出阻塞首帧的 await 链：后台异步加载引用统计，
+      // 失败静默（references 保持空/旧值），不影响页面与 loading
+      void sendCommand("agent.usage", { id }).then((u) => {
+        if (seq !== loadSeqRef.current) return;
+        setReferences(Array.isArray(u.references)
+          ? (u.references as AgentReference[]).filter((x) => x && x.workflow_id)
+          : []);
+      }).catch(() => {});
       // 浮窗快路径（A2）：浮窗 sessionId 已按 ?session= 初始化为主窗口活跃会话，
       // handoff 快照会话命中即直接复用，跳过冗余的 agent.session 首屏拉取（独立 JS 实例
       // 无需再拉同一份最近 10 条），且非 main 会话不再被静默丢弃、两窗会话天然一致
       if (isFloatWindow) {
         const raw = await handoffPromise;
+        if (seq !== loadSeqRef.current) return;
         if (raw) {
           const handoff = raw as {
             session_id?: string; messages?: ChatMessage[];
@@ -2531,24 +2614,34 @@ export function AgentDetailPage() {
           };
           if ((handoff.session_id ?? "main") === sessionId) {
             const msgs = handoff.messages ?? [];
+            const hFetched = typeof handoff.fetched === "number" ? handoff.fetched : msgs.length;
             forceScrollRef.current = true;
             setSessionTitle(typeof handoff.title === "string" ? handoff.title : "");
             setHistTotal(typeof handoff.total === "number" ? handoff.total : msgs.length);
-            setHistFetched(typeof handoff.fetched === "number" ? handoff.fetched : msgs.length);
+            setHistFetched(hFetched);
+            histFetchedRef.current = hFetched;
             setMessages(msgs);
             return; // finally 收尾 setLoading(false)
           }
         }
       }
-      // 首屏只取最近 HISTORY_PAGE_SIZE 条（后端分页），传输量从全量降到一窗，
-      // 更早消息滚到顶时经 loadEarlierMessages 按需拉取
-      const s = await sendCommand("agent.session", {
-        id, session_id: sessionId, limit: HISTORY_PAGE_SIZE,
-      });
+      let s: Record<string, unknown>;
+      try {
+        s = await sessionPromise;
+      } catch (e) {
+        if (seq !== loadSeqRef.current) return;
+        // 命中缓存时后台校准失败静默：保留已渲染的缓存内容，不报错
+        if (cached) return;
+        throw e;
+      }
+      if (seq !== loadSeqRef.current) return;
+      // 热缓存命中的后台校准：用户已向上翻页（fetched > 10）或正在发送/流式 → 丢弃本次结果，
+      // 避免覆盖已加载的更早消息或打断运行态
+      if (cached && (histFetchedRef.current > HISTORY_PAGE_SIZE || hasActiveRun(id, sessionId))) return;
       // 面板左上角标题与会话列表同源：命名/首条消息标题，空则回落固定文案
       setSessionTitle(typeof s.title === "string" ? s.title : "");
-      // 载入历史会话时强制跟随到底
-      forceScrollRef.current = true;
+      // 冷加载/载入历史会话时强制跟随到底；热缓存后台校准保持当前滚动位置（不强制滚底）
+      if (!cached) forceScrollRef.current = true;
       const total = typeof s.total === "number"
         ? s.total
         : (Array.isArray(s.messages) ? s.messages.length : 0);
@@ -2559,8 +2652,10 @@ export function AgentDetailPage() {
           .filter((m) => m && (m.role === "user" || m.role === "assistant"))
           .map((m, mi) => mapHistoryMessage(m, startIdx + mi, sessionId))
         : [];
-      // 已取（最近端）条数与总数：驱动「向上加载更早」的可用性与占位条
+      // 已取（最近端）条数与总数：驱动「向上加载更早」的可用性与占位条；
+      // 载入（新）会话时回到最小批次，向上滚动经后端分页逐批加载更早消息
       setHistFetched(historyMsgs.length);
+      histFetchedRef.current = historyMsgs.length;
       setHistTotal(total);
       // 压缩摘要：历史过长时后端会把早期对话压成摘要，置顶渲染为可折叠块
       const sSummary = String((s as Record<string, unknown>).summary ?? "").trim();
@@ -2570,43 +2665,13 @@ export function AgentDetailPage() {
           content: sSummary, isHistorySummary: true,
         });
       }
-      // 该 Agent 有进行中的对话时：历史 + 应用级快照里的实时消息一起渲染，
-      // 既保留之前轮次，又接回离开期间流过的那一轮（结束后重载会得到含本轮的完整历史）
-      const live = useLiveRun.getState().byAgent(id);
-      // 工作流驱动的运行：历史 + 快照里的实时正文/思考/工具时间线（结束后不再拼接，
-      // 改由落盘历史渲染，避免与已保存的同一轮重复）
-      const wf = useLiveRun.getState().wfByAgent(id);
-      const wfLive = wf && !wf.ended
-        && (wf.session_id ? wf.session_id === sessionId : sessionId === "main")
-        ? wf : null;
-      // 载入（新）会话时回到最小批次：向上滚动经后端分页逐批加载更早消息
-      if (!live || !live.streaming) {
-        setMessages(wfLive ? [...historyMsgs, {
-          id: `stream-${wfLive.request_id}`,
-          role: "assistant" as const,
-          content: wfLive.content,
-          streaming: true,
-          status: wfLive.status || undefined,
-          timeline: wfLive.timeline,
-          expanded: wfLive.expanded,
-        }] : historyMsgs);
-      } else {
-        const uid = `user-${live.request_id}`;
-        const aid = `stream-${live.request_id}`;
-        setMessages([...historyMsgs, {
-          id: uid, role: "user" as const, content: live.user_message,
-          sentAt: live.sent_at, attachmentNames: live.attachment_names,
-          attachPaths: live.attachment_paths,
-        }, {
-          id: aid, role: "assistant" as const, content: live.content,
-          streaming: live.streaming, status: live.status || undefined,
-          timeline: live.timeline, expanded: live.expanded,
-        }]);
-      }
+      // 历史 + 应用级快照里的实时消息一起渲染（合并逻辑见 withLiveMessages）
+      setMessages(withLiveMessages(historyMsgs, id, sessionId));
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError(`读取 Agent 失败：${errText(e)}`);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [id, sessionId, isFloatWindow, agentFloatKey]);
 
@@ -2630,6 +2695,21 @@ export function AgentDetailPage() {
       agent_id: id,
       session_id: sessionId,
       messages: messages as unknown as Record<string, unknown>[],
+      total: histTotal,
+      fetched: histFetched,
+      title: sessionTitle,
+    });
+  }, [id, doc, loading, sending, stopping, agentStreaming, sessionId, messages, histTotal, histFetched, sessionTitle]);
+
+  // 会话热缓存回写：空闲态（非加载/非发送/非停止/无进行中流式）持续回写，供再次进入秒显；
+  // 只存历史消息（过滤 streaming 占位）；条件不满足时直接 return，不清空已有缓存
+  useEffect(() => {
+    if (!id || !doc || loading || sending || stopping || agentStreaming) return;
+    const historyOnly = messages.filter((m) => !m.streaming);
+    setAgentSessionCache({
+      agent_id: id,
+      session_id: sessionId,
+      messages: historyOnly as unknown as Record<string, unknown>[],
       total: histTotal,
       fetched: histFetched,
       title: sessionTitle,
@@ -3644,8 +3724,10 @@ export function AgentDetailPage() {
     if (!ok) return;
     try {
       await sendCommand("agent.session.reset", { id, session_id: sessionId });
+      clearAgentSessionCache(id, sessionId); // 新对话：清掉当前会话热缓存，避免再次进入闪现旧消息
       setMessages([]);
       setHistFetched(0);
+      histFetchedRef.current = 0;
       setHistTotal(0); // 会话文件已删，重新从最小批次开始
       setChatError("");
       setSessionTitle(""); // 会话文件已删，回落「对话 / 节点调试对话」，新消息落盘后随 loadAgent 更新
@@ -4678,6 +4760,7 @@ export function AgentDetailPage() {
                     }}
                     onRenamed={(sid, title) => {
                       if (sid === sessionId) setSessionTitle(title);
+                      setAgentSessionCacheTitle(id, sid, title); // 同步更新热缓存标题
                     }}
                     onClose={closeHistory}
                   />

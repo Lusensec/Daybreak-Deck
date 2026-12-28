@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.69"
+APP_VERSION = "3.2.70"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.70":
+"""
+Agent 会话热缓存——再次进入 Agent 秒显：
+1、新增模块级内存缓存 sessionCache（key 为 agentId::sessionId，LRU 上限 16 条）：再次进入某 Agent 时先秒显上次已加载的历史窗口（stale-while-revalidate），后台再拉取增量补齐；写入方已过滤 streaming 占位消息，运行中对话仍走 liveRun 快照续接
+2、主窗口与浮窗是各自独立的 JS 实例（独立内存），本缓存不跨窗口共享；跨窗传递仍走 float.create → 后端暂存 → float.handoff 一条链
+""",
     "v3.2.69":
 """
 LLM 流式空闲超时——挂起的流不再无限卡死：
