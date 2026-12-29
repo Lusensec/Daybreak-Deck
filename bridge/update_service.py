@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.85"
+APP_VERSION = "3.2.86"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.86":
+"""
+md 分栏编辑滚动同步 + 知识库浏览区精修：
+1、Markdown 分栏编辑（左源码 / 右实时渲染）新增「滚动同步」开关：左右两栏按滚动比例（scrollTop/(scrollHeight-clientHeight)）互相同步（Typora 式边看边改），默认开启，按钮位于模式按钮同排（左侧分隔线视觉分组、亮起=开）；syncLock + requestAnimationFrame 防止 A→B→A 反馈环，开启时按左栏位置立即对齐一次右栏
+2、移除知识库内容浏览顶部「内容浏览 / N 个文本文件」头行及其 CSS（信息已由详情页页头覆盖，并顺带清理已废弃的 truncated 状态与样式）
+3、知识库详情页嵌入内容浏览区顶部间距微调（padding-top 8px、无分隔线）
+""",
     "v3.2.85":
 """
 画布顶栏清理 + Gitee 备份还原 + 知识库文件右键菜单：

@@ -297,7 +297,6 @@ export function KnowledgeFileViewer({
 }) {
   const [files, setFiles] = useState<KbFileItem[]>([]);
   const [filesLoading, setFilesLoading] = useState(true);
-  const [truncated, setTruncated] = useState(false);
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
   // 目录树：已展开的文件夹 key 集合（搜索时忽略，退化为扁平过滤）
@@ -371,6 +370,25 @@ export function KnowledgeFileViewer({
     e.stopPropagation();
     setCtx({ x: e.clientX, y: e.clientY, file: f });
   }
+
+  // 分栏编辑滚动同步：左右两栏按滚动比例（scrollTop/(scrollHeight-clientHeight)）互相同步；
+  // 开关默认开，右上角「滚动同步」按钮可关；syncLock 防止 A→B→A 反馈环
+  const splitLeftRef = useRef<HTMLTextAreaElement | null>(null);
+  const splitRightRef = useRef<HTMLDivElement | null>(null);
+  const splitSyncLock = useRef(false);
+  const [splitScrollSync, setSplitScrollSync] = useState(true);
+
+  function syncSplitScroll(src?: HTMLElement | null, dst?: HTMLElement | null) {
+    if (!splitScrollSync || !src || !dst) return;
+    if (splitSyncLock.current) { splitSyncLock.current = false; return; }
+    const maxSrc = src.scrollHeight - src.clientHeight;
+    const ratio = maxSrc > 0 ? src.scrollTop / maxSrc : 0;
+    const target = ratio * (dst.scrollHeight - dst.clientHeight);
+    if (Math.abs(dst.scrollTop - target) < 1) return;
+    splitSyncLock.current = true;
+    dst.scrollTop = target;
+    window.requestAnimationFrame(() => { splitSyncLock.current = false; });
+  }
   // 文件列表 / 编辑区之间可拖拽分隔（宽度持久化）
   const {
     width: filesWidth,
@@ -408,7 +426,6 @@ export function KnowledgeFileViewer({
       .then((r) => {
         if (!alive) return;
         setFiles(Array.isArray(r.files) ? (r.files as KbFileItem[]) : []);
-        setTruncated(Boolean(r.truncated));
       })
       .catch((e) => { if (alive) setListError(errText(e)); })
       .finally(() => { if (alive) setFilesLoading(false); });
@@ -459,13 +476,6 @@ export function KnowledgeFileViewer({
 
   return (
     <div className="wf-kbview">
-      <div className="wf-kbview__head">
-        <span className="wf-kbview__title">内容浏览</span>
-        <span className="wf-kbview__meta">
-          {filesLoading ? "正在读取文件…"
-            : `${files.length} 个文本文件${truncated ? "（已按上限截断）" : ""}`}
-        </span>
-      </div>
       <div className="wf-kbview__split" ref={filesSplitRef}>
         <div
           className="wf-kbview__files"
@@ -554,6 +564,22 @@ export function KnowledgeFileViewer({
                     >
                       源码
                     </button>
+                    {viewMode === "split" ? (
+                      <button
+                        type="button"
+                        className={"wf-kbview__mode wf-kbview__mode--sync" + (splitScrollSync ? " is-active" : "")}
+                        aria-pressed={splitScrollSync}
+                        title={splitScrollSync ? "分栏滚动同步已开启（点击关闭）" : "分栏滚动同步已关闭（点击开启）"}
+                        onClick={() => {
+                          const next = !splitScrollSync;
+                          setSplitScrollSync(next);
+                          // 开启时立即按左栏位置对齐一次右栏
+                          if (next) syncSplitScroll(splitLeftRef.current, splitRightRef.current);
+                        }}
+                      >
+                        滚动同步
+                      </button>
+                    ) : null}
                   </div>
                 ) : canPreview ? (
                   <button
@@ -579,14 +605,20 @@ export function KnowledgeFileViewer({
               ) : isMd && viewMode === "split" ? (
                 <div className="wf-kbview__splitedit">
                   <textarea
+                    ref={splitLeftRef}
                     className="wf-kbview__textarea"
                     value={draft}
                     spellCheck={false}
                     readOnly={overLimit}
                     placeholder="（空文件）"
                     onChange={(e) => setDraft(e.target.value)}
+                    onScroll={() => syncSplitScroll(splitLeftRef.current, splitRightRef.current)}
                   />
-                  <div className="wf-kbview__preview">
+                  <div
+                    ref={splitRightRef}
+                    className="wf-kbview__preview"
+                    onScroll={() => syncSplitScroll(splitRightRef.current, splitLeftRef.current)}
+                  >
                     <Markdown>{draft}</Markdown>
                   </div>
                 </div>

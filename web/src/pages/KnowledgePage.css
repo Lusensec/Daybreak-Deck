@@ -18,8 +18,8 @@
 .kb-detail__body { flex: 1; min-height: 0; overflow: hidden; display: flex; }
 .kb-detail__body .wf-kbview {
   flex: 1; min-width: 0;
-  /* 嵌入模态框时的上分隔（margin/padding/border-top）在详情页由页头自带，去掉避免双分隔线 */
+  /* 嵌入模态框时的上分隔（margin/padding/border-top）：详情页保留少量顶部间距、无分隔线 */
   margin-top: 0;
-  padding-top: 0;
+  padding-top: 8px;
   border-top: none;
 }

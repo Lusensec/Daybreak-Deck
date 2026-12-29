@@ -4159,20 +4159,6 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   padding-top: 10px;
   border-top: 1px solid var(--border);
 }
-.wf-kbview__head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-.wf-kbview__title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
-.wf-kbview__meta {
-  font-size: 11px;
-  color: var(--muted);
-}
 /* 知识库可拖拽分隔条（列表 / 内容、文件树 / 编辑区共用） */
 .wf-kb-splitter {
   position: relative;
@@ -4350,6 +4336,12 @@ body.kb-resizing {
   background: var(--accent-lo);
   color: var(--accent);
   font-weight: 600;
+}
+/* 「滚动同步」开关：与模式按钮同排但视觉分组（左侧分隔线），亮起=同步开 */
+.wf-kbview__mode--sync {
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
 }
 /* md 分栏编辑：左源码（可编辑）+ 右实时渲染，边看边改（Typora 式） */
 .wf-kbview__splitedit {
