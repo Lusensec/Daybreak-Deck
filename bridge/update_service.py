@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.80"
+APP_VERSION = "3.2.81"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.81":
+"""
+知识库独立页 + 管理面板增强 + 创建即分组：
+1、新增「知识库」独立页（/knowledge，侧栏固定入口 / 命令面板 / 首页卡片同步接入），与 工作台设置 → 知识库 共用同一套管理面板（headless 嵌入、页头新建按钮经 requestCreate 联动）；侧栏「已配置」列表加名称搜索，列表 / 文件浏览两处分栏可拖拽调宽（localStorage 持久化、窗口缩放自动钳制、双击恢复默认），未选文件时空态提示
+2、创建即分组：工作流快速新建（标签栏）与「新建」弹窗、Agent 新建弹窗均可直接选目标分组，创建成功后自动移入（工作流经 moveWorkflowToGroup、Agent 经 agent.save 写 folder_id），移入失败不影响创建本身并提示
+3、全局 Agent 列表页分组支持拖拽排序：Agent 页（AgentsPage）分组区块顶行拖动改序，与工作流列表页 v3.2.72 机制一致（拖动源半透明、插入目标虚线框），复用 agent.group.reorder 通道持久化（乐观更新，失败回滚并提示）；「未分组」区块固定末尾不参与排序，搜索过滤态禁用拖拽
+4、补 agent_profile_service.reorder_groups 回归单测（全量 / 部分 / 空列表）
+""",
     "v3.2.80":
 """
 Agent / 工作流标签栏支持栏内拖拽重排：

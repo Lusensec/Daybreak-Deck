@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { createPortal } from "react-dom";
 import {
-  Bot, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch, Globe, Home,
+  BookOpen, Bot, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch, Globe, Home,
   PanelLeftClose, PanelLeftOpen, Plus, Settings, X,
 } from "lucide-react";
 import { useMenuStore } from "../features/menu/store";
@@ -23,7 +23,7 @@ import { useToast } from "./toast";
 import "./SideNav.css";
 
 /** 左侧导航栏（v3.2 企业级壳层 · Fluent NavigationView 风格）：
- *  - 固定入口：首页 / 工作流 / Agent / 浏览器（永远可见，不参与菜单排序）；
+ *  - 固定入口：首页 / 工作流 / Agent / 知识库 / 浏览器（永远可见，不参与菜单排序）；
  *  - 「我的菜单」：全部用户菜单栏常驻左侧，点菜单展开其导航列表并直接进入首个导航；
  *  - 菜单行 / 导航行可拖出侧栏 → 脱离为独立子窗口（点击收回），与改造前行为一致；
  *  - 整栏可折叠为图标条、右边缘可拖拽调宽（均持久化 localStorage）；
@@ -58,7 +58,7 @@ function save(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* 隐私模式忽略 */ }
 }
 
-/** 固定入口行（首页 / 工作流 / Agent / 浏览器）：不参与拖拽脱离与菜单排序 */
+/** 固定入口行（首页 / 工作流 / Agent / 知识库 / 浏览器）：不参与拖拽脱离与菜单排序 */
 function FixedEntry({ icon, label, active, collapsed, title, onClick }: {
   icon: React.ReactNode;
   label: string;
@@ -248,6 +248,7 @@ export function SideNav({ mobileOpen, onClose }: {
   const agentActive = location.pathname.startsWith("/agents");
   const agentTabId = useAgentTabs((s) => s.activeId);
   const agentTo = agentEntryPath(agentTabId);
+  const knowledgeActive = location.pathname.startsWith("/knowledge");
   const browserActive = location.pathname.startsWith("/browser");
   const browserTabs = useBrowserStore((s) => s.tabs);
   const browserActiveId = useBrowserStore((s) => s.activeId);
@@ -430,7 +431,7 @@ export function SideNav({ mobileOpen, onClose }: {
           setBlankCtx({ x: e.clientX, y: e.clientY });
         }}
       >
-        {/* 固定入口：首页 / 工作流 / Agent / 浏览器（不参与菜单排序，不可拖出） */}
+        {/* 固定入口：首页 / 工作流 / Agent / 知识库 / 浏览器（不参与菜单排序，不可拖出） */}
         {!searching ? (
           <>
             <FixedEntry
@@ -456,6 +457,14 @@ export function SideNav({ mobileOpen, onClose }: {
               collapsed={collapsed}
               title="全局 Agent（定义库、独立会话与节点调试）"
               onClick={() => goFixed(agentTo)}
+            />
+            <FixedEntry
+              icon={<BookOpen size={16} />}
+              label="知识库"
+              active={knowledgeActive}
+              collapsed={collapsed}
+              title="知识库（与工作台设置中的知识库管理一致）"
+              onClick={() => goFixed("/knowledge")}
             />
             <FixedEntry
               icon={<Globe size={16} />}

@@ -206,6 +206,23 @@ def test_mode_default_and_validation(iso_root):
     assert invalid["mode"] == "manual"
 
 
+def test_reorder_groups_persists(iso_root):
+    a = agent_profile_service.create_group("A")
+    b = agent_profile_service.create_group("B")
+    c = agent_profile_service.create_group("C")
+
+    reordered = agent_profile_service.reorder_groups([c["id"], a["id"], b["id"]])
+    assert [g["id"] for g in reordered] == [c["id"], a["id"], b["id"]]
+    assert [g["id"] for g in agent_profile_service.list_groups()] == [
+        c["id"], a["id"], b["id"]]
+
+    agent_profile_service.reorder_groups([b["id"]])
+    assert [g["id"] for g in agent_profile_service.list_groups()] == [
+        b["id"], c["id"], a["id"]]
+
+    assert agent_profile_service.reorder_groups([]) is not None
+
+
 def test_old_profile_without_mode_migrates_to_manual(iso_root):
     # 旧档案无 mode 字段：resolve 时补默认 manual
     doc = agent_profile_service.create_agent("A")

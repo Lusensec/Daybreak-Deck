@@ -52,13 +52,19 @@ export function WorkflowTabBar() {
 
   const list = useWorkflowStore((s) => s.list);
   const loadList = useWorkflowStore((s) => s.loadList);
+  const loadGroups = useWorkflowStore((s) => s.loadGroups);
   const create = useWorkflowStore((s) => s.create);
+  /** 创建即分组：快速新建也可选分组（创建后经 moveWorkflowToGroup 移入，与列表页弹窗一致） */
+  const groups = useWorkflowStore((s) => s.groups);
+  const moveWorkflowToGroup = useWorkflowStore((s) => s.moveWorkflowToGroup);
   const current = useWorkflowStore((s) => s.current);
   const dirty = useWorkflowStore((s) => s.dirty);
 
   const [picker, setPicker] = useState(false);
   const [query, setQuery] = useState("");
   const [newName, setNewName] = useState("未命名工作流");
+  /** 快速新建的分组选择（"" = 未分组，默认） */
+  const [newGroup, setNewGroup] = useState("");
   const [busy, setBusy] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
 
@@ -69,7 +75,9 @@ export function WorkflowTabBar() {
 
   useEffect(() => {
     void loadList();
-  }, [loadList]);
+    // 分组注册表：快速新建的分组下拉需要（列表页已加载时此处为幂等拉取）
+    void loadGroups();
+  }, [loadList, loadGroups]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -121,6 +129,15 @@ export function WorkflowTabBar() {
     useWorkflowTabs.getState().ensure(wf.id, wf.name);
     setPicker(false);
     toast.ok(`已创建工作流「${wf.name}」`);
+    const gid = newGroup; // 先捕获：下方清理状态不影响本帧已选值
+    setNewGroup("");
+    if (gid) {
+      // 创建即分组：复用 moveWorkflowToGroup 的 save 通道；失败不影响创建本身
+      const ok = await moveWorkflowToGroup(wf.id, gid);
+      const gname = groups.find((g) => g.id === gid)?.name ?? gid;
+      if (ok) toast.ok(`已移入分组「${gname}」`);
+      else toast.err(`移入分组「${gname}」失败，请在列表页手动移入`);
+    }
     navigate(`/workflows/${encodeURIComponent(wf.id)}`);
   }
 
@@ -159,7 +176,7 @@ export function WorkflowTabBar() {
       <button
         className="wf-tab__add"
         title="打开或新建工作流"
-        onClick={() => { setQuery(""); setNewName("未命名工作流"); setPicker(true); }}
+        onClick={() => { setQuery(""); setNewName("未命名工作流"); setNewGroup(""); setPicker(true); }}
       >
         <Plus size={14} />
       </button>
@@ -209,6 +226,18 @@ export function WorkflowTabBar() {
                 onChange={(e) => setNewName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") void submitCreate(); }}
               />
+              {/* 创建即分组：默认「未分组」，选中分组时创建后自动移入 */}
+              <select
+                className="wf-picker__group"
+                value={newGroup}
+                title="创建后所属分组（默认未分组）"
+                onChange={(e) => setNewGroup(e.target.value)}
+              >
+                <option value="">未分组</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+              </select>
               <button className="wf-btn primary" disabled={busy} onClick={() => void submitCreate()}>
                 {busy ? <Loader2 size={13} className="spin" /> : <Plus size={13} />} 新建
               </button>

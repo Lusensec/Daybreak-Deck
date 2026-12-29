@@ -18,6 +18,8 @@ const WorkflowEditorPage = lazy(() => import("./pages/WorkflowPage").then((m) =>
  *  （该 Agent 已拖出为子窗口时，主窗口渲染「已脱离」占位而非完整页，避免双实例双写） */
 const AgentListPage = lazy(() => import("./pages/AgentsPage").then((m) => ({ default: m.AgentListPage })));
 const AgentDetailGate = lazy(() => import("./features/agent/AgentDetailGate").then((m) => ({ default: m.default })));
+/** 知识库独立页：与 工作台设置 → 知识库 共用同一套管理面板 */
+const KnowledgePage = lazy(() => import("./pages/KnowledgePage").then((m) => ({ default: m.KnowledgePage })));
 /** 仅开发态：UI 原语预览页（生产构建不注册该路由） */
 const UiPreviewPage = lazy(() => import("./pages/UiPreviewPage").then((m) => ({ default: m.UiPreviewPage })));
 
@@ -57,6 +59,8 @@ export default function App() {
           {/* 全局 Agent：定义库 + 详情对话（数据在 data/agents） */}
           <Route path="agents" element={<AgentListPage />} />
           <Route path="agents/:id" element={<AgentDetailRoute />} />
+          {/* 知识库：独立页面（与 工作台设置 → 知识库 共用同一套管理面板） */}
+          <Route path="knowledge" element={<KnowledgePage />} />
           {/* 工作流：列表 + 节点画布编辑（数据在 data/workflows，不进 config.json） */}
           <Route path="workflows" element={<WorkflowListPage />} />
           <Route path="workflows/:id" element={<WorkflowEditorPage />} />

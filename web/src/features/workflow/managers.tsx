@@ -32,6 +32,7 @@ import {
 } from "./mcp";
 import { useSubagentStore, type SubagentConfig } from "./subagents";
 import { useSettingsModal } from "../../store/settingsModal";
+import { EmptyState, SearchInput } from "../../ui";
 import { Markdown } from "../chat/Markdown";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "./agent/pickers/AgentKnowledgePicker";
@@ -190,6 +191,88 @@ function KbDirTree({ node, expanded, onToggle, openPath, onOpen, depth = 0 }: {
   );
 }
 
+/** 可拖拽分栏宽度：localStorage 持久化；容器宽度变化时自动钳制，保证另一侧不被挤没。 */
+function useSplitWidth(opts: {
+  storageKey: string;
+  initial: number;
+  min: number;
+  minOther: number;
+  divider: number;
+}) {
+  const { storageKey, initial, min, minOther, divider } = opts;
+  const [width, setWidth] = useState<number>(() => {
+    try {
+      const n = Number(window.localStorage.getItem(storageKey));
+      if (Number.isFinite(n) && n >= min) return n;
+    } catch { /* 隐私模式忽略 */ }
+    return initial;
+  });
+  const [dragging, setDragging] = useState(false);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // 容器宽度变化（窗口缩放等）时收敛当前宽度，避免另一侧被挤没
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const fit = () => {
+      const total = el.clientWidth;
+      if (total <= 0) return;
+      const max = Math.max(min, total - divider - minOther);
+      setWidth((w) => Math.max(min, Math.min(max, Math.round(w))));
+    };
+    fit();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [min, minOther, divider]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem(storageKey, String(Math.round(width))); } catch { /* 忽略 */ }
+  }, [storageKey, width]);
+
+  useEffect(() => () => { document.body.classList.remove("kb-resizing"); }, []);
+
+  const startDrag = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    const el = containerRef.current;
+    if (!el) return;
+    const total = el.clientWidth;
+    const startX = e.clientX;
+    const startW = width;
+    const max = Math.max(min, total - divider - minOther);
+    const grip = e.currentTarget;
+    try { grip.setPointerCapture(e.pointerId); } catch { /* 旧浏览器 */ }
+    setDragging(true);
+    document.body.classList.add("kb-resizing");
+    const onMove = (ev: PointerEvent) => {
+      setWidth(Math.max(min, Math.min(max, Math.round(startW + (ev.clientX - startX)))));
+    };
+    const onUp = () => {
+      grip.removeEventListener("pointermove", onMove);
+      grip.removeEventListener("pointerup", onUp);
+      grip.removeEventListener("pointercancel", onUp);
+      try { grip.releasePointerCapture(e.pointerId); } catch { /* 忽略 */ }
+      setDragging(false);
+      document.body.classList.remove("kb-resizing");
+    };
+    grip.addEventListener("pointermove", onMove);
+    grip.addEventListener("pointerup", onUp);
+    grip.addEventListener("pointercancel", onUp);
+  };
+
+  /** 双击分隔条：恢复默认宽度（同样受容器可用宽度约束） */
+  const reset = () => {
+    const el = containerRef.current;
+    if (!el) { setWidth(initial); return; }
+    const max = Math.max(min, el.clientWidth - divider - minOther);
+    setWidth(Math.max(min, Math.min(max, initial)));
+  };
+
+  return { width, containerRef, startDrag, dragging, reset };
+}
+
 /** 知识库内容浏览：左目录树 + 右编辑器（点开文本文件可查看并修改保存） */
 function KnowledgeFileViewer({ baseId }: { baseId: string }) {
   const [files, setFiles] = useState<KbFileItem[]>([]);
@@ -210,6 +293,20 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
   const [readError, setReadError] = useState("");
   // md / html 文件默认进预览态；其余文本文件只有编辑态
   const [viewMode, setViewMode] = useState<"preview" | "edit">("edit");
+  // 文件列表 / 编辑区之间可拖拽分隔（宽度持久化）
+  const {
+    width: filesWidth,
+    containerRef: filesSplitRef,
+    startDrag: startFilesDrag,
+    dragging: filesDragging,
+    reset: resetFilesWidth,
+  } = useSplitWidth({
+    storageKey: "daybreak.knowledge.filesWidth",
+    initial: 250,
+    min: 140,
+    minOther: 200,
+    divider: 7,
+  });
 
   /** 当前打开文件类型（决定可用预览形式） */
   const ext = openPath ? (openPath.match(/\.[^.]+$/) ?? [""])[0].toLowerCase() : "";
@@ -291,8 +388,8 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
             : `${files.length} 个文本文件${truncated ? "（已按上限截断）" : ""}`}
         </span>
       </div>
-      <div className="wf-kbview__split">
-        <div className="wf-kbview__files">
+      <div className="wf-kbview__split" ref={filesSplitRef}>
+        <div className="wf-kbview__files" style={{ width: filesWidth }}>
           <input
             className="wf-input wf-input--sm"
             value={query}
@@ -328,6 +425,17 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
               )
             )}
           </div>
+        </div>
+        <div
+          className={"wf-kb-splitter" + (filesDragging ? " is-dragging" : "")}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整文件列表宽度"
+          title="拖动调整文件列表宽度（双击恢复默认）"
+          onPointerDown={startFilesDrag}
+          onDoubleClick={resetFilesWidth}
+        >
+          <span className="wf-kb-splitter__grip" />
         </div>
         <div className="wf-kbview__editor">
           {openPath ? (
@@ -393,7 +501,14 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
                 )}
               </div>
             </>
-          ) : null}
+          ) : (
+            <EmptyState
+              className="wf-list__empty"
+              icon={<FileText size={22} />}
+              title="选择一个文件查看内容"
+              description="从左侧目录树点开文本文件可查看与编辑"
+            />
+          )}
         </div>
       </div>
     </div>
@@ -401,12 +516,18 @@ function KnowledgeFileViewer({ baseId }: { baseId: string }) {
 }
 
 export function KnowledgeManagerModal({
-  onClose, embedded,
-}: { onClose?: () => void; embedded?: boolean }) {
+  onClose, embedded, headless, requestCreate,
+}: {
+  onClose?: () => void; embedded?: boolean;
+  headless?: boolean; requestCreate?: number;
+}) {
   const toast = useToast();
   const bases = useKnowledgeStore((s) => s.bases);
   const loading = useKnowledgeStore((s) => s.loading);
   const load = useKnowledgeStore((s) => s.load);
+  // 左侧「已配置」列表名称过滤（纯前端）
+  const [kbQuery, setKbQuery] = useState("");
+  const shown = bases.filter((b) => b.name.toLowerCase().includes(kbQuery.trim().toLowerCase()));
 
   type Draft = { id: string; name: string; path: string; description: string; local?: boolean };
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -423,6 +544,20 @@ export function KnowledgeManagerModal({
   const [fileRev, setFileRev] = useState(0);
   // 同步防重入：busy 是状态（渲染后才生效），快速连点会在同帧多次进入 save
   const savingRef = useRef(false);
+  // 左侧「已配置」列表 / 右侧内容之间可拖拽分隔（宽度持久化）
+  const {
+    width: sideWidth,
+    containerRef: sideSplitRef,
+    startDrag: startSideDrag,
+    dragging: sideDragging,
+    reset: resetSideWidth,
+  } = useSplitWidth({
+    storageKey: "daybreak.knowledge.sideWidth",
+    initial: 200,
+    min: 140,
+    minOther: 320,
+    divider: 7,
+  });
 
   // 模态框可拖拽：标题栏作为把手（项目统一使用 useDraggable）
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -430,6 +565,16 @@ export function KnowledgeManagerModal({
   const { handleProps } = useDraggable(panelRef, headRef);
 
   useEffect(() => { void load(true); }, [load]);
+
+  // 页头「新建知识库」（requestCreate 自增）：值增大时自动打开新建弹窗；初始挂载（值 0）不触发
+  const lastCreateRef = useRef(0);
+  useEffect(() => {
+    const tick = requestCreate ?? 0;
+    if (tick > lastCreateRef.current) {
+      lastCreateRef.current = tick;
+      openNew();
+    }
+  }, [requestCreate]);
 
   // 「…」菜单：点击菜单 / 「…」按钮之外任意处时收起
   useEffect(() => {
@@ -593,15 +738,26 @@ export function KnowledgeManagerModal({
   }
 
   const panel = (
-    <div ref={panelRef} className={`wf-pluginlib wf-mcplib${embedded ? " is-embedded" : ""}`} role="dialog" aria-modal="true">
-      <div ref={headRef} className="wf-pluginlib__head" {...(embedded ? {} : handleProps)}>
+    <div ref={panelRef} className={`wf-pluginlib wf-mcplib wf-kbmanager${embedded ? " is-embedded" : ""}`} role="dialog" aria-modal="true">
+      <div
+        ref={headRef}
+        className="wf-pluginlib__head"
+        style={headless ? { display: "none" } : undefined}
+        {...(embedded ? {} : handleProps)}
+      >
         <div className="wf-pluginlib__heading"><FileText size={16} /> 知识库管理</div>
         {embedded ? null : (
           <button className="prompt-dialog__close" title="关闭" onClick={() => onClose?.()}><X size={14} /></button>
         )}
       </div>
-        <div className="wf-pluginlib__body">
-          <aside className="wf-pluginlib__side">
+        <div className="wf-pluginlib__body" ref={sideSplitRef}>
+          <aside className="wf-pluginlib__side" style={{ width: sideWidth }}>
+            <SearchInput
+              value={kbQuery}
+              onValueChange={setKbQuery}
+              placeholder="搜索知识库名称"
+              aria-label="搜索知识库"
+            />
             <button className="wf-pluginlib__import" disabled={busy || importing !== null} onClick={() => openNew()}>
               <Plus size={13} /> 新建知识库
             </button>
@@ -610,7 +766,9 @@ export function KnowledgeManagerModal({
               <div className="wf-pluginlib__empty">
                 {loading ? <><Loader2 size={14} className="spin" /> 读取中…</> : "暂无知识库"}
               </div>
-            ) : bases.map((base) => (
+            ) : shown.length === 0 ? (
+              <div className="wf-pluginlib__empty">没有匹配的知识库</div>
+            ) : shown.map((base) => (
               <div key={base.id} className="wf-kbnav">
                 <button
                   type="button"
@@ -638,6 +796,17 @@ export function KnowledgeManagerModal({
               </div>
             ))}
           </aside>
+          <div
+            className={"wf-kb-splitter" + (sideDragging ? " is-dragging" : "")}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整知识库列表宽度"
+            title="拖动调整知识库列表宽度（双击恢复默认）"
+            onPointerDown={startSideDrag}
+            onDoubleClick={resetSideWidth}
+          >
+            <span className="wf-kb-splitter__grip" />
+          </div>
           <section className="wf-pluginlib__main">
             {!draft ? (
               <div className="wf-pluginlib__empty">先「新建知识库」，或在左侧选择一个知识库。</div>

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
-import { Bot, CornerDownRight, FolderOpen, GitBranch, Globe, Home, Search, Settings, Wrench } from "lucide-react";
+import { BookOpen, Bot, CornerDownRight, FolderOpen, GitBranch, Globe, Home, Search, Settings, Wrench } from "lucide-react";
 import { useMenuStore } from "../features/menu/store";
 import { useBrowserStore, BROWSER_MENU, BROWSER_HOME_NAME } from "../features/browser/store";
 import { useWorkflowTabs, workflowEntryPath } from "../features/workflow/tabs";
@@ -93,6 +93,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     { id: "page:/", group: "页面", title: "首页", hint: "工作台总览", icon: <Home size={15} />, run: () => go("/") },
     { id: "page:workflows", group: "页面", title: "工作流", hint: "节点编排画布", icon: <GitBranch size={15} />, run: () => go(workflowEntryPath(workflowTabId)) },
     { id: "page:agents", group: "页面", title: "Agent", hint: "全局 Agent 定义与会话", icon: <Bot size={15} />, run: () => go(agentEntryPath(agentTabId)) },
+    { id: "page:knowledge", group: "页面", title: "知识库", hint: "知识库管理与文件浏览", icon: <BookOpen size={15} />, run: () => go("/knowledge") },
     { id: "page:browser", group: "页面", title: "浏览器", hint: "内置浏览器", icon: <Globe size={15} />, run: () => go(browserTo) },
     {
       id: "page:settings", group: "页面", title: "工作台设置", hint: "通用 / 菜单 / 工具 / 模型",

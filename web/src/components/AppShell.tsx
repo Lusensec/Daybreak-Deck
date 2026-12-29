@@ -58,8 +58,8 @@ export default function AppShell() {
   const [version, setVersion] = useState("");
   // 全局命令面板（Ctrl+K）
   const [paletteOpen, setPaletteOpen] = useState(false);
-  // 全宽内容区（内容卡片无内边距/边框/圆角）：浏览器、工作流、全局 Agent
-  const flushContent = ["/browser", "/workflows", "/agents"].some((p) => location.pathname.startsWith(p));
+  // 全宽内容区（内容卡片无内边距/边框/圆角）：浏览器、工作流、全局 Agent、知识库
+  const flushContent = ["/browser", "/workflows", "/agents", "/knowledge"].some((p) => location.pathname.startsWith(p));
 
   // ---- 自定义窗口控件（v2.0.8 起窗口形态为无边框：顶栏驱动 移动/最大化/拉伸/关闭；非窗口形态不渲染）----
   const [windowed, setWindowed] = useState(false);

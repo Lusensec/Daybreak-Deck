@@ -198,6 +198,24 @@
 .wf-picker__new { display: flex; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
 .wf-picker__new input { flex: 1 1 auto; }
 .wf-picker__new .wf-btn { flex: 0 0 auto; height: 34px; }
+/* 快速新建的分组下拉：与同行 input 同高同风格，固定窄宽 */
+.wf-picker__group {
+  flex: 0 0 auto;
+  width: 108px;
+  height: 34px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+.wf-picker__group:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
 
 /* ---- 工作流节点：目标选择器（高于添加节点菜单，避免被遮挡） ---- */
 .wf-workflowpick-mask {
@@ -4241,15 +4259,60 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   font-size: 11px;
   color: var(--muted);
 }
+/* 知识库可拖拽分隔条（列表 / 内容、文件树 / 编辑区共用） */
+.wf-kb-splitter {
+  position: relative;
+  flex: 0 0 7px;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.wf-kb-splitter::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--border);
+  transition: background 0.15s, width 0.15s;
+}
+.wf-kb-splitter:hover::before,
+.wf-kb-splitter.is-dragging::before {
+  width: 2px;
+  background: var(--accent);
+}
+.wf-kb-splitter__grip {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  border-radius: 999px;
+  background: var(--border);
+  opacity: 0;
+  transition: opacity 0.15s, background 0.15s;
+}
+.wf-kb-splitter:hover .wf-kb-splitter__grip,
+.wf-kb-splitter.is-dragging .wf-kb-splitter__grip {
+  opacity: 1;
+  background: var(--accent);
+}
+body.kb-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+/* 知识库管理：左侧「已配置」与右侧内容由分隔条分隔，去掉重复边框 */
+.wf-kbmanager .wf-pluginlib__side { border-right: none; }
 .wf-kbview__split {
-  display: grid;
+  display: flex;
   flex: 1;
   min-height: 0;
-  grid-template-columns: 250px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-  gap: 8px;
+  min-width: 0;
 }
 .wf-kbview__files {
+  flex: 0 0 auto;
+  width: 250px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -4325,6 +4388,7 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 /* 知识库文件编辑器（右栏：查看 / 修改 / 保存） */
 .wf-kbview__editor {
   display: flex; flex-direction: column;
+  flex: 1 1 auto;
   min-width: 0; min-height: 0; overflow: hidden;
   border: 1px solid var(--border); border-radius: 8px;
   background: var(--entry-bg);

@@ -914,6 +914,8 @@ export function WorkflowListPage() {
   const [creating, setCreating] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
   const [newName, setNewName] = useState("未命名工作流");
+  /** 新建时直接选分组（"" = 未分组，默认）；创建成功后经 moveWorkflowToGroup 移入 */
+  const [newGroup, setNewGroup] = useState("");
   const [busy, setBusy] = useState(false);
   const [delTarget, setDelTarget] = useState<WorkflowSummary | null>(null);
   const [schedules, setSchedules] = useState<Record<string, ScheduleEntry>>({});
@@ -982,7 +984,16 @@ export function WorkflowListPage() {
     setBusy(false);
     if (!wf) return; // 详细失败原因由 errors → 右上角 toast 统一提示
     setCreating(false);
+    const gid = newGroup; // 先捕获：下方清理状态不影响本帧已选值
+    setNewGroup("");
     toast.ok(`已创建工作流「${wf.name}」`);
+    if (gid) {
+      // 方案 A：创建成功后立即移入所选分组（复用 moveWorkflowToGroup 的 save 通道）；失败不影响创建本身
+      const ok = await moveWorkflowToGroup(wf.id, gid);
+      const gname = groups.find((g) => g.id === gid)?.name ?? gid;
+      if (ok) toast.ok(`已移入分组「${gname}」`);
+      else toast.err(`移入分组「${gname}」失败，请在列表页手动移入`);
+    }
     void openWorkflow(wf.id, wf.name);
   }
 
@@ -1081,7 +1092,7 @@ export function WorkflowListPage() {
       }))
       .filter((s) => s.workflows.length > 0);
   })();
-  const startCreate = () => { setNewName("未命名工作流"); setCreating(true); };
+  const startCreate = () => { setNewName("未命名工作流"); setNewGroup(""); setCreating(true); };
 
   function renderWorkflowCard(item: WorkflowSummary) {
     const sched = schedules[item.id];
@@ -1400,6 +1411,19 @@ export function WorkflowListPage() {
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void submitCreate(); }}
             />
+            {/* 创建即分组：默认「未分组」；选中分组时创建成功后自动移入（方案 A） */}
+            <select
+              className="prompt-dialog__input"
+              style={{ marginTop: 8 }}
+              value={newGroup}
+              title="创建后所属分组（默认未分组）"
+              onChange={(e) => setNewGroup(e.target.value)}
+            >
+              <option value="">未分组</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>{g.name}</option>
+              ))}
+            </select>
             <div className="prompt-dialog__row">
               <span className="prompt-dialog__hint">创建后进入画布编辑；数据保存在 data/workflows/</span>
               <div className="prompt-dialog__btns">

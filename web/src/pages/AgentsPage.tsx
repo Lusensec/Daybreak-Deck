@@ -862,6 +862,8 @@ export function AgentListPage() {
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
+  /** 新建时直接选分组（"" = 未分组，默认）；创建成功后经 agent.save 写入 folder_id */
+  const [newAgentGroup, setNewAgentGroup] = useState("");
   /** 列表页搜索词（纯前端过滤：Agent 名称 / 所属分组名） */
   const [listQuery, setListQuery] = useState("");
   const load = useCallback(async () => {
@@ -899,6 +901,11 @@ export function AgentListPage() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [groupEditor, setGroupEditor] = useState<{ open: boolean; id: string; name: string; color: string }>(
     { open: false, id: "", name: "", color: "" });
+  // 分组顶行拖拽排序（同工作流列表页）：dragId 拖动源、overId 插入目标、dragFromRef 跨渲染取源、suppressClickRef 防拖拽松手误触折叠
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overId, setOverId] = useState<string | null>(null);
+  const dragFromRef = useRef<string | null>(null);
+  const suppressClickRef = useRef(false);
 
   const loadGroups = useCallback(async () => {
     try {
@@ -961,6 +968,23 @@ export function AgentListPage() {
     }
   }
 
+  /** 分组顶行拖拽排序：乐观更新本地顺序 → agent.group.reorder 持久化 → 刷新；失败回滚并 toast */
+  async function reorderAgentGroups(newIds: string[]) {
+    const prev = groups;
+    const pos = new Map(newIds.map((id, i) => [id, i]));
+    setGroups([...prev].sort(
+      (a, b) => (pos.get(a.id) ?? newIds.length) - (pos.get(b.id) ?? newIds.length),
+    ));
+    try {
+      // main.py _agent_group_reorder 读取的键名为 "order"
+      await sendCommand("agent.group.reorder", { order: newIds });
+      await loadGroups();
+    } catch (e) {
+      setGroups(prev);
+      toast.err(`分组排序失败：${errText(e)}`);
+    }
+  }
+
   async function moveToGroup(item: AgentSummary, gid: string) {
     try {
       const r = await sendCommand("agent.get", { id: item.id });
@@ -994,9 +1018,25 @@ export function AgentListPage() {
       const name = newName.trim() || "未命名 Agent";
       const r = await sendCommand("agent.create", { name });
       const agent = normalizeDoc(r.agent);
+      const gid = newAgentGroup; // 先捕获：下方清理状态不影响本帧已选值
       useAgentTabs.getState().ensure(agent.id, agent.name);
       toast.ok(`已创建 Agent「${agent.name}」`);
       setCreating(false);
+      setNewAgentGroup("");
+      if (gid) {
+        // 方案 A 同款：创建后立即写入 folder_id（agent.save 通道），失败不影响创建本身
+        try {
+          await sendCommand("agent.save", {
+            agent: { ...agent, folder_id: gid },
+            expected_revision: agent.revision,
+          });
+          const gname = groups.find((g) => g.id === gid)?.name ?? gid;
+          toast.ok(`已移入分组「${gname}」`);
+        } catch {
+          const gname = groups.find((g) => g.id === gid)?.name ?? gid;
+          toast.err(`移入分组「${gname}」失败，请在 Agent 列表手动移入`);
+        }
+      }
       navigate(`/agents/${encodeURIComponent(agent.id)}`);
     } catch (e) {
       toast.err(`创建 Agent 失败：${errText(e)}`);
@@ -1096,7 +1136,7 @@ export function AgentListPage() {
       }))
       .filter((s) => s.agents.length > 0);
   })();
-  const startCreate = () => { setNewName(""); setCreating(true); };
+  const startCreate = () => { setNewName(""); setNewAgentGroup(""); setCreating(true); };
 
   function renderAgentCard(item: AgentSummary) {
     return (
@@ -1249,11 +1289,55 @@ export function AgentListPage() {
           filteredSections.map((s) => {
             const isCollapsed = collapsed.has(s.id);
             const grp = groups.find((g) => g.id === s.id);
+            const dragEnabled = !s.isUngrouped && !listQuery.trim();
             return (
               <section className="agent-group" key={s.id}>
                 <div
-                  className="agent-group__head"
-                  onClick={() => toggleGroup(s.id)}
+                  className={
+                    "agent-group__head"
+                    + (dragEnabled && dragId === s.id ? " is-dragging" : "")
+                    + (overId === s.id ? " drop-target" : "")
+                  }
+                  draggable={dragEnabled}
+                  onClick={() => {
+                    if (suppressClickRef.current) return;
+                    toggleGroup(s.id);
+                  }}
+                  onDragStart={(e) => {
+                    if (!dragEnabled) return;
+                    dragFromRef.current = s.id;
+                    setDragId(s.id);
+                    e.dataTransfer.effectAllowed = "move";
+                    try { e.dataTransfer.setData("text/plain", s.id); } catch { /* 旧浏览器 */ }
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragEnabled || !dragFromRef.current || dragFromRef.current === s.id) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (overId !== s.id) setOverId(s.id);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = dragFromRef.current;
+                    dragFromRef.current = null;
+                    setOverId(null);
+                    if (!dragEnabled || !from || from === s.id) return;
+                    // 用完整 groups（真实分组顺序，非过滤后）计算新顺序
+                    const ids = groups.map((g) => g.id);
+                    const fromIdx = ids.indexOf(from);
+                    const toIdx = ids.indexOf(s.id);
+                    if (fromIdx < 0 || toIdx < 0) return;
+                    ids.splice(fromIdx, 1);
+                    ids.splice(toIdx, 0, from);
+                    void reorderAgentGroups(ids);
+                  }}
+                  onDragEnd={() => {
+                    dragFromRef.current = null;
+                    setDragId(null);
+                    setOverId(null);
+                    suppressClickRef.current = true;
+                    window.setTimeout(() => { suppressClickRef.current = false; }, 0);
+                  }}
                 >
                   <span className="agent-group__caret">
                     {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
@@ -1312,6 +1396,19 @@ export function AgentListPage() {
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void submitCreate(); }}
             />
+            {/* 创建即分组：默认「未分组」；选中分组时创建成功后自动写入 folder_id */}
+            <select
+              className="prompt-dialog__input"
+              style={{ marginTop: 8 }}
+              value={newAgentGroup}
+              title="创建后所属分组（默认未分组）"
+              onChange={(e) => setNewAgentGroup(e.target.value)}
+            >
+              <option value="">未分组</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>{g.name}</option>
+              ))}
+            </select>
             <div className="prompt-dialog__row">
               <span className="prompt-dialog__hint">创建后进入配置页；数据保存在 data/agents/</span>
               <div className="prompt-dialog__btns">

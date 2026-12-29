@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import {
+  BookOpen,
   Bot,
   ChevronRight,
   FolderOpen,
@@ -77,6 +78,7 @@ export function HomePage() {
   const shortcuts: Shortcut[] = [
     { key: "workflows", title: "工作流", desc: "节点编排与画布", icon: GitBranch, go: () => navigate(workflowEntryPath(workflowTabId)) },
     { key: "agents", title: "Agent", desc: "定义库与独立会话", icon: Bot, go: () => navigate(agentEntryPath(agentTabId)) },
+    { key: "knowledge", title: "知识库", desc: "知识库管理与文件浏览", icon: BookOpen, go: () => navigate("/knowledge") },
     { key: "browser", title: "浏览器", desc: "内置浏览器标签页", icon: Globe, go: () => navigate(browserTo) },
     { key: "settings", title: "工作台设置", desc: "菜单 / 导航 / 工具 / 快捷键", icon: Settings, go: () => openSettingsModal() },
   ];
