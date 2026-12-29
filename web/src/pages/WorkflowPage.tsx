@@ -8,7 +8,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -923,8 +923,19 @@ export function WorkflowListPage() {
     item: WorkflowSummary;
     startVars: StartVarDef[];
   } | null>(null);
-  // 分组（方案 B）：折叠状态 + 新建/重命名分组编辑器
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // 分组（方案 B）：展开状态（存「展开集」，无记录=收缩、首次全收缩；localStorage 记忆上次状态，同 Agent/知识库列表页）
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem("workflows.groupOpen");
+      const arr = raw ? JSON.parse(raw) : null;
+      return new Set(Array.isArray(arr) ? arr.filter((k): k is string => typeof k === "string") : []);
+    } catch { return new Set(); }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("workflows.groupOpen", JSON.stringify([...expandedGroups]));
+    } catch { /* 隐私模式等写入失败不记忆 */ }
+  }, [expandedGroups]);
   /** 列表页搜索词（纯前端过滤：工作流名称 / 所属分组名） */
   const [listQuery, setListQuery] = useState("");
   const [groupEditor, setGroupEditor] = useState<{ open: boolean; id: string; name: string; color: string }>(
@@ -1060,7 +1071,7 @@ export function WorkflowListPage() {
   }
 
   function toggleGroup(id: string) {
-    setCollapsed((cur) => {
+    setExpandedGroups((cur) => {
       const next = new Set(cur);
       if (next.has(id)) next.delete(id); else next.add(id);
       return next;
@@ -1225,7 +1236,8 @@ export function WorkflowListPage() {
           />
         ) : (
           filteredSections.map((s) => {
-            const isCollapsed = collapsed.has(s.id);
+            // 搜索中强制展开（命中项必须可见）；非搜索态按记忆的展开集渲染
+            const isCollapsed = !expandedGroups.has(s.id) && !listQuery.trim();
             const grp = groups.find((g) => g.id === s.id);
             const dragEnabled = !s.isUngrouped && !listQuery.trim();
             return (
@@ -2378,23 +2390,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     return base ? buildWorkflow(base) : null;
   };
 
-  async function handleSave() {
-    const base = useWorkflowStore.getState().current;
-    if (!base) return;
-    if (autoSaveTimerRef.current) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = 0;
-    }
-    const wf = buildWorkflow(base);
-    const ok = await saveCurrent({
-      name: wf.name, nodes: wf.nodes, edges: wf.edges, viewport: wf.viewport,
-      variables: wf.variables,
-    });
-    if (ok) toast.ok("工作流已保存");
-    // 失败详情由 errors → 右上角 toast 统一提示；仅无错误对象时兜底
-    else if (useWorkflowStore.getState().errors.length === 0) toast.err("保存失败，请查看错误信息");
-  }
-
   /** 冲突处理：用当前画布覆盖磁盘上的最新版本（force 跳过 revision 校验）。 */
   async function handleOverwriteConflict() {
     const base = useWorkflowStore.getState().current;
@@ -3249,13 +3244,8 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             <button className="wf-ticon" title="校验工作流" onClick={() => void handleValidate()}>
               <ShieldCheck size={15} />
             </button>
-            <button className="wf-ticon" title="保存工作流" disabled={saving} onClick={() => void handleSave()}>
-              {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
-            </button>
             {saveState === "error" ? (
               <span className="wf-save-mini wf-save-mini--error" title={saveError || "保存失败"}>保存失败</span>
-            ) : dirty && !saving ? (
-              <span className="wf-save-mini wf-save-mini--dirty">未保存</span>
             ) : null}
             <button className="wf-ticon" title="定时执行" onClick={() => setScheduleOpen(true)}>
               <Clock size={15} />

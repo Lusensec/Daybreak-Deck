@@ -26,7 +26,7 @@ const KIND_LABEL: Record<"workflow" | "agent", string> = { workflow: "工作流"
  */
 export function DetachableTab({
   kind, targetId, name, active, barRef, onOpen, onClose, onDetached, status = null,
-  reorderable = false, onReorder,
+  reorderable = false, onReorder, onContextMenu,
 }: {
   kind: "workflow" | "agent";
   targetId: string;
@@ -43,6 +43,8 @@ export function DetachableTab({
   reorderable?: boolean;
   /** 栏内松手到其它标签上：目标 key（`${kind}::${id}`），重排语义由调用方实现 */
   onReorder?: (targetKey: string) => void;
+  /** 标签上右键（关闭/关闭其它/关闭左侧/关闭右侧/全部关闭），由调用方实现 */
+  onContextMenu?: (e: React.MouseEvent) => void;
 }) {
   const key = `${kind}::${targetId}`;
   const toast = useToast();
@@ -124,6 +126,7 @@ export function DetachableTab({
         if (suppressClick()) return;
         onOpen();
       }}
+      onContextMenu={onContextMenu}
     >
       <span className="wf-tab__label">{name || (kind === "workflow" ? "未命名工作流" : "未命名 Agent")}</span>
       {detached ? <span className="nav-link__detached-tag">已脱离</span> : null}

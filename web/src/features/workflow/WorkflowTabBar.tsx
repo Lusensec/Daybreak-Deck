@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { Loader2, Plus, X } from "lucide-react";
 import { useWorkflowStore, confirmLeaveWorkflow } from "./store";
@@ -7,16 +8,19 @@ import { useWorkflowTabs, type WorkflowTab } from "./tabs";
 import { useToast } from "../../components/toast";
 import { DetachableTab, type DetachableTabStatus } from "../floating/DetachableTab";
 import { useWorkflowStatus } from "../../store/workflowStatus";
+import { CtxMenu, type CtxItem, type CtxState } from "../../components/DynamicMenuNav";
 
 /** 单个工作流标签：按该工作流状态（运行中/完成未查看/失败未查看）显示三色点，
  *  未激活且有点时顶替关闭按钮（防误关，只能点击查看）；激活或无状态时保持 × 可关闭 */
-function WorkflowTabItem({ tab, active, barRef, onOpen, onClose, onDetached }: {
+function WorkflowTabItem({ tab, active, barRef, onOpen, onClose, onDetached, onCtx }: {
   tab: WorkflowTab;
   active: boolean;
   barRef: RefObject<HTMLElement | null>;
   onOpen: () => void;
   onClose: () => void;
   onDetached?: () => void;
+  /** 标签右键：打开「关闭/关闭左侧/关闭其他/关闭右侧/全部关闭」菜单 */
+  onCtx: (e: React.MouseEvent) => void;
 }) {
   const { running, unviewed } = useWorkflowStatus();
   const unv = unviewed.get(tab.id);
@@ -34,6 +38,7 @@ function WorkflowTabItem({ tab, active, barRef, onOpen, onClose, onDetached }: {
       onOpen={onOpen}
       onClose={onClose}
       onDetached={onDetached}
+      onContextMenu={onCtx}
       reorderable
       onReorder={(targetKey) =>
         useWorkflowTabs.getState().moveTab(tab.id, targetKey.replace(/^workflow::/, ""))}
@@ -67,6 +72,8 @@ export function WorkflowTabBar() {
   const [newGroup, setNewGroup] = useState("");
   const [busy, setBusy] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
+  /** 标签右键菜单（关闭/关闭左侧/关闭其他/关闭右侧/全部关闭）：记录坐标 + 目标标签 id */
+  const [tabCtx, setTabCtx] = useState<CtxState | null>(null);
 
   const routeId = useMemo(() => {
     const m = location.pathname.match(/^\/workflows\/([^/]+)/);
@@ -114,6 +121,28 @@ export function WorkflowTabBar() {
       const next = remaining[remaining.length - 1];
       navigate(next ? `/workflows/${encodeURIComponent(next.id)}` : "/workflows");
     }
+  }
+
+  /** 批量关闭后路由兜底：当前路由的工作流若已不在打开的标签里 → 跳到激活标签或列表页 */
+  function reconcileRoute() {
+    if (!routeId) return;
+    const st = useWorkflowTabs.getState();
+    if (st.tabs.some((t) => t.id === routeId)) return;
+    navigate(st.activeId ? `/workflows/${encodeURIComponent(st.activeId)}` : "/workflows");
+  }
+
+  /** 标签右键菜单项（按当前标签栏实时计算，左侧首标签的「关闭左侧」置灰） */
+  function tabCtxMenuItems(id: string): CtxItem[] {
+    const isLeftmost = tabs.findIndex((t) => t.id === id) === 0;
+    const st = useWorkflowTabs.getState();
+    return [
+      { label: "关闭", icon: "trash", run: () => { void closeOne(id); } },
+      { label: "", sep: true },
+      { label: "关闭左侧", icon: "panel-left", disabled: isLeftmost, run: () => { st.closeLeft(id); reconcileRoute(); } },
+      { label: "关闭其他", icon: "trash", run: () => { st.closeOthers(id); reconcileRoute(); } },
+      { label: "关闭右侧", icon: "panel-left", run: () => { st.closeRight(id); reconcileRoute(); } },
+      { label: "全部关闭", icon: "trash", run: () => { st.closeAll(); navigate("/workflows"); } },
+    ];
   }
 
   async function submitCreate() {
@@ -169,6 +198,10 @@ export function WorkflowTabBar() {
               return;
             }
             navigate("/workflows");
+          }}
+          onCtx={(e) => {
+            e.preventDefault();
+            setTabCtx({ x: e.clientX, y: e.clientY, target: { kind: "tab", name: t.id } });
           }}
         />
       ))}
@@ -244,6 +277,15 @@ export function WorkflowTabBar() {
             </div>
           </div>
         </div>
+      ) : null}
+
+      {tabCtx ? createPortal(
+        <CtxMenu
+          state={tabCtx}
+          items={tabCtxMenuItems(tabCtx.target.name)}
+          onClose={() => setTabCtx(null)}
+        />,
+        document.body,
       ) : null}
     </div>
   );

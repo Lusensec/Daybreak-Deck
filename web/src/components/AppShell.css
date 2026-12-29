@@ -549,6 +549,13 @@
 .ctx-menu__item:hover { background: var(--color-surface-hover); }
 .ctx-menu__item.danger { color: var(--color-danger); }
 .ctx-menu__item.danger:hover { background: var(--color-danger-strong); color: #fff; }
+/* 置灰项（如「工作流」固定入口的关闭项）：不可点击 */
+.ctx-menu__item.is-disabled,
+.ctx-menu__item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
 .ctx-menu__sep {
   height: 1px;
   margin: var(--space-2) var(--space-4);

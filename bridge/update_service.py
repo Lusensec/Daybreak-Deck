@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.86"
+APP_VERSION = "3.2.87"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.87":
+"""
+画布保存操作简化 + 固定入口与标签右键关闭菜单：
+1、移除底部工具栏「保存工作流」按钮与「未保存」提示：保存完全由自动保存接管（防抖 + 5 秒轮询 + 失败静默重试 + 运行前强制落盘），手动保存无增量价值
+2、工具栏仅保留「保存失败」红点指示器（自动保存持续失败时可见错误详情），冲突覆盖仍经 handleOverwriteConflict 通道
+3、侧栏固定入口体系（fixedTabs）：首页 / 工作流 / Agent / 知识库 / 浏览器 5 个固定入口（不参与菜单排序、不可拖出），打开状态 localStorage 持久化刷新可恢复；「工作流」为首页锚点永远不可关闭；右键关闭类菜单（关闭 / 关闭左侧 / 关闭其他 / 关闭右侧 / 全部关闭），锚点相关项置灰，关闭后入口灰显点击即重开，关闭时若当前路由即该页则跳回 /workflows
+4、工作流 / Agent 标签栏与详情页同步支持标签右键关闭菜单：各 tab store 新增 closeOthers / closeLeft / closeRight / closeAll（持久化、激活态回退到剩余标签）
+""",
     "v3.2.86":
 """
 md 分栏编辑滚动同步 + 知识库浏览区精修：

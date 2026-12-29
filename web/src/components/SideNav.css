@@ -136,6 +136,14 @@
   margin: var(--space-2) var(--space-3);
   flex-shrink: 0;
 }
+.side-nav__item.is-dimmed {
+  opacity: 0.45;
+  cursor: pointer;
+}
+.side-nav__item.is-dimmed:hover {
+  opacity: 0.75;
+  background: var(--color-bg-hover);
+}
 
 .side-nav__menu { display: flex; flex-direction: column; }
 .side-nav__row { display: flex; align-items: center; min-width: 0; }

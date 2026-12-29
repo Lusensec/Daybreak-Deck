@@ -17,6 +17,14 @@ interface AgentTabsState {
   setActive: (id: string) => void;
   /** 栏内拖放重排：把 fromId 标签插到 toId 标签的位置（目标右移）；自身/不存在 no-op */
   moveTab: (fromId: string, toId: string) => void;
+  /** 关闭除 id 外的全部标签；id 不存在 no-op，激活切到 id */
+  closeOthers: (id: string) => void;
+  /** 关闭 id 左侧全部标签；id 为第一个或不存在 no-op */
+  closeLeft: (id: string) => void;
+  /** 关闭 id 右侧全部标签（保留 id）；id 不存在 no-op */
+  closeRight: (id: string) => void;
+  /** 关闭全部标签，回到空列表 */
+  closeAll: () => void;
 }
 
 function load(): { tabs: AgentTab[]; activeId: string } {
@@ -103,6 +111,43 @@ export const useAgentTabs = create<AgentTabsState>((set, get) => {
       next.splice(to, 0, moved);
       set({ tabs: next });
       persist(next, get().activeId);
+    },
+
+    closeOthers: (id) => {
+      const tabs = get().tabs;
+      if (!tabs.some((t) => t.id === id)) return;
+      const next = tabs.filter((t) => t.id === id);
+      let activeId = get().activeId;
+      if (activeId !== id) activeId = id;
+      set({ tabs: next, activeId });
+      persist(next, activeId);
+    },
+
+    closeLeft: (id) => {
+      const tabs = get().tabs;
+      const idx = tabs.findIndex((t) => t.id === id);
+      if (idx <= 0) return; // 第一个标签左边没有可关的
+      const next = tabs.filter((_t, i) => i >= idx);
+      let activeId = get().activeId;
+      if (!next.some((t) => t.id === activeId)) activeId = next[0]?.id ?? "";
+      set({ tabs: next, activeId });
+      persist(next, activeId);
+    },
+
+    closeRight: (id) => {
+      const tabs = get().tabs;
+      const idx = tabs.findIndex((t) => t.id === id);
+      if (idx < 0) return;
+      const next = tabs.slice(0, idx + 1);
+      let activeId = get().activeId;
+      if (!next.some((t) => t.id === activeId)) activeId = id;
+      set({ tabs: next, activeId });
+      persist(next, activeId);
+    },
+
+    closeAll: () => {
+      set({ tabs: [], activeId: "" });
+      persist([], "");
     },
   };
 });

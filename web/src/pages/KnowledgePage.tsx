@@ -48,8 +48,19 @@ export function KnowledgePage() {
   /** 分组新建/重命名弹窗 */
   const [groupEditor, setGroupEditor] = useState<{ open: boolean; id: string; name: string; color: string }>(
     { open: false, id: "", name: "", color: "" });
-  /** 分组折叠 */
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  /** 分组展开状态：存「展开集」（无记录=收缩，新分组默认收缩；首次全收缩），localStorage 记忆上次状态（同 Agent 列表页） */
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem("knowledge.groupOpen");
+      const arr = raw ? JSON.parse(raw) : null;
+      return new Set(Array.isArray(arr) ? arr.filter((k): k is string => typeof k === "string") : []);
+    } catch { return new Set(); }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("knowledge.groupOpen", JSON.stringify([...expandedGroups]));
+    } catch { /* 隐私模式等写入失败不记忆 */ }
+  }, [expandedGroups]);
   // 分组顶行拖拽排序（同 Agent 列表页）：dragId 拖动源、overId 插入目标、dragFromRef 跨渲染取源、suppressClickRef 防拖拽松手误触折叠
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
@@ -83,7 +94,7 @@ export function KnowledgePage() {
   }
 
   function toggleGroup(id: string) {
-    setCollapsed((cur) => {
+    setExpandedGroups((cur) => {
       const next = new Set(cur);
       if (next.has(id)) next.delete(id); else next.add(id);
       return next;
@@ -398,7 +409,8 @@ export function KnowledgePage() {
           />
         ) : (
           filteredSections.map((s) => {
-            const isCollapsed = collapsed.has(s.id);
+            // 搜索中强制展开（命中项必须可见）；非搜索态按记忆的展开集渲染
+            const isCollapsed = !expandedGroups.has(s.id) && !listQuery.trim();
             const grp = groups.find((g) => g.id === s.id);
             const dragEnabled = !s.isUngrouped && !listQuery.trim();
             return (

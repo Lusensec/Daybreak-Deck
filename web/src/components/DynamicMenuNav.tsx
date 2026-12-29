@@ -12,11 +12,12 @@ import { useDetachDrag } from "../features/floating/useDetachDrag";
 import { detachToFloat, closeFloat } from "../features/floating/floatClient";
 import { useBrowserStore, BROWSER_HOME_ID, type BrowserTab } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
+import { useFixedTabs, type FixedTabKey } from "../features/menu/fixedTabs";
 
-/** 右键菜单目标：动态菜单栏 或 导航栏按钮 */
+/** 右键菜单目标：动态菜单栏 或 导航栏按钮 或 固定入口（SideNav 首页/工作流/Agent/知识库/浏览器） 或 标签（工作流/Agent 标签） */
 export interface CtxTarget {
-  kind: "menu" | "nav";
-  /** menu=菜单栏名；nav=导航栏名（所属菜单取 activeMenu） */
+  kind: "menu" | "nav" | "fixed" | "tab";
+  /** menu=菜单栏名；nav=导航栏名（所属菜单取 activeMenu）；fixed=固定入口 key；tab=标签 id */
   name: string;
 }
 export interface CtxState {
@@ -31,7 +32,10 @@ export interface CtxItem {
   sep?: boolean;
   icon?: "pencil" | "plus" | "trash" | "eye" | "panel-left" | "star" | "folder" | "info" | "copy" | "refresh";
   danger?: boolean;
-  run: () => void | Promise<void>;
+  /** disabled=true 时渲染为不可点击项（如「工作流」固定入口的关闭项） */
+  disabled?: boolean;
+  /** 分隔线（sep=true）无动作；普通项必填 */
+  run?: () => void | Promise<void>;
 }
 
 /** 轻量自绘右键菜单：遮罩点击 / Esc 关闭，视口边缘自动收拢（固定菜单栏也复用） */
@@ -88,8 +92,10 @@ export function CtxMenu({ state, items, onClose }: { state: CtxState; items: Ctx
             <button
               key={it.label}
               role="menuitem"
-              className={"ctx-menu__item" + (it.danger ? " danger" : "")}
+              disabled={it.disabled}
+              className={"ctx-menu__item" + (it.danger ? " danger" : "") + (it.disabled ? " is-disabled" : "")}
               onClick={() => {
+                if (!it.run) return;
                 void Promise.resolve(it.run()).finally(onClose);
               }}
             >
@@ -177,6 +183,52 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
   }
   const n = target.name;
   const menuName = opts.menuName;
+  if (target.kind === "fixed") {
+    // 固定入口（SideNav）：关闭 / 关闭左侧 / 关闭其他 / 关闭右侧 / 全部关闭；
+    // 工作流为首页锚点，不可关闭（「关闭」「关闭左侧」置灰）
+    const key = n as FixedTabKey;
+    const isWorkflows = key === "workflows";
+    const store = useFixedTabs.getState();
+    // 路由映射：关闭的标签若正是当前路由 → 跳回 /workflows
+    const routeMap: Record<string, string> = {
+      home: "/", agents: "/agents", knowledge: "/knowledge", browser: "/browser",
+    };
+    return [
+      {
+        label: "关闭", icon: "trash",
+        ...(isWorkflows ? { disabled: true } : {}),
+        run: () => {
+          if (isWorkflows) return;
+          store.closeTab(key);
+          const targetPath = routeMap[key];
+          if (targetPath && window.location.pathname.startsWith(targetPath)) {
+            opts.navigate("/workflows");
+          }
+        },
+      },
+      { label: "", sep: true },
+      {
+        label: "关闭左侧", icon: "panel-left",
+        ...(isWorkflows ? { disabled: true } : {}),
+        run: () => {
+          if (isWorkflows) return;
+          store.closeLeft(key);
+        },
+      },
+      {
+        label: "关闭其他", icon: "trash",
+        run: () => store.closeOthers(key),
+      },
+      {
+        label: "关闭右侧", icon: "panel-left",
+        run: () => store.closeRight(key),
+      },
+      {
+        label: "全部关闭", icon: "trash",
+        run: () => store.closeAll(),
+      },
+    ];
+  }
   return [
     {
       label: "重命名", icon: "pencil",

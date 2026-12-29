@@ -378,8 +378,9 @@ export function KnowledgeFileViewer({
   const splitSyncLock = useRef(false);
   const [splitScrollSync, setSplitScrollSync] = useState(true);
 
-  function syncSplitScroll(src?: HTMLElement | null, dst?: HTMLElement | null) {
-    if (!splitScrollSync || !src || !dst) return;
+  function syncSplitScroll(src?: HTMLElement | null, dst?: HTMLElement | null, force = false) {
+    // force=true：切换「滚动同步」为开启时立即对齐一次——此时 state 还是旧值（闭包），需绕过检查
+    if ((!splitScrollSync && !force) || !src || !dst) return;
     if (splitSyncLock.current) { splitSyncLock.current = false; return; }
     const maxSrc = src.scrollHeight - src.clientHeight;
     const ratio = maxSrc > 0 ? src.scrollTop / maxSrc : 0;
@@ -573,8 +574,8 @@ export function KnowledgeFileViewer({
                         onClick={() => {
                           const next = !splitScrollSync;
                           setSplitScrollSync(next);
-                          // 开启时立即按左栏位置对齐一次右栏
-                          if (next) syncSplitScroll(splitLeftRef.current, splitRightRef.current);
+                          // 开启时立即按左栏位置对齐一次右栏（force 绕过旧 state 闭包）
+                          if (next) syncSplitScroll(splitLeftRef.current, splitRightRef.current, true);
                         }}
                       >
                         滚动同步

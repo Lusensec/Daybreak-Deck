@@ -1926,8 +1926,6 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   background: var(--color-text-tertiary);
   flex: 0 0 auto;
 }
-.wf-save-mini--dirty { color: var(--color-warning); }
-.wf-save-mini--dirty::before { background: var(--color-warning); }
 .wf-save-mini--error { color: var(--color-danger); }
 .wf-save-mini--error::before { background: var(--color-danger); }
 .wf-tbtn {
