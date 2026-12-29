@@ -19,7 +19,7 @@ python -m PyInstaller --name DaybreakDeck --clean --noconfirm ^
     --onedir --noconsole ^
     --exclude-module keyring ^
     --collect-all pythonnet --collect-all clr_loader --hidden-import clr ^
-    --icon packaging\lumen.ico ^
+    --icon packaging\daybreak-deck.ico ^
     --manifest packaging\windows\app.manifest.xml ^
     --add-data "web/dist;dist" --add-data "config;config" ^
     --add-data "<site-packages>\webview\lib\Microsoft.Web.WebView2.Core.dll;." ^
@@ -52,4 +52,4 @@ python -m PyInstaller --name DaybreakDeck --clean --noconfirm ^
 - 升级覆盖不会丢失 `config/`（已存在文件不覆盖）。
 - 默认弹出原生窗口；关闭窗口即退出进程。
 - 服务模式（`--service`）：无常驻窗口，自动打开浏览器访问 `http://127.0.0.1:48765/`（端口被占用时自动 +1）。
-- Windows 托盘右键「退出破晓工作台」结束进程。
+- Windows 托盘右键「退出 Daybreak Deck」结束进程。

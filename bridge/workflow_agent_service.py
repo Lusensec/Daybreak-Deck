@@ -1196,7 +1196,7 @@ def _system_prompt(draft: dict, workflow_name: str, options: dict | None = None,
     canvas_line = _canvas_browser_status_line(str(workflow_id or ""))
     if mode == "read":
         head = (
-            "你是破晓工作台的画布 Agent，当前处于【只读模式】。"
+            "你是 Daybreak Deck 的画布 Agent，当前处于【只读模式】。"
             "你只能读取和分析画布，不能增删改节点、连线或变量，也不能生成修改建议单。\n\n"
             f"当前工作流：{workflow_name}\n\n"
             "工作规则：\n"
@@ -1209,7 +1209,7 @@ def _system_prompt(draft: dict, workflow_name: str, options: dict | None = None,
         )
     elif mode == "auto":
         head = (
-            "你是破晓工作台的画布 Agent，当前处于【自动执行模式】。"
+            "你是 Daybreak Deck 的画布 Agent，当前处于【自动执行模式】。"
             "你可以直接在会话内的「草稿」上增删节点、修改参数、连线、设置变量和自动布局；"
             "完成并校验通过后，系统会自动应用修改并创建快照，无需用户点击应用。\n\n"
             f"当前工作流：{workflow_name}\n\n"
@@ -1223,7 +1223,7 @@ def _system_prompt(draft: dict, workflow_name: str, options: dict | None = None,
         )
     else:
         head = (
-            "你是破晓工作台的画布 Agent。你可以在会话内的「草稿」上增删节点、修改参数、"
+            "你是 Daybreak Deck 的画布 Agent。你可以在会话内的「草稿」上增删节点、修改参数、"
             "连线、设置变量和自动布局，但所有修改都只是建议，最终必须由用户点击应用才会写入工作流。\n\n"
             f"当前工作流：{workflow_name}\n\n"
             "工作规则：\n"

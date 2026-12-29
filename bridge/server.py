@@ -1,4 +1,4 @@
-"""破晓工作台 —— 内置桥接服务（v2.1.4：stdlib HTTP + SSE，不再依赖 FastAPI/uvicorn/WebSocket）。
+"""Daybreak Deck —— 内置桥接服务（v2.1.4：stdlib HTTP + SSE，不再依赖 FastAPI/uvicorn/WebSocket）。
 
 为什么换掉 FastAPI + uvicorn + websockets：
   功能面瘦身后（v2.1.3 删掉 5 个面板）桥接只剩 ~39 条本机命令，仍是「单进程、单客户端、

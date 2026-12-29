@@ -1,18 +1,18 @@
-# 破晓工作台（Daybreak Deck）
+# Daybreak Deck
 
 > 面向 Windows 的桌面工作台：菜单栏、导航栏、工具与工作流，全都可以按自己的方式组织。
 
-破晓工作台把本机工具、网页入口、脚本、工作流和 AI Agent 收进同一张台面。菜单与导航完全由 `config.json` 驱动，改配置即可重排；也可以直接在工作台里增删工具、拖拽排序。
+Daybreak Deck 把本机工具、网页入口、脚本、工作流和 AI Agent 收进同一张台面。菜单与导航完全由 `config.json` 驱动，改配置即可重排；也可以直接在工作台里增删工具、拖拽排序。
 
 [English](README.en.md)
 
-[![版本](https://img.shields.io/badge/version-v3.2.81-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
+[![版本](https://img.shields.io/badge/version-v3.2.82-orange)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-blue)](https://github.com/Lusensec/Daybreak-Deck/releases)
 [![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Frontend](https://img.shields.io/badge/Frontend-React%20%2B%20Vite-61DAFB?logo=react&logoColor=black)](web/)
 [![许可证](https://img.shields.io/badge/license-MIT-green)](https://github.com/Lusensec/Daybreak-Deck/blob/main/LICENSE)
 
-![破晓工作台首页](docs/screenshots/home.png)
+![Daybreak Deck 首页](docs/screenshots/home.png)
 
 ## 为什么选择它
 

@@ -411,7 +411,7 @@ def template_zip_bytes() -> bytes:
         zf.writestr("daybreak-deck-skill/SKILL.md", _TEMPLATE_SKILL)
         zf.writestr(
             "daybreak-deck-skill/README.md",
-            "# 破晓工作台 Skill 模板\n\n"
+            "# Daybreak Deck Skill 模板\n\n"
             "把整个 daybreak-deck-skill/ 目录压缩为 zip（SKILL.md 在根目录或唯一子目录内），"
             "在 Agent 节点详情 → Skill → 管理 → 导入 zip 包。\n",
         )

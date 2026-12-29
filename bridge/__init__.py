@@ -1,1 +1,1 @@
-"""破晓工作台 桥接包（HTTP + SSE 事件总线）。"""
+"""Daybreak Deck 桥接包（HTTP + SSE 事件总线）。"""

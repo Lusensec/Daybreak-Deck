@@ -1,4 +1,4 @@
-"""破晓工作台 —— 可执行程序入口（PyInstaller 打包用；开发态直接 `python -m bridge.main`）。
+"""Daybreak Deck —— 可执行程序入口（PyInstaller 打包用；开发态直接 `python -m bridge.main`）。
 
 与 `python -m bridge.main` 的差异：
   - 顶层绝对导入（PyInstaller 脚本入口不支持包内相对导入）；

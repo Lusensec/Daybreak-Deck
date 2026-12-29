@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- 破晓工作台 Windows 版 PyInstaller 最小 manifest（v2.0.17）：
+<!-- Daybreak Deck Windows 版 PyInstaller 最小 manifest（v2.0.17）：
      仅声明 comctl32 v6 依赖（SetWindowSubclass 等 Vista+ 特性；无 v6 时系统回退 v5，
      comctl32.SetWindowSubclass 静默失败 —— v2.0.17 冒烟实测）。
      刻意不含 dpiAwareness / compatibility / trustInfo：保持与 v2.0.16 及以前完全一致的

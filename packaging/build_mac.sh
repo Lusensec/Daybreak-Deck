@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 破晓工作台 —— macOS 自编译脚本（arm64 / x86_64 均可；产物 DaybreakDeck.app）
+# Daybreak Deck —— macOS 自编译脚本（arm64 / x86_64 均可；产物 DaybreakDeck.app）
 # 依赖：Python 3.10+（建议 brew 的 3.10/3.11）、Node 18+、pnpm 11
 # 用法：仓库根目录执行  bash packaging/build_mac.sh
 set -euo pipefail

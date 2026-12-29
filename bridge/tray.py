@@ -110,9 +110,9 @@ def start_tray(port: int, root: Path | None = None,
                 os._exit(0)  # 托盘/桥全进程退出（daemon 线程随进程消失，状态已落盘）
 
             items = [_make_page(l, p) for l, p in _TRAY_PAGES]
-            items.append(MenuItem("退出破晓工作台", _exit))
+            items.append(MenuItem("退出 Daybreak Deck", _exit))
             menu = Menu(*items)
-            icon = pystray.Icon("daybreak-deck", image, "破晓工作台", menu)
+            icon = pystray.Icon("daybreak-deck", image, "Daybreak Deck", menu)
             icon.run()  # 阻塞（Windows 消息循环）；本线程为 daemon，进程退出自动消失
         except Exception as e:
             log.warning("tray loop ended: %s", e)

@@ -650,9 +650,9 @@ if __name__ == "__main__":
     main()
 '''
 
-_TEMPLATE_README = """# 破晓工作台 插件模板 / Skill
+_TEMPLATE_README = """# Daybreak Deck 插件模板 / Skill
 
-这是「破晓工作台」的本地插件模板，同时也可以直接作为 Agent Skill 使用。
+这是「Daybreak Deck」的本地插件模板，同时也可以直接作为 Agent Skill 使用。
 
 ## 作为 Skill 安装
 
@@ -691,12 +691,12 @@ _TEMPLATE_README = """# 破晓工作台 插件模板 / Skill
 
 _TEMPLATE_SKILL = """---
 name: daybreak-deck-plugin
-description: Build, test, and package local plugins for Daybreak Deck (破晓工作台). Use when the user asks to create or modify a Daybreak plugin, a plugin.json tool, or a plugin zip; covers the stdin/stdout JSON contract, multi-tool manifests, media inputs, selftest, and import steps.
+description: Build, test, and package local plugins for Daybreak Deck. Use when the user asks to create or modify a Daybreak plugin, a plugin.json tool, or a plugin zip; covers the stdin/stdout JSON contract, multi-tool manifests, media inputs, selftest, and import steps.
 ---
 
-# 破晓工作台 插件开发 Skill
+# Daybreak Deck 插件开发 Skill
 
-你正在开发一个「破晓工作台」本地插件。请严格按本文件实现，最终产出一个 zip 包交给用户导入。
+你正在开发一个「Daybreak Deck」本地插件。请严格按本文件实现，最终产出一个 zip 包交给用户导入。
 
 ## 0. 这个目录的两种用法
 
@@ -708,7 +708,7 @@ description: Build, test, and package local plugins for Daybreak Deck (破晓工
 
 ## 1. 交付物结构
 
-交给「破晓工作台」的插件 zip 根目录必须直接包含 `plugin.json`，不要额外套一层文件夹：
+交给「Daybreak Deck」的插件 zip 根目录必须直接包含 `plugin.json`，不要额外套一层文件夹：
 
 ```
 plugin.json        # 必须

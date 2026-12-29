@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 破晓工作台 —— Linux 自编译脚本（产物 DaybreakDeck 单文件可执行）
+# Daybreak Deck —— Linux 自编译脚本（产物 DaybreakDeck 单文件可执行）
 # 依赖：Python 3.10+、Node 18+、pnpm 11、zip；
 #       运行环境需系统 GTK 库（托盘/悬浮球仅 Windows 生效，Linux 为纯服务 + 浏览器访问）
 # 用法：仓库根目录执行  bash packaging/build_linux.sh

@@ -540,9 +540,9 @@ export default function AppShell() {
           >
             <Menu size={16} />
           </button>
-          <span className="app-topbar__brand" title="曦枢 Lumen">
+          <span className="app-topbar__brand" title="Daybreak Deck">
             <img className="app-topbar__logo-img" src="/logo.png" alt="" aria-hidden />
-            <span className="app-topbar__name">曦枢 Lumen</span>
+            <span className="app-topbar__name">Daybreak Deck</span>
             {version ? <span className="app-topbar__ver">v{version}</span> : null}
           </span>
         </div>
@@ -606,8 +606,8 @@ export default function AppShell() {
               <button
                 className="win-ctrl win-ctrl--close"
                 onClick={() => { void sendCommand("app.quit", {}).catch(() => {}); }}
-                title={closeToTray ? "最小化到托盘（托盘菜单可重新打开；托盘「退出」为真正退出）" : "关闭曦枢 Lumen"}
-                aria-label="关闭曦枢 Lumen"
+                title={closeToTray ? "最小化到托盘（托盘菜单可重新打开；托盘「退出」为真正退出）" : "关闭 Daybreak Deck"}
+                aria-label="关闭 Daybreak Deck"
               >
                 <X size={15} />
               </button>
@@ -686,7 +686,7 @@ export default function AppShell() {
         <div className="side-nav__scrim" onClick={() => setMobileNavOpen(false)} />
       ) : null}
 
-      {/* v2.0.20：底部状态栏已移除（「就绪 · 破晓工作台」+ 已连接徽标）——
+      {/* v2.0.20：底部状态栏已移除（「就绪 · Daybreak Deck」+ 已连接徽标）——
           连接状态移至顶栏品牌区版本号右侧；主内容区因此多出 28px 高度 */}
 
       {/* 菜单栏拖出脱离的子窗口（浮动层，纯 UI 状态；刷新全部收回栏内） */}

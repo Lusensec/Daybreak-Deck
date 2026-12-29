@@ -192,6 +192,18 @@ class InstallAssetTest(_IsolatedTestCase):
         assets = [{"name": "x-win-setup.exe", "download_url": "http://evil.com/x.exe"}]
         self.assertIsNone(us.pick_installer_asset(assets))
 
+    def test_pick_installer_asset_legacy_lumen_prefix(self):
+        """后缀通配不写死品牌前缀：v3.2.7 Lumen 时期的旧包名 Lumen-*-win-setup.exe 仍兼容。"""
+        assets = [
+            {"name": "Lumen-v3.2.7-win-x64.zip", "size": 1,
+             "download_url": "https://github.com/o/r/releases/download/v3.2.7/a.zip"},
+            {"name": "Lumen-v3.2.7-win-setup.exe", "size": 2,
+             "download_url": "https://github.com/o/r/releases/download/v3.2.7/setup.exe"},
+        ]
+        picked = us.pick_installer_asset(assets)
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["name"], "Lumen-v3.2.7-win-setup.exe")
+
     def test_pick_installer_asset_none(self):
         self.assertIsNone(us.pick_installer_asset([]))
         self.assertIsNone(us.pick_installer_asset(None))

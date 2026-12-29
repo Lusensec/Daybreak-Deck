@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.81"
+APP_VERSION = "3.2.82"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -205,8 +205,9 @@ _INSTALLER_SUFFIX = "-win-setup.exe"
 def pick_installer_asset(assets) -> dict | None:
     """从 check_update 返回的 assets 里挑出可自动安装的 Windows 安装包（纯函数，可单测）。
 
-    只认仓库自身的 `<repo-name>-vX.Y.Z-win-setup.exe`（release.yml 的命名约定），
-    避免误下 zip / 其它平台包 / 山寨名字。"""
+    按「<前缀>-vX.Y.Z-win-setup.exe」的后缀通配匹配（release.yml 的命名约定），
+    不写死品牌前缀——历史 Lumen 时期产物（Lumen-v3.2.7-win-setup.exe）与现名
+    Daybreak-Deck-* 均天然兼容，避免误下 zip / 其它平台包 / 山寨名字。"""
     for a in assets or []:
         name = str(a.get("name") or "")
         if name.lower().endswith(_INSTALLER_SUFFIX) and str(a.get("download_url") or "").startswith("https://"):
@@ -289,6 +290,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.82":
+"""
+品牌统一为 Daybreak Deck（弃用「曦枢 Lumen」）：
+1、界面 / 窗口 / 托盘 / 设置 / 关于 / 安装向导全面统一 Daybreak Deck 命名：前端品牌区、设置弹窗、关于弹窗、index.html 标题、logo 注释、主窗口标题与查找窗口句柄、托盘菜单 tooltip 与退出文案、画布 Agent 系统提示词、插件 / 技能模板文案同步
+2、打包产物更名：Lumen.spec → DaybreakDeck.spec（name DaybreakDeck）、lumen.ico → daybreak-deck.ico；安装包 AppName / 卸载项为 Daybreak Deck，exe 为 DaybreakDeck.exe，产物 Daybreak-Deck-vX.Y.Z-win-setup.exe / Daybreak-Deck-vX.Y.Z-win-x64.zip，onedir 目录 dist/DaybreakDeck
+3、安装目录全新 %LOCALAPPDATA%\\DaybreakDeck（新 AppId）：不做旧品牌目录数据迁移，升级安装不覆盖用户 config/
+4、程序内检查更新 / 下载安装包按「-win-setup.exe」后缀通配识别资产，Daybreak-Deck-* 与历史 Lumen-* 旧包名双前缀天然兼容（补 legacy 前缀回归单测）
+""",
     "v3.2.81":
 """
 知识库独立页 + 管理面板增强 + 创建即分组：
