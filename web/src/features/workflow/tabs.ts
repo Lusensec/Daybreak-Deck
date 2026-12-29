@@ -15,6 +15,8 @@ interface WorkflowTabsState {
   rename: (id: string, name: string) => void;
   close: (id: string) => void;
   setActive: (id: string) => void;
+  /** 栏内拖放重排：把 fromId 标签插到 toId 标签的位置（目标右移）；自身/不存在 no-op */
+  moveTab: (fromId: string, toId: string) => void;
 }
 
 function load(): { tabs: WorkflowTab[]; activeId: string } {
@@ -86,6 +88,19 @@ export const useWorkflowTabs = create<WorkflowTabsState>((set, get) => {
     setActive: (id) => {
       set({ activeId: id });
       persist(get().tabs, id);
+    },
+
+    moveTab: (fromId, toId) => {
+      const tabs = get().tabs;
+      const from = tabs.findIndex((t) => t.id === fromId);
+      const to = tabs.findIndex((t) => t.id === toId);
+      if (from < 0 || to < 0 || from === to) return;
+      const next = [...tabs];
+      const [moved] = next.splice(from, 1);
+      // 与动态菜单导航同款插缝：to 为移除前下标，直接在移除后的数组 to 处插入
+      next.splice(to, 0, moved);
+      set({ tabs: next });
+      persist(next, get().activeId);
     },
   };
 });

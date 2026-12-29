@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.79"
+APP_VERSION = "3.2.80"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.80":
+"""
+Agent / 工作流标签栏支持栏内拖拽重排：
+1、DetachableTab 新增 reorderable / onReorder 能力：标签可抓取光标（grab / grabbing），在栏内松手到其他标签上即按「插缝」语义把源标签插到目标位置（目标右移，自身 / 不存在 no-op），与动态菜单导航同款；拖出脱离等既有行为不变
+2、Agent 标签栏与工作流标签栏接入重排，顺序经各 store 的 moveTab 持久化；标签条默认仍不可重排（opt-in，保持各调用方现状）
+""",
     "v3.2.79":
 """
 Agent 配置页布局调整 + 工具白名单分组可折叠：

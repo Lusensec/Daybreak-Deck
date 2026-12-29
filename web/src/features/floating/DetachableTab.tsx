@@ -26,6 +26,7 @@ const KIND_LABEL: Record<"workflow" | "agent", string> = { workflow: "工作流"
  */
 export function DetachableTab({
   kind, targetId, name, active, barRef, onOpen, onClose, onDetached, status = null,
+  reorderable = false, onReorder,
 }: {
   kind: "workflow" | "agent";
   targetId: string;
@@ -38,6 +39,10 @@ export function DetachableTab({
   onDetached?: () => void;
   /** Agent 状态点（未激活且非 null 时顶替关闭按钮，不可关闭） */
   status?: DetachableTabStatus | null;
+  /** 允许栏内拖拽重排（默认 false：仅保留点击切换 / 拖出脱离） */
+  reorderable?: boolean;
+  /** 栏内松手到其它标签上：目标 key（`${kind}::${id}`），重排语义由调用方实现 */
+  onReorder?: (targetKey: string) => void;
 }) {
   const key = `${kind}::${targetId}`;
   const toast = useToast();
@@ -47,7 +52,8 @@ export function DetachableTab({
     key,
     label: name || (kind === "workflow" ? "未命名工作流" : "未命名 Agent"),
     barRef,
-    reorderable: false,
+    reorderable,
+    onInBarDrop: onReorder,
     detach: (x, y) => {
       // A1：Agent 脱离时查「空闲会话快照缓存」附加 handoff + session（与对话头部按钮路径同源），
       // 新浮窗首帧复用、不再冷加载对话；流式进行中只透传 session（冷加载 + liveRun 续接）
@@ -94,11 +100,14 @@ export function DetachableTab({
         "wf-tab wf-tab--item" +
         (active ? " is-active" : "") +
         (hoverMe ? " drop-target" : "") +
-        (detached ? " wf-tab--detached" : "")
+        (detached ? " wf-tab--detached" : "") +
+        (reorderable ? " is-reorderable" : "")
       }
       role="tab"
       aria-selected={active}
       data-detach-btn={key}
+      draggable={false}
+      onDragStart={(e) => e.preventDefault()}
       title={
         detached
           ? `${name}\n已在子窗口打开`

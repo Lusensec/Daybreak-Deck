@@ -34,6 +34,9 @@ function WorkflowTabItem({ tab, active, barRef, onOpen, onClose, onDetached }: {
       onOpen={onOpen}
       onClose={onClose}
       onDetached={onDetached}
+      reorderable
+      onReorder={(targetKey) =>
+        useWorkflowTabs.getState().moveTab(tab.id, targetKey.replace(/^workflow::/, ""))}
     />
   );
 }

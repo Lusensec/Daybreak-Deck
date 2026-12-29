@@ -40,6 +40,9 @@ function AgentTabItem({ tab, active, barRef, onOpen, onClose }: {
       status={status}
       onOpen={onOpen}
       onClose={onClose}
+      reorderable
+      onReorder={(targetKey) =>
+        useAgentTabs.getState().moveTab(tab.id, targetKey.replace(/^agent::/, ""))}
     />
   );
 }
