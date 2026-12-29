@@ -11,6 +11,7 @@ import "@xyflow/react/dist/style.css";
 import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
+import { useAnchoredPicker } from "../hooks/useAnchoredPicker";
 import { useToast } from "../components/toast";
 import { promptOpen } from "../components/PromptDialog";
 import { confirmOpen } from "../components/ConfirmDialog";
@@ -4598,26 +4599,199 @@ const AGENT_INHERIT_KEYS = [
   "tools", "knowledge", "knowledge_bases", "skills", "workspace",
 ] as const;
 
+/** Agent 绑定选择器：一级为分组列表（悬停展开组内 Agent），「未分组」兜底；
+ *  搜索框有内容时退化为扁平过滤（组名命中整组保留，否则按 Agent 名 / id 过滤）。 */
+function AgentBindingPicker({ agents, groups, boundId, onPick }: {
+  agents: Array<{ id: string; name: string; folder_id: string }>;
+  groups: Array<{ id: string; name: string; color: string }>;
+  boundId: string;
+  onPick: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  // 悬停展开延迟关闭：鼠标斜着穿到二级行时不清态，避免闪烁
+  const hoverTimer = useRef(0);
+  useDismiss(wrapRef, () => { setOpen(false); setHoverId(null); setQuery(""); }, menuRef);
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+
+  const keyword = query.trim().toLowerCase();
+  const flatMode = keyword.length > 0;
+
+  /** 一级区块：注册分组（服务端顺序）+「未分组」兜底；扁平模式下按关键词过滤 */
+  const sections = useMemo(() => {
+    const byFolder = new Map<string, typeof agents>();
+    for (const a of agents) {
+      const key = a.folder_id || "__none__";
+      const arr = byFolder.get(key);
+      if (arr) arr.push(a);
+      else byFolder.set(key, [a]);
+    }
+    const match = (a: { id: string; name: string }) =>
+      a.name.toLowerCase().includes(keyword) || a.id.toLowerCase().includes(keyword);
+    const named = groups.map((g) => {
+      const items = byFolder.get(g.id) ?? [];
+      return {
+        key: g.id, name: g.name, color: g.color, isNone: false,
+        items: flatMode ? (g.name.toLowerCase().includes(keyword) ? items : items.filter(match)) : items,
+        count: items.length,
+      };
+    });
+    const noneItems = byFolder.get("__none__") ?? [];
+    named.push({
+      key: "__none__", name: "未分组", color: "", isNone: true,
+      items: flatMode ? noneItems.filter(match) : noneItems,
+      count: noneItems.length,
+    });
+    return named;
+  }, [agents, groups, keyword, flatMode]);
+
+  const boundName = boundId ? agents.find((a) => a.id === boundId)?.name ?? "" : "";
+  const estH = 46 + 34 + Math.min(agents.length * 30 + (flatMode ? 0 : 46 * groups.length) + 40, 300);
+  const pos = useAnchoredPicker(open, btnRef, menuRef, 320, estH);
+
+  function enterHover(key: string) {
+    window.clearTimeout(hoverTimer.current);
+    setHoverId(key);
+  }
+  function leaveHover() {
+    hoverTimer.current = window.setTimeout(() => setHoverId(null), 150);
+  }
+  function pick(id: string) {
+    onPick(id);
+    setOpen(false);
+    setHoverId(null);
+    setQuery("");
+  }
+
+  const visibleSections = flatMode
+    ? sections.filter((s) => s.items.length > 0)
+    : sections.filter((s) => !s.isNone || s.count > 0 || groups.length === 0);
+
+  return (
+    <div className="wf-abp" ref={wrapRef}>
+      <button
+        ref={btnRef}
+        type="button"
+        className="wf-input wf-input--sm wf-abp__btn"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="wf-abp__label" title={boundName || undefined}>
+          {boundName || "不绑定（使用节点自己的配置）"}
+        </span>
+        <ChevronDown size={12} className="wf-abp__chev" />
+      </button>
+      {open ? createPortal(
+        <div ref={menuRef} className="wf-agent-picker" style={{ left: pos.left, top: pos.top }}>
+          <div className="wf-agent-picker__head">
+            <Search size={12} />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                if (e.target.value.trim()) setHoverId(null);
+              }}
+              placeholder="搜索 Agent 名称或分组"
+              spellCheck={false}
+            />
+          </div>
+          <div className="wf-agent-picker__list">
+            <button
+              type="button"
+              className={"wf-agent-picker__tool wf-abp__row" + (boundId === "" ? " is-selected" : "")}
+              onClick={() => pick("")}
+            >
+              <span className="wf-agent-picker__check">{boundId === "" ? <Check size={11} /> : null}</span>
+              <span className="wf-agent-picker__name">不绑定（使用节点自己的配置）</span>
+            </button>
+            {agents.length === 0 ? (
+              <div className="wf-agent-tools__empty">暂无全局 Agent，请先在顶部「Agent」菜单创建</div>
+            ) : null}
+            {visibleSections.map((s) => {
+              const showGroupRow = !flatMode;
+              const expanded = flatMode || hoverId === s.key;
+              return (
+                <div
+                  key={s.key}
+                  className="wf-abp__sec"
+                  onMouseEnter={showGroupRow ? () => enterHover(s.key) : undefined}
+                  onMouseLeave={showGroupRow ? leaveHover : undefined}
+                >
+                  {showGroupRow ? (
+                    <div className="wf-abp__group">
+                      <span
+                        className="wf-abp__cube"
+                        style={{ background: s.color || "var(--accent, #4f46e5)" }}
+                      />
+                      <span className="wf-abp__gname" title={s.name}>{s.name}</span>
+                      <span className="wf-abp__gcount">{s.count}</span>
+                      <ChevronRight size={11} className={"wf-abp__gchev" + (expanded ? " is-open" : "")} />
+                    </div>
+                  ) : null}
+                  {expanded ? s.items.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={"wf-agent-picker__tool wf-abp__row" + (boundId === a.id ? " is-selected" : "")}
+                      title={a.name}
+                      onClick={() => pick(a.id)}
+                    >
+                      <span className="wf-agent-picker__check">{boundId === a.id ? <Check size={11} /> : null}</span>
+                      <span className="wf-agent-picker__name">{a.name}</span>
+                    </button>
+                  )) : null}
+                </div>
+              );
+            })}
+            {boundId && !agents.some((a) => a.id === boundId) ? (
+              <button type="button" className="wf-agent-picker__tool wf-abp__row is-missing" disabled>
+                <span className="wf-agent-picker__check" />
+                <span className="wf-agent-picker__name">已失效的 Agent（{boundId}），重选后恢复配置</span>
+              </button>
+            ) : null}
+          </div>
+        </div>,
+        document.body,
+      ) : null}
+    </div>
+  );
+}
+
 function AgentForm({ data, onChange }: {
   data: Record<string, unknown>;
   onChange: (patch: Record<string, unknown>) => void;
 }) {
   const toast = useToast();
   // 全局 Agent 定义：节点可绑定后全量继承，解绑时恢复绑定前的节点配置
-  const [agentProfiles, setAgentProfiles] = useState<Array<{ id: string; name: string }>>([]);
+  const [agentProfiles, setAgentProfiles] = useState<Array<{ id: string; name: string; folder_id: string }>>([]);
+  /** 全局 Agent 分组注册表（agent.group.list）：绑定选择器的一级列表 */
+  const [agentGroups, setAgentGroups] = useState<Array<{ id: string; name: string; color: string }>>([]);
   const [agentListError, setAgentListError] = useState("");
   useEffect(() => {
     let canceled = false;
     void (async () => {
       try {
-        const r = await sendCommand("agent.list", {});
+        const [r, gr] = await Promise.all([
+          sendCommand("agent.list", {}),
+          sendCommand("agent.group.list", {}),
+        ]);
         if (canceled) return;
         setAgentProfiles((Array.isArray(r.agents) ? r.agents : [])
           .map((raw) => {
             const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-            return { id: str(item.id), name: str(item.name) || "未命名 Agent" };
+            return { id: str(item.id), name: str(item.name) || "未命名 Agent", folder_id: str(item.folder_id) };
           })
           .filter((item) => item.id));
+        setAgentGroups((Array.isArray(gr.groups) ? gr.groups : [])
+          .map((raw) => {
+            const g = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+            return { id: str(g.id), name: str(g.name), color: str(g.color) };
+          })
+          .filter((g) => g.id));
       } catch (e) {
         if (!canceled) setAgentListError(`读取 Agent 列表失败：${errText(e)}`);
       }
@@ -4642,19 +4816,12 @@ function AgentForm({ data, onChange }: {
       <div className="wf-ai-section__head">Agent 定义</div>
       <div className="wf-ai-rows">
         <AiRow name="agent_id" label="绑定" type="string">
-          <select
-            className="wf-input wf-input--sm"
-            value={boundAgentId}
-            onChange={(e) => bindAgent(e.target.value)}
-          >
-            <option value="">不绑定（使用节点自己的配置）</option>
-            {agentProfiles.map((item) => (
-              <option key={item.id} value={item.id}>{item.name}</option>
-            ))}
-            {boundAgentId && !agentProfiles.some((item) => item.id === boundAgentId) ? (
-              <option value={boundAgentId}>已失效的 Agent（{boundAgentId}）</option>
-            ) : null}
-          </select>
+          <AgentBindingPicker
+            agents={agentProfiles}
+            groups={agentGroups}
+            boundId={boundAgentId}
+            onPick={(id) => bindAgent(id)}
+          />
         </AiRow>
         {boundAgentId ? (
           <div className="wf-field__hint">

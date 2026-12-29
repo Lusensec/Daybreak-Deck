@@ -1473,7 +1473,8 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   inset: 0;
   border: 1.5px dashed var(--color-border-strong, rgba(0, 0, 0, 0.28));
   border-radius: var(--radius-lg, 8px);
-  background: color-mix(in srgb, var(--color-surface) 24%, transparent);
+  /* 不透明 surface：浅色下纯白面板衬在 #f5f5f5 画布上清晰可辨，深色下为 #292929 抬升面板 */
+  background: var(--color-surface);
   pointer-events: auto;
 }
 .wf-group__label {
@@ -3409,6 +3410,68 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   font-size: 11px;
   color: var(--muted);
 }
+
+/* ---- Agent 节点绑定选择器：分组 → 组内 Agent 两级（悬停展开） ---- */
+.wf-abp__btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-abp__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-abp__chev { flex: 0 0 auto; color: var(--muted); }
+/* 只选两列（勾选 + 名称），第三列描述区收起 */
+.wf-abp__row { grid-template-columns: 14px minmax(0, 1fr); }
+.wf-abp__row.is-missing { opacity: 0.55; cursor: not-allowed; }
+.wf-abp__row.is-missing .wf-agent-picker__name { color: var(--muted); }
+.wf-abp__sec { display: flex; flex-direction: column; gap: 2px; }
+.wf-abp__sec + .wf-abp__sec { margin-top: 4px; }
+.wf-abp__group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  cursor: default;
+  user-select: none;
+}
+.wf-abp__group:hover { background: var(--entry-bg); }
+.wf-abp__cube {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  box-shadow: var(--shadow-2);
+}
+.wf-abp__gname {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text);
+}
+.wf-abp__gcount {
+  flex: 0 0 auto;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+.wf-abp__gchev { flex: 0 0 auto; color: var(--muted); transition: transform 0.15s; }
+.wf-abp__gchev.is-open { transform: rotate(90deg); }
 
 /* Agent 节点：MCP 与知识库 */
 .wf-agent-tools__plugin-name { display: flex; align-items: center; gap: 6px; }
