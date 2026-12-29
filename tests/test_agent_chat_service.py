@@ -1596,3 +1596,87 @@ def test_agent_service_ask_user_fallback_observation():
         entry, {"prompt": "hi"}, 10, None, Path("/tmp"))
     assert "error" in result
     assert "无法与用户交互" in result["error"]
+
+# ---------------------------------------------------------------- 无人值守 / agentref 过滤 / 外部取消
+def test_chat_unattended_omits_ask_user(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+
+    result = agent_chat_service.chat(
+        profile["id"], "hello",
+        options={"mode": "auto", "unattended": True})
+    assert result["reply"] == "收到"
+    tools = calls[0]["data"]["tools"]
+    assert "builtin:ask_user" not in tools
+    assert "builtin:save_memory" in tools
+
+
+def test_chat_unattended_defaults_false(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+
+    agent_chat_service.chat(profile["id"], "hello")
+    assert "builtin:ask_user" in calls[0]["data"]["tools"]
+
+
+def test_normalize_options_unattended():
+    assert agent_chat_service._normalize_options(None)["unattended"] is False
+    assert (agent_chat_service._normalize_options(
+        {"unattended": "1"})["unattended"] is True)
+    assert agent_chat_service._normalize_options({})["unattended"] is False
+
+
+def test_filter_tools_readonly_removes_agentref():
+    kept = agent_chat_service._filter_tools(
+        ["agentref:writer", "builtin:read_file", "builtin:list_files"], True)
+    assert "agentref:writer" not in kept
+    assert kept == ["builtin:read_file", "builtin:list_files"]
+    assert agent_chat_service._filter_tools(
+        ["agentref:writer", "builtin:read_file"], False) == [
+            "agentref:writer", "builtin:read_file"]
+
+
+def test_chat_unattended_filters_agentref_tools(profile, monkeypatch):
+    agent_profile_service.save_agent(
+        {**profile, "tools": ["agentref:writer", "builtin:list_files"]})
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+
+    result = agent_chat_service.chat(
+        profile["id"], "hi",
+        options={"readonly": True, "unattended": True})
+    assert result["reply"] == "收到"
+    assert "agentref:writer" not in calls[0]["data"]["tools"]
+    assert "builtin:list_files" in calls[0]["data"]["tools"]
+
+
+def test_chat_external_cancel_event_registered(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    external = threading.Event()
+
+    result = agent_chat_service.chat(
+        profile["id"], "hi", request_id="req-ext-cancel",
+        cancel_event=external)
+    assert result["reply"] == "收到"
+    # 外部取消事件被 run_agent 直接复用；运行结束后 _inflight 已清理
+    assert calls[0]["cancel_event"] is external
+    with agent_chat_service._inflight_lock:
+        assert "req-ext-cancel" not in agent_chat_service._inflight
+
+
+def test_chat_runs_agent_with_sink(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    sink_events: list = []
+
+    def sink(event_name, payload):
+        sink_events.append((event_name, payload))
+
+    result = agent_chat_service.chat(profile["id"], "hi", event_sink=sink)
+    assert result["reply"] == "收到"
+    assert calls[0]["agent_chat_sink"] is sink
+    assert "done" in [name for name, _ in sink_events]
+    assert all(
+        isinstance(payload, dict) and payload["request_id"] for _, payload
+        in sink_events)

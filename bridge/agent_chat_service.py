@@ -494,7 +494,8 @@ def auto_title_session(agent_id: str, session_id: str = "") -> dict:
 # ---------------------------------------------------------------- 选项与附件
 def _normalize_options(raw) -> dict:
     if raw is None:
-        return {"mode": "manual", "readonly": False, "reasoning_effort": "", "model": ""}
+        return {"mode": "manual", "readonly": False, "reasoning_effort": "",
+                "model": "", "unattended": False}
     if not isinstance(raw, dict):
         raise AgentChatError("AGENT_CHAT_OPTION_INVALID", "options 必须是对象")
     # 旧客户端只传 readonly：False 时保持旧的直接执行语义；新客户端显式传 mode。
@@ -521,6 +522,7 @@ def _normalize_options(raw) -> dict:
     return {
         "mode": mode, "readonly": readonly,
         "reasoning_effort": effort, "model": model_override,
+        "unattended": bool(raw.get("unattended")),
     }
 
 
@@ -570,7 +572,11 @@ def _prepare_attachments(raw) -> list:
 def _filter_tools(tools: list, readonly: bool) -> list:
     if not readonly:
         return list(tools)
-    return [token for token in tools if token not in _READONLY_BLOCKED_TOOLS]
+    return [
+        token for token in tools
+        if token not in _READONLY_BLOCKED_TOOLS
+        and not token.strip().startswith("agentref:")
+    ]
 
 
 # ---------------------------------------------------------------- 调试上下文
@@ -734,7 +740,7 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                options: dict | None = None, attachments: list | None = None,
                context: dict | None = None, skills: list | None = None,
                context_files: list | None = None, request_id: str = "",
-               event_sink=None) -> dict:
+               event_sink=None, cancel_event: threading.Event | None = None) -> dict:
     """执行一轮全局 Agent 对话，并把 user/assistant 文本追加到持久会话。
 
     单轮执行体（不含会话排队/接力）；排队语义由 chat() / enqueue() / _relay_queue() 承担。
@@ -837,12 +843,15 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     # ask_user 工具：全局 Agent 恒可用（非 readonly 时），不进审批列表（反问本身即用户交互）
     if not opts["readonly"]:
         data["tools"].append("builtin:save_memory")
-        data["tools"].append("builtin:ask_user")
+        # 无人值守（如被父 Agent 作为子 Agent 调用）不提供反问工具，避免阻塞等待用户
+        if not opts["unattended"]:
+            data["tools"].append("builtin:ask_user")
         data["memory_agent_id"] = aid
     timeout = float(profile.get("timeout") or _DEFAULT_TIMEOUT)
     rid = str(request_id or uuid.uuid4().hex)
-    # 取消通道：登记进行中请求，前端「停止」按钮经 cancel() 置位事件
-    cancel_event = threading.Event()
+    # 取消通道：登记进行中请求，前端「停止」按钮经 cancel() 置位事件；
+    # 外部传入 cancel_event（父运行取消事件）时直接复用，实现父取消联动子运行
+    cancel_event = cancel_event if cancel_event is not None else threading.Event()
     with _inflight_lock:
         _inflight[rid] = {"cancel_event": cancel_event, "agent_id": aid, "session_id": sid}
     delta_buffer: dict[int, list[str]] = {}
@@ -1313,6 +1322,7 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             event_fn=_on_agent_event if event_sink is not None else None,
             before_tool=_approve_tool,
             cancel_event=cancel_event,
+            agent_chat_sink=event_sink,
         )
         _flush_deltas(force=True)
     except agent_service.AgentError as e:
@@ -1477,7 +1487,7 @@ def chat(agent_id: str, message: str, session_id: str = "",
          options: dict | None = None, attachments: list | None = None,
          context: dict | None = None, skills: list | None = None,
          context_files: list | None = None, request_id: str = "",
-         event_sink=None) -> dict:
+         event_sink=None, cancel_event: threading.Event | None = None) -> dict:
     """执行一轮全局 Agent 对话（会话级串行门 + 队列自动接力）。
 
     同一会话已有运行中任务时抛 AGENT_CHAT_SESSION_BUSY：并发发送请改用
@@ -1498,7 +1508,8 @@ def chat(agent_id: str, message: str, session_id: str = "",
         _busy_sessions[key] = rid
     try:
         result = _chat_turn(agent_id, message, session_id, options, attachments,
-                            context, skills, context_files, rid, event_sink)
+                            context, skills, context_files, rid, event_sink,
+                            cancel_event=cancel_event)
         _relay_queue(key, event_sink)
         return result
     finally:

@@ -2019,6 +2019,9 @@ export function AgentDetailPage() {
   const subagentsLoading = useSubagentStore((s) => s.loading);
   const subagentsLoaded = useSubagentStore((s) => s.loaded);
   const loadSubagents = useSubagentStore((s) => s.load);
+  // 全局 Agent 引用（agentref:）：选已有全局 Agent 作为子 Agent，以其自身会话/工作区执行
+  const [globalAgents, setGlobalAgents] = useState<Array<{ id: string; name?: string; description?: string }>>([]);
+  const [globalAgentsLoaded, setGlobalAgentsLoaded] = useState(false);
   // 「管理」按钮统一进工作台设置对应标签页
   const openSettingsModal = useSettingsModal((s) => s.openModal);
   // 插件工具参数覆盖的展开状态（token -> open）
@@ -2033,6 +2036,27 @@ export function AgentDetailPage() {
     void loadMcp();
     void loadSubagents();
   }, [loadSkills, loadKb, loadPlugins, loadMcp, loadSubagents]);
+
+  // 全局 Agent 候选列表：挂载时后台加载一次；失败静默（chips 降级显示 id）
+  useEffect(() => {
+    let alive = true;
+    sendCommand("agent.list", {})
+      .then((r) => {
+        if (!alive) return;
+        const list = Array.isArray(r.agents) ? r.agents : [];
+        const agents: Array<{ id: string; name?: string; description?: string }> = [];
+        for (const raw of list) {
+          const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+          const id = String(item.id ?? "");
+          if (!id) continue;
+          agents.push({ id, name: String(item.name ?? ""), description: String(item.description ?? "") });
+        }
+        setGlobalAgents(agents);
+      })
+      .catch(() => { /* 静默：候选列表为空时按降级态展示 */ })
+      .finally(() => { if (alive) setGlobalAgentsLoaded(true); });
+    return () => { alive = false; };
+  }, []);
 
   // ---- / 选技能、@ 选工作区文件/文件夹：菜单过滤 + 惰性拉取 + 选中/移除 ----
   // 技能菜单只展示本 Agent 已挂载的 Skill（与上方 Skill 区勾选保持一致）；
@@ -4031,6 +4055,11 @@ export function AgentDetailPage() {
   const selectedSubagentIds = new Set(
     subagentTokens.map((t) => t.slice("subagent:".length)).filter(Boolean),
   );
+  // 全局 Agent 引用：agentref:<id> 把已有全局 Agent 作为子 Agent（独立会话/工作区）
+  const agentRefTokens = doc.tools.filter((t) => t.startsWith("agentref:"));
+  const selectedAgentRefIds = new Set(
+    agentRefTokens.map((t) => t.slice("agentref:".length)).filter(Boolean),
+  );
   // ---- + 菜单：搜索过滤（功能 / 已挂载技能 / MCP 服务 / 知识库） ----
   const plusQ = plusQuery.trim().toLowerCase();
   const plusMatch = (...fields: Array<string | undefined>) =>
@@ -4715,16 +4744,20 @@ export function AgentDetailPage() {
             </div>
           </section>
 
-          {/* 子 Agent：主 Agent 通过工具委派任务，结果只回传摘要 */}
+          {/* 子 Agent / 全局 Agent 引用：主 Agent 通过工具委派任务，结果只回传摘要 */}
           <section className="wf-ai-section">
             <div className="wf-agent-tools__head">
-              <div className="wf-ai-section__head">子 Agent · 已选 {selectedSubagentIds.size}</div>
+              <div className="wf-ai-section__head">子 Agent · 已选 {selectedSubagentIds.size + selectedAgentRefIds.size}</div>
               <div className="wf-agent-tools__headactions">
                 <AgentSubagentPicker
                   subagents={subagents}
                   selected={selectedSubagentIds}
                   loading={subagentsLoading}
                   onToggle={(id, checked) => toggleTool(`subagent:${id}`, checked)}
+                  agents={globalAgents}
+                  selectedAgents={selectedAgentRefIds}
+                  onToggleAgent={(id, checked) => toggleTool(`agentref:${id}`, checked)}
+                  excludeAgentId={doc.id}
                 />
                 <button
                   type="button"
@@ -4738,38 +4771,71 @@ export function AgentDetailPage() {
             </div>
             <div className="wf-field__hint">
               在「管理」中维护子 Agent 后选择启用；Agent 通过工具把任务委派给子 Agent，结果只回传摘要。子 Agent 默认继承主 Agent 的工具（不包含其他子 Agent）。
+              也可勾选「全局 Agent」作为子 Agent：以该 Agent 的独立会话与工作区执行，对话记录进入其历史会话，超时按其档案 timeout，全自动执行（不弹审批 / 反问）。
             </div>
             <div className="wf-agent-tools">
-              {selectedSubagentIds.size === 0 ? (
+              {selectedSubagentIds.size + selectedAgentRefIds.size === 0 ? (
                 <div className="wf-agent-tools__empty">尚未添加子 Agent</div>
-              ) : [...selectedSubagentIds].map((id) => {
-                  const config = subagents.find((s) => s.id === id);
-                  const missing = subagentsLoaded && !config;
-                  return (
-                    <div
-                      key={id}
-                      className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
-                      title={id}
-                    >
-                      <span className="wf-agent-tool__name">
-                        {config ? config.name : `子 Agent 已失效（${id}）`}
-                      </span>
-                      <span className="wf-agent-tool__desc">
-                        {missing
-                          ? "请到「管理」中重新创建或移除"
-                          : (config?.description || config?.model || id)}
-                      </span>
-                      <button
-                        type="button"
-                        className="wf-agent-tool__del"
-                        title="移除"
-                        onClick={() => toggleTool(`subagent:${id}`, false)}
+              ) : (
+                <>
+                  {[...selectedSubagentIds].map((id) => {
+                    const config = subagents.find((s) => s.id === id);
+                    const missing = subagentsLoaded && !config;
+                    return (
+                      <div
+                        key={id}
+                        className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
+                        title={id}
                       >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  );
-                })}
+                        <span className="wf-agent-tool__name">
+                          {config ? config.name : `子 Agent 已失效（${id}）`}
+                        </span>
+                        <span className="wf-agent-tool__desc">
+                          {missing
+                            ? "请到「管理」中重新创建或移除"
+                            : (config?.description || config?.model || id)}
+                        </span>
+                        <button
+                          type="button"
+                          className="wf-agent-tool__del"
+                          title="移除"
+                          onClick={() => toggleTool(`subagent:${id}`, false)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {[...selectedAgentRefIds].map((aid) => {
+                    const refAgent = globalAgents.find((a) => a.id === aid);
+                    const missing = globalAgentsLoaded && !refAgent;
+                    return (
+                      <div
+                        key={aid}
+                        className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
+                        title={aid}
+                      >
+                        <span className="wf-agent-tool__name">
+                          {refAgent?.name ? `${refAgent.name}（全局 Agent）` : `全局 Agent 已失效（${aid}）`}
+                        </span>
+                        <span className="wf-agent-tool__desc">
+                          {missing
+                            ? "该全局 Agent 已不存在，请移除或重新选择"
+                            : (refAgent?.description || "全局 Agent · 独立会话与工作区")}
+                        </span>
+                        <button
+                          type="button"
+                          className="wf-agent-tool__del"
+                          title="移除"
+                          onClick={() => toggleTool(`agentref:${aid}`, false)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
           </section>
 

@@ -916,6 +916,34 @@ def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
                 "subagent_id": subagent_id,
                 "config": config,
             })
+        elif text.startswith("agentref:"):
+            ref_id = text.split(":", 1)[1].strip()
+            if not ref_id:
+                raise AgentError(
+                    "NODE_AGENT_TOOL_INVALID",
+                    f"全局 Agent 引用格式错误：{text}（应为 agentref:<id>）")
+            from . import agent_profile_service
+            try:
+                doc = agent_profile_service.get_agent(ref_id)
+            except agent_profile_service.AgentProfileError:
+                warnings.append(f"全局 Agent {ref_id} 不存在，已跳过")
+                continue
+            name = _unique_tool_name(f"subagent_{ref_id}", used)
+            desc = str(doc.get("description") or doc.get("name") or ref_id)
+            entries.append({
+                "name": name,
+                "schema": _subagent_schema(name, {
+                    "description": f"{desc}（全局 Agent：独立会话与工作区，全自动执行）",
+                }),
+                "kind": "subagent",
+                "subagent_id": ref_id,
+                "agent_ref": True,
+                "config": {
+                    "id": ref_id,
+                    "name": str(doc.get("name") or ref_id),
+                    "description": desc,
+                },
+            })
         elif text.startswith("computer:"):
             computer_name = text.split(":", 1)[1].strip()
             if computer_name not in _COMPUTER_TOOLS:
@@ -940,7 +968,8 @@ def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
             raise AgentError(
                 "NODE_AGENT_TOOL_INVALID",
                 f"工具格式错误：{text}（应为 builtin:<name>、plugin:<id>:<tool>、"
-                f"browser:<name>、mcp:<server>:<tool>、computer:<name> 或 subagent:<id>）")
+                f"browser:<name>、mcp:<server>:<tool>、computer:<name>、"
+                f"subagent:<id> 或 agentref:<id>）")
     sources = _knowledge_paths(knowledge_paths)
     if sources:
         name = _unique_tool_name("knowledge_search", used)
@@ -2483,7 +2512,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
               mcp_factory=None, depth: int = 0, stack: tuple = (),
               subagent_runner=None, log_path=None, event_fn=None,
               logger=None, history=None, return_messages: bool = False,
-              attachments=None, stream: bool = False, before_tool=None) -> dict:
+              attachments=None, stream: bool = False, before_tool=None,
+              agent_chat_sink=None) -> dict:
     """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。
 
     history：上一轮对话的 [{role: user|assistant, content: str}]，插在系统提示词
@@ -2665,6 +2695,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 cfg = entry.get("config") or {}
                 desc = str(cfg.get("description") or cfg.get("name")
                            or entry["subagent_id"]).strip()
+                if entry.get("agent_ref") and "（全局 Agent）" not in desc:
+                    desc = f"{desc}（全局 Agent）"
                 lines.append(f"- {entry['name']}：{desc}")
             _append_system(
                 "可把可独立完成的子任务交给以下子 Agent（调用对应工具，并在 task "
@@ -2681,6 +2713,42 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 raise RuntimeError("子 Agent 调用缺少 task 参数")
             if subagent_runner is not None:
                 return subagent_runner(entry, args, tool_timeout)
+            # 全局 Agent 引用：以独立会话/独立工作区执行，不使用一次性子 Agent 逻辑
+            if entry.get("agent_ref"):
+                ref_id = str(entry.get("subagent_id") or "")
+                child_depth = int(depth) + 1
+                if child_depth > _MAX_SUBAGENT_DEPTH:
+                    raise RuntimeError(f"子 Agent 嵌套深度超过上限 {_MAX_SUBAGENT_DEPTH}")
+                ref_key = f"agentref:{ref_id}"
+                if ref_id == agent_id or ref_key in stack:
+                    raise RuntimeError(f"检测到子 Agent 循环调用：{ref_id}")
+                from . import agent_chat_service
+                try:
+                    result = agent_chat_service.chat(
+                        ref_id, task, session_id="",
+                        options={"mode": "auto", "unattended": True},
+                        cancel_event=cancel_event,
+                        event_sink=agent_chat_sink,
+                    )
+                except agent_chat_service.AgentChatError as e:
+                    if e.code == "NODE_CANCELLED":
+                        raise AgentError(
+                            "NODE_CANCELLED", e.message or "全局 Agent 已取消") from None
+                    raise RuntimeError(
+                        e.message or str(e) or "全局 Agent 执行失败") from None
+                if result.get("cancelled"):
+                    raise AgentError("NODE_CANCELLED", "全局 Agent 已取消")
+                return {
+                    "content": str(result.get("reply") or ""),
+                    "model": str(result.get("model") or ""),
+                    "steps_count": len(result.get("steps") or []),
+                    "truncated": bool(result.get("truncated")),
+                    "usage": (result.get("usage")
+                              if isinstance(result.get("usage"), dict) else {}),
+                    "warnings": list(result.get("warnings") or []),
+                    "agent_id": ref_id,
+                    "session_id": str(result.get("session_id") or ""),
+                }
             child_depth = int(depth) + 1
             if child_depth > _MAX_SUBAGENT_DEPTH:
                 raise RuntimeError(f"子 Agent 嵌套深度超过上限 {_MAX_SUBAGENT_DEPTH}")
@@ -2711,7 +2779,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                 child_tools = [
                     str(token) for token in (data.get("tools") or [])
                     if isinstance(token, str) and token.strip()
-                    and not token.strip().startswith("subagent:")]
+                    and not token.strip().startswith("subagent:")
+                    and not token.strip().startswith("agentref:")]
 
             child_knowledge = (list(config.get("knowledge") or [])
                                or list(data.get("knowledge") or []))
@@ -2769,6 +2838,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                     subagent_runner=subagent_runner,
                     event_fn=event_fn,
                     logger=logger,
+                    agent_chat_sink=agent_chat_sink,
                 )
             except AgentError as e:
                 # 取消必须向上传播，其余子 Agent 错误转成工具 observation

@@ -3369,6 +3369,12 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   overscroll-behavior: contain;
   padding-top: 4px;
 }
+.wf-agent-picker__group {
+  padding: 4px 7px 2px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
 .wf-agent-picker__group + .wf-agent-picker__group { margin-top: 4px; }
 .wf-agent-picker__plugin {
   padding: 4px 7px 2px;

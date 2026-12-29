@@ -1396,12 +1396,20 @@ export function AgentMcpPicker({ servers, selected, loading, toolsLoading, onTog
   );
 }
 
-/** 子 Agent 选择器：从全局子 Agent 库多选 */
-export function AgentSubagentPicker({ subagents, selected, loading, onToggle }: {
+/** 全局 Agent 引用条目（agentref: 选择器用） */
+export type AgentRefEntry = { id: string; name?: string; description?: string };
+
+/** 子 Agent 选择器：从全局子 Agent 库多选；传入 agents 时同时提供全局 Agent 引用分组 */
+export function AgentSubagentPicker({ subagents, selected, loading, onToggle,
+  agents, selectedAgents, onToggleAgent, excludeAgentId }: {
   subagents: SubagentConfig[];
   selected: Set<string>;
   loading: boolean;
   onToggle: (id: string, checked: boolean) => void;
+  agents?: AgentRefEntry[];
+  selectedAgents?: Set<string>;
+  onToggleAgent?: (id: string, checked: boolean) => void;
+  excludeAgentId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -1410,15 +1418,42 @@ export function AgentSubagentPicker({ subagents, selected, loading, onToggle }: 
   const menuRef = useRef<HTMLDivElement | null>(null);
   useDismiss(wrapRef, () => setOpen(false), menuRef);
 
+  const globalOn = agents !== undefined;
   const keyword = query.trim().toLowerCase();
-  const list = subagents.filter((item) => {
-    if (!keyword) return true;
-    return [item.name, item.id, item.description]
-      .filter(Boolean).join(" ").toLowerCase().includes(keyword);
-  });
+  const match = (name: string, id: string, description: string) =>
+    !keyword || [name, id, description].filter(Boolean)
+      .join(" ").toLowerCase().includes(keyword);
+  const list = subagents.filter((item) => match(item.name, item.id, item.description));
+  const globalList = globalOn
+    ? (agents as AgentRefEntry[]).filter(
+      (item) => item.id !== excludeAgentId
+        && match(item.name || "", item.id, item.description || ""))
+    : [];
   // 估算高度仅作首帧兜底（hook 内 ResizeObserver 实测接管）
-  const estH = 46 + Math.min(Math.max(list.length, 1) * 42, 300);
+  const estH = 46 + Math.min(
+    Math.max(list.length + (globalOn ? globalList.length + 4 : 0), 1) * 42,
+    340,
+  );
   const pos = useAnchoredPicker(open, btnRef, menuRef, 320, estH);
+
+  const agentRow = (
+    key: string, name: string, description: string, active: boolean,
+    onClick: () => void, title: string,
+  ) => (
+    <button
+      key={key}
+      type="button"
+      className={"wf-agent-picker__tool" + (active ? " is-selected" : "")}
+      title={title}
+      onClick={onClick}
+    >
+      <span className="wf-agent-picker__check">
+        {active ? <Check size={11} /> : null}
+      </span>
+      <span className="wf-agent-picker__name">{name}</span>
+      <span className="wf-agent-picker__desc">{description}</span>
+    </button>
+  );
 
   return (
     <div className="wf-agent-tools__pickerwrap" ref={wrapRef}>
@@ -1440,39 +1475,44 @@ export function AgentSubagentPicker({ subagents, selected, loading, onToggle }: 
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索子 Agent"
+              placeholder={globalOn ? "搜索子 Agent / 全局 Agent" : "搜索子 Agent"}
               spellCheck={false}
             />
           </div>
           <div className="wf-agent-picker__list">
             {loading ? (
               <div className="wf-agent-tools__empty">正在读取子 Agent…</div>
-            ) : list.length === 0 ? (
-              <div className="wf-agent-tools__empty">
-                {subagents.length === 0
-                  ? "暂无子 Agent，请先点击「管理」添加"
-                  : "没有匹配的子 Agent"}
-              </div>
-            ) : list.map((item) => {
-              const active = selected.has(item.id);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={"wf-agent-picker__tool" + (active ? " is-selected" : "")}
-                  title={item.description || item.name}
-                  onClick={() => onToggle(item.id, !active)}
-                >
-                  <span className="wf-agent-picker__check">
-                    {active ? <Check size={11} /> : null}
-                  </span>
-                  <span className="wf-agent-picker__name">{item.name}</span>
-                  <span className="wf-agent-picker__desc">
-                    {item.description || item.model || item.id}
-                  </span>
-                </button>
-              );
-            })}
+            ) : (
+              <>
+                {globalOn ? <div className="wf-agent-picker__group">子 Agent 库</div> : null}
+                {list.length === 0 ? (
+                  <div className="wf-agent-tools__empty">
+                    {subagents.length === 0
+                      ? "暂无子 Agent，请先点击「管理」添加"
+                      : "没有匹配的子 Agent"}
+                  </div>
+                ) : list.map((item) => agentRow(
+                  `subagent-${item.id}`, item.name,
+                  item.description || item.model || item.id,
+                  selected.has(item.id),
+                  () => onToggle(item.id, !selected.has(item.id)),
+                  item.description || item.name,
+                ))}
+                {globalOn ? <div className="wf-agent-picker__group">全局 Agent（独立会话/工作区）</div> : null}
+                {globalOn && globalList.length === 0 ? (
+                  <div className="wf-agent-tools__empty">
+                    {keyword ? "没有匹配的全局 Agent" : "暂无可选全局 Agent"}
+                  </div>
+                ) : null}
+                {globalOn ? globalList.map((item) => agentRow(
+                  `agentref-${item.id}`, item.name || item.id,
+                  item.description || "全局 Agent · 独立会话与工作区",
+                  (selectedAgents as Set<string>).has(item.id),
+                  () => onToggleAgent?.(item.id, !(selectedAgents as Set<string>).has(item.id)),
+                  item.description || item.name || item.id,
+                )) : null}
+              </>
+            )}
           </div>
         </div>,
         document.body,

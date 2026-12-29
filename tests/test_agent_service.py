@@ -29,6 +29,8 @@ from bridge import llm_service  # noqa: E402
 from bridge import mcp_client  # noqa: E402
 from bridge import plugin_service  # noqa: E402
 from bridge import skill_service  # noqa: E402
+from bridge import agent_chat_service  # noqa: E402
+from bridge import agent_profile_service  # noqa: E402
 from bridge import subagent_service  # noqa: E402
 from bridge import workflow_service as ws  # noqa: E402
 
@@ -2195,3 +2197,271 @@ def test_browser_wait_exempt_from_repeat_detection():
     assert out["content"] == "确认完成"
     assert len([s for s in out["steps"] if s["type"] == "tool"]) == 8
 
+
+
+# ---------------------------------------------------------------- agentref: 全局 Agent 引用
+def _agentref_get_agent(aid: str) -> dict:
+    if aid == "writer":
+        return {"id": "writer", "name": "写作 Agent", "description": "负责写文档"}
+    raise agent_profile_service.AgentProfileError(
+        "AGENT_NOT_FOUND", f"Agent 不存在：{aid}")
+
+
+def test_build_tools_agentref_entry(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    warnings: list = []
+    entries = agent_service._build_tools(
+        ["agentref:writer", "agentref:ghost"], warnings=warnings)
+    entry = entries[0]
+    assert entry["kind"] == "subagent"
+    assert entry["agent_ref"] is True
+    assert entry["subagent_id"] == "writer"
+    assert entry["config"]["id"] == "writer"
+    fn = entry["schema"]["function"]
+    assert fn["name"] == "subagent_writer"
+    assert "负责写文档" in fn["description"]
+    assert "全局 Agent" in fn["description"]
+    assert list(fn["parameters"]["properties"]) == ["task"]
+    assert fn["parameters"]["required"] == ["task"]
+    assert any("ghost" in text for text in warnings)
+
+
+def test_build_tools_agentref_empty_id(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    with pytest.raises(agent_service.AgentError) as ei:
+        agent_service._build_tools(["agentref:  "])
+    assert ei.value.code == "NODE_AGENT_TOOL_INVALID"
+
+
+def test_build_tools_unknown_format_mentions_agentref(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    with pytest.raises(agent_service.AgentError) as ei:
+        agent_service._build_tools(["wat:oops"])
+    assert "agentref:" in ei.value.message
+
+
+def _agentref_chat_fake(monkeypatch, captured: dict,
+                        result: dict | None = None, error=None) -> None:
+    def fake_chat(aid, message, session_id="", **kwargs):
+        captured["aid"] = aid
+        captured["message"] = message
+        captured["session_id"] = session_id
+        captured["options"] = kwargs.get("options")
+        captured["cancel_event"] = kwargs.get("cancel_event")
+        captured["event_sink"] = kwargs.get("event_sink")
+        if error is not None:
+            raise error
+        if result is not None:
+            return result
+        return {"reply": "子回复", "model": "child-model", "session_id": "main",
+                "steps": [{"type": "model", "content": "子回复"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 5,
+                          "total_tokens": 10},
+                "truncated": False, "warnings": [], "cancelled": False}
+    monkeypatch.setattr(agent_chat_service, "chat", fake_chat)
+
+
+def test_agentref_call_params_and_summary(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    sink = object()
+    cancel = threading.Event()
+    captured: dict = {}
+    _agentref_chat_fake(monkeypatch, captured)
+
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_writer", {"task": "写报告"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "parent-model", "usage": _usage(2, 1)}
+        return {"content": "父完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "父完成"},
+                "model": "parent-model", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "调度全局 Agent", "model": "m",
+         "tools": ["agentref:writer"], "max_steps": 3},
+        chat_fn=fake_chat,
+        cancel_event=cancel, agent_chat_sink=sink,
+    )
+
+    assert captured["aid"] == "writer"
+    assert captured["message"] == "写报告"
+    assert captured["session_id"] == ""
+    assert captured["options"] == {"mode": "auto", "unattended": True}
+    assert captured["cancel_event"] is cancel
+    assert captured["event_sink"] is sink
+    assert "timeout" not in captured
+
+    assert out["content"] == "父完成"
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    summary = json.loads(tool_steps[0]["result"])
+    assert summary["content"] == "子回复"
+    assert summary["model"] == "child-model"
+    assert summary["agent_id"] == "writer"
+    assert summary["session_id"] == "main"
+    assert summary["steps_count"] == 1
+    assert "usage" not in summary
+    assert out["usage"]["total_tokens"] == 3 + 2 + 10
+
+
+def test_agentref_self_reference_becomes_observation(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    captured: dict = {}
+    _agentref_chat_fake(monkeypatch, captured, error=RuntimeError("不应调用 chat"))
+
+    def fake_chat(messages, **kwargs):
+        call = _tool_call("c1", "subagent_writer", {"task": "x"})
+        return {"content": "", "tool_calls": [call],
+                "message": {"role": "assistant", "content": "",
+                            "tool_calls": [call]},
+                "model": "m", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["agentref:writer"],
+         "max_steps": 2},
+        chat_fn=fake_chat, agent_id="writer",
+    )
+
+    errors = [s for s in out["steps"] if s["type"] == "tool" and s.get("error")]
+    assert errors and "循环调用" in errors[0]["error"]
+
+
+def test_agentref_stack_cycle_becomes_observation(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    captured: dict = {}
+    _agentref_chat_fake(monkeypatch, captured, error=RuntimeError("不应调用 chat"))
+
+    def fake_chat(messages, **kwargs):
+        call = _tool_call("c1", "subagent_writer", {"task": "x"})
+        return {"content": "", "tool_calls": [call],
+                "message": {"role": "assistant", "content": "",
+                            "tool_calls": [call]},
+                "model": "m", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["agentref:writer"],
+         "max_steps": 2},
+        chat_fn=fake_chat, stack=("agentref:writer",),
+    )
+
+    errors = [s for s in out["steps"] if s["type"] == "tool" and s.get("error")]
+    assert errors and "循环调用" in errors[0]["error"]
+
+
+def test_agentref_depth_guard_becomes_observation(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    captured: dict = {}
+    _agentref_chat_fake(monkeypatch, captured, error=RuntimeError("不应调用 chat"))
+
+    def fake_chat(messages, **kwargs):
+        call = _tool_call("c1", "subagent_writer", {"task": "x"})
+        return {"content": "", "tool_calls": [call],
+                "message": {"role": "assistant", "content": "",
+                            "tool_calls": [call]},
+                "model": "m", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["agentref:writer"],
+         "max_steps": 2},
+        chat_fn=fake_chat, depth=agent_service._MAX_SUBAGENT_DEPTH,
+    )
+
+    errors = [s for s in out["steps"] if s["type"] == "tool" and s.get("error")]
+    assert errors and "嵌套深度" in errors[0]["error"]
+
+
+def test_agentref_cancelled_result_propagates(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    captured: dict = {}
+    _agentref_chat_fake(monkeypatch, captured, result={
+        "reply": "", "model": "", "session_id": "main", "steps": [],
+        "usage": {}, "truncated": False, "warnings": ["对话已停止"],
+        "cancelled": True})
+
+    def fake_chat(messages, **kwargs):
+        call = _tool_call("c1", "subagent_writer", {"task": "x"})
+        return {"content": "", "tool_calls": [call],
+                "message": {"role": "assistant", "content": "",
+                            "tool_calls": [call]},
+                "model": "m", "usage": _usage(1, 1)}
+
+    with pytest.raises(agent_service.AgentError) as ei:
+        agent_service.run_agent(
+            {"prompt": "p", "model": "m", "tools": ["agentref:writer"],
+             "max_steps": 2},
+            chat_fn=fake_chat,
+        )
+    assert ei.value.code == "NODE_CANCELLED"
+
+
+def test_agentref_session_busy_becomes_observation(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    busy = agent_chat_service.AgentChatError(
+        "AGENT_CHAT_SESSION_BUSY", "该会话正在运行，请等待或稍后重试")
+    captured: dict = {}
+    _agentref_chat_fake(monkeypatch, captured, error=busy)
+
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_writer", {"task": "x"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "父兜底", "tool_calls": [],
+                "message": {"role": "assistant", "content": "父兜底"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    out = agent_service.run_agent(
+        {"prompt": "p", "model": "m", "tools": ["agentref:writer"],
+         "max_steps": 3},
+        chat_fn=fake_chat,
+    )
+
+    assert out["content"] == "父兜底"
+    errors = [s for s in out["steps"] if s["type"] == "tool" and s.get("error")]
+    assert errors and "该会话正在运行" in errors[0]["error"]
+
+
+def test_subagent_inherits_parent_tools_without_agentref(
+        subagent_root, monkeypatch):
+    """普通子 Agent 继承父级工具时，同时剔除 subagent: 与 agentref: 前缀。"""
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    subagent_service.save_subagent({"id": "demo", "max_steps": 1})
+    captured: dict = {}
+    rounds = {"parent": 0}
+
+    def fake_chat(messages, **kwargs):
+        if _last_user(messages) == "任务":
+            captured["child_tools"] = [
+                t["function"]["name"] for t in (kwargs.get("tools") or [])]
+            return {"content": "完成", "tool_calls": [],
+                    "message": {"role": "assistant", "content": "完成"},
+                    "model": "m", "usage": _usage(1, 1)}
+        rounds["parent"] += 1
+        if rounds["parent"] == 1:
+            call = _tool_call("c1", "subagent_demo", {"task": "任务"})
+            return {"content": "", "tool_calls": [call],
+                    "message": {"role": "assistant", "content": "",
+                                "tool_calls": [call]},
+                    "model": "m", "usage": _usage(1, 1)}
+        return {"content": "ok", "tool_calls": [],
+                "message": {"role": "assistant", "content": "ok"},
+                "model": "m", "usage": _usage(1, 1)}
+
+    agent_service.run_agent(
+        {"prompt": "p", "model": "m",
+         "tools": ["builtin:read_file", "subagent:demo", "agentref:writer"],
+         "max_steps": 3},
+        chat_fn=fake_chat,
+    )
+
+    assert captured["child_tools"] == ["read_file"]

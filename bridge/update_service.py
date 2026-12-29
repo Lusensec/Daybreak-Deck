@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.76"
+APP_VERSION = "3.2.77"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.77":
+"""
+全局 Agent 引用（agentref:）——把已有全局 Agent 作为子 Agent：
+1、Agent 节点工具新增 agentref:<id> 工具 token：勾选后主 Agent 可把任务委派给任意全局 Agent，以该 Agent 的独立会话与工作区执行（对话记录进入其历史会话、超时按其档案），全自动无人值守模式（不弹审批、不提供 ask_user 反问工具）；保留嵌套深度上限与循环调用防护，父运行取消事件联动子运行（父点「停止」同时终止 agentref 子执行）
+2、Agent 配置页「子 Agent」选择区新增「全局 Agent 引用」分组（agent.list 候选、排除自身、加载失败降级显示 id），选中项以 chips 展示并可单独移除；子 Agent 库与全局引用分列展示、共用搜索
+""",
     "v3.2.76":
 """
 Agent 绑定选择器改为两层嵌套 flyout：
