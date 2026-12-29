@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
-import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain, ChevronRight, Globe } from "lucide-react";
+import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain, ChevronRight, Globe, Archive } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
 import { KnowledgeManagerModal, SkillLibraryModal, McpManagerModal, SubagentManagerModal, PluginLibraryModal } from "../features/workflow/managers";
 import { MemoryManagerModal } from "../features/workflow/MemoryManager";
@@ -23,9 +23,9 @@ import { useFocusTrap } from "../hooks/useFocusTrap";
 import { SearchInput, IconButton } from "../ui";
 import "./SettingsModal.css";
 
-export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "memory" | "browser" | "update";
+export type TabKey = "general" | "menus" | "navs" | "tools" | "llm" | "skills" | "mcps" | "knowledge" | "subagents" | "plugins" | "memory" | "browser" | "backup" | "update";
 
-const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins", "memory", "tools", "browser", "update"]);
+const FILL_TABS: ReadonlySet<TabKey> = new Set<TabKey>(["skills", "mcps", "knowledge", "subagents", "plugins", "memory", "tools", "browser", "backup", "update"]);
 
 type LlmConfig = {
   provider: string;
@@ -564,6 +564,77 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   // 更新源：默认 GitHub；可在下方切换为 Gitee（镜像仓库，解决 GitHub 网络不可达）
   const [upSource, setUpSource] = useState<UpdateSource>("github");
 
+  // ===== 备份管理（Gitee 仓库备份：配置 + 定时/手动备份） =====
+  const [backupConfig, setBackupConfig] = useState({
+    enabled: false, gitee_url: "", token: "", cron: "",
+    scope: ["workflows", "agents", "knowledge", "mcp_servers"] as string[],
+    include_secrets: false,
+    last_backup_at: "", last_backup_status: "", last_error: "",
+  });
+  const [backupTestResult, setBackupTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [backupTesting, setBackupTesting] = useState(false);
+  const [backupRunning, setBackupRunning] = useState(false);
+  const [backupTokenVisible, setBackupTokenVisible] = useState(false);
+
+  const BACKUP_SCOPE_LABELS: ReadonlyArray<readonly [string, string]> = [
+    ["workflows", "工作流"],
+    ["agents", "Agent 配置"],
+    ["knowledge", "知识库"],
+    ["mcp_servers", "MCP 服务"],
+    ["llm", "LLM 密钥"],
+    ["secrets", "敏感配置"],
+  ];
+
+  function toggleBackupScope(key: string) {
+    setBackupConfig((prev) => ({
+      ...prev,
+      scope: prev.scope.includes(key) ? prev.scope.filter((s) => s !== key) : [...prev.scope, key],
+    }));
+  }
+
+  /** 用 backup.get 响应回填（部分字段缺失时保留当前值） */
+  function mergeBackupConfig(r: unknown) {
+    const s = (r && typeof r === "object" ? r : {}) as Partial<typeof backupConfig>;
+    setBackupConfig((prev) => ({ ...prev, ...s }));
+  }
+
+  async function backupTest() {
+    setBackupTesting(true);
+    setBackupTestResult(null);
+    try {
+      const r = await sendCommand("backup.test", { url: backupConfig.gitee_url, token: backupConfig.token }) as { ok?: boolean; message?: string };
+      setBackupTestResult({ ok: !!r.ok, message: r.message ?? (r.ok ? "连接成功" : "测试连接失败") });
+    } catch (e) {
+      setBackupTestResult({ ok: false, message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBackupTesting(false);
+    }
+  }
+
+  async function backupRunNow() {
+    setBackupRunning(true);
+    try {
+      await sendCommand("backup.run_now", {}, 300_000);
+    } catch (e) {
+      toast.err(`备份失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBackupRunning(false);
+    }
+    // 完成后刷新备份状态
+    try {
+      mergeBackupConfig(await sendCommand("backup.get", {}));
+    } catch { /* 状态刷新失败忽略 */ }
+  }
+
+  async function backupSave() {
+    try {
+      await sendCommand("backup.set", backupConfig);
+      toast.ok("备份配置已保存");
+    } catch (e) {
+      toast.err(`保存备份配置失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   // 打开设置时读取已保存的更新源
   useEffect(() => {
     if (!open) return;
@@ -665,6 +736,21 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     });
     return un;
   }, [open]);
+
+  // 备份管理：激活时加载配置，并订阅备份完成事件刷新状态
+  useEffect(() => {
+    if (tab !== "backup") return;
+    const un = subscribeEvent("backup.done", () => {
+      void sendCommand("backup.get", {})
+        .then((r) => mergeBackupConfig(r))
+        .catch(() => { /* 状态刷新失败忽略 */ });
+    });
+    void sendCommand("backup.get", {})
+      .then((r) => mergeBackupConfig(r))
+      .catch(() => { /* 读取失败保留默认值 */ });
+    return un;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   const refreshMenus = useCallback(async () => {
     try {
@@ -1459,6 +1545,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "plugins", label: "插件库", icon: Package },
     { key: "memory", label: "Agent 记忆", icon: Brain },
     { key: "browser", label: "浏览器 Profile", icon: Globe },
+    { key: "backup", label: "备份管理", icon: Archive },
     { key: "update", label: "更新检查", icon: Download },
   ];
 
@@ -2719,6 +2806,161 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
           {tab === "browser" ? <ProfileManager embedded /> : null}
           {/* ================= 浏览器扩展（内嵌 ExtensionManager 管理列表） ================= */}
           {tab === "browser" ? <ExtensionManager embedded /> : null}
+
+          {/* ================= 备份管理（Gitee 仓库：配置 + 定时/立即备份） ================= */}
+          {tab === "backup" ? (
+            <div className="settings-update">
+              <header className="update-head">
+                <h3 className="settings-sub__title">备份管理</h3>
+                <p className="update-head__desc">
+                  将工作台数据备份到 Gitee 仓库；应用存活期间每 10 秒检测一次定时规则，命中即自动备份。
+                </p>
+              </header>
+
+              {/* Gitee 仓库 */}
+              <section className="update-card">
+                <div className="update-source">
+                  <div className="update-source__info">
+                    <span className="update-source__label">Gitee 仓库</span>
+                  </div>
+                </div>
+                <div className="form-row">
+                  <input
+                    type="text"
+                    placeholder="https://gitee.com/用户名/仓库名"
+                    value={backupConfig.gitee_url}
+                    onChange={(e) => setBackupConfig((p) => ({ ...p, gitee_url: e.target.value }))}
+                  />
+                </div>
+                <div className="form-row">
+                  <input
+                    type={backupTokenVisible ? "text" : "password"}
+                    placeholder="Gitee 访问令牌（Gitee 个人设置 → 访问令牌）"
+                    value={backupConfig.token}
+                    onChange={(e) => setBackupConfig((p) => ({ ...p, token: e.target.value }))}
+                  />
+                  <button
+                    type="button"
+                    className="form-btn icon-pick"
+                    title={backupTokenVisible ? "隐藏令牌" : "显示令牌"}
+                    onClick={() => setBackupTokenVisible((v) => !v)}
+                  >
+                    {backupTokenVisible ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+                <div className="update-actions">
+                  <button
+                    className="form-btn"
+                    disabled={backupTesting || !backupConfig.gitee_url}
+                    title="测试 Gitee 仓库 URL 与访问令牌是否可用"
+                    onClick={() => void backupTest()}
+                  >
+                    {backupTesting ? <RefreshCw size={13} className="spin" /> : <Archive size={13} />} 测试连接
+                  </button>
+                  {backupTestResult ? (
+                    <div className={`up-status up-status--${backupTestResult.ok ? "ok" : "err"}`}>
+                      <span>{backupTestResult.ok ? "✓ 连接成功" : `✗ ${backupTestResult.message}`}</span>
+                    </div>
+                  ) : (
+                    <span className="update-actions__tip">填写仓库 URL 与令牌后点「测试连接」验证可用性。</span>
+                  )}
+                </div>
+              </section>
+
+              {/* 定时备份 */}
+              <section className="update-card">
+                <div className="update-source">
+                  <div className="update-source__info">
+                    <span className="update-source__label">定时备份</span>
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">启用定时备份</div>
+                    <div className="settings-row__desc">应用存活期间每 10 秒检测一次，命中定时规则即自动执行备份。</div>
+                  </div>
+                  <div className="settings-row__ctrl">
+                    <label className={"settings-switch" + (backupConfig.enabled ? " is-on" : "")} title="启用定时备份">
+                      <input
+                        type="checkbox"
+                        checked={backupConfig.enabled}
+                        onChange={(e) => setBackupConfig((p) => ({ ...p, enabled: e.target.checked }))}
+                      />
+                      <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
+                    </label>
+                  </div>
+                </div>
+                <div className="form-row">
+                  <input
+                    type="text"
+                    placeholder="0 3 * * *"
+                    title="定时规则（Cron：分 时 日 月 周）"
+                    value={backupConfig.cron}
+                    onChange={(e) => setBackupConfig((p) => ({ ...p, cron: e.target.value }))}
+                  />
+                </div>
+              </section>
+
+              {/* 备份范围 */}
+              <section className="update-card">
+                <div className="update-source">
+                  <div className="update-source__info">
+                    <span className="update-source__label">备份范围</span>
+                  </div>
+                </div>
+                <div className="form-row">
+                  {BACKUP_SCOPE_LABELS.map(([key, label]) => (
+                    <label key={key} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={backupConfig.scope.includes(key)}
+                        onChange={() => toggleBackupScope(key)}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </section>
+
+              {/* 备份状态 + 操作 */}
+              <section className="update-card">
+                <div className="update-source">
+                  <div className="update-source__info">
+                    <span className="update-source__label">备份状态</span>
+                  </div>
+                </div>
+                {backupConfig.last_backup_at ? (
+                  <div className="up-status up-status--ok">
+                    <span>上次备份：{backupConfig.last_backup_at}{backupConfig.last_backup_status ? `  ${backupConfig.last_backup_status}` : "  ✓ 成功"}</span>
+                  </div>
+                ) : (
+                  <span className="update-actions__tip">尚未执行过备份。</span>
+                )}
+                {backupConfig.last_error ? (
+                  <div className="up-status up-status--err">
+                    <span>错误：{backupConfig.last_error}</span>
+                  </div>
+                ) : null}
+                <div className="update-actions">
+                  <button
+                    className="form-btn primary"
+                    disabled={backupRunning || !backupConfig.gitee_url}
+                    title="立即执行一次备份"
+                    onClick={() => void backupRunNow()}
+                  >
+                    {backupRunning ? <RefreshCw size={13} className="spin" /> : <Archive size={13} />} 立即备份
+                  </button>
+                  <button
+                    className="form-btn"
+                    title="保存备份配置（仓库 / 令牌 / 定时规则 / 备份范围）"
+                    onClick={() => void backupSave()}
+                  >
+                    <Save size={13} /> 保存配置
+                  </button>
+                </div>
+              </section>
+            </div>
+          ) : null}
 
           {/* ================= 更新设置（GitHub 检查更新 + 工作台介绍/点赞 + 版本更新记录） =================
               检查更新：update.check 对比本地版本与内置仓库（UPDATE_REPO）latest Release；无仓库配置 UI */}

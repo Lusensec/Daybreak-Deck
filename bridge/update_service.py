@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.83"
+APP_VERSION = "3.2.84"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.84":
+"""
+Gitee 备份功能（关键配置 / 数据同步到 Gitee 仓库）：
+1、新增 Gitee 备份 service（bridge/backup_service.py）：把关键配置 / 数据文件同步到 Gitee 私有仓库 backups/daybreak-deck/ 前缀下（与本地相对路径一一对应，原子写）；备份配置存 config/backup.json（缺失 / 损坏回退默认值不抛错）；支持 5 段 Cron 定时备份（复用 schedule_service 解析、应用内 daemon 线程）与手动触发
+2、设置页新增「备份」标签页（SettingsModal）：仓库地址 / token（显隐切换）/ 备份范围开关、测试连接、立即备份（300s 超时 + 加载态防连点）、上次备份时间 / 状态 / 错误展示
+3、命令层 backup.get / backup.set / backup.test / backup.run_now（经 backup.changed 广播联动）；server UNTETHERED 增加 backup.run_now（上传可能耗时数十秒，不占全局串行锁）
+""",
     "v3.2.83":
 """
 知识库详情页 / 标签页 + 知识库分组管理：

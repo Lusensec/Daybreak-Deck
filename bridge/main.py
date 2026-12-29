@@ -81,6 +81,7 @@ from . import skill_service
 from . import memory_service
 from . import skill_market
 from . import mcp_market
+from . import backup_service
 from .tray import start_tray
 
 # ---- 端口探测（48765..48770）：五端口段避开常见的 8xxx 服务段，降低与本机/局域网程序的冲突概率 ----
@@ -1652,6 +1653,30 @@ def _register_builtin_commands() -> None:
 
     _bus.register("proxy.test", _proxy_test)
 
+    # ---- Gitee 备份管理 ----
+    async def _backup_get(_p, _ws):
+        return await asyncio.to_thread(backup_service.load_config)
+
+    async def _backup_set(p, _ws):
+        cfg = await asyncio.to_thread(backup_service.save_config, p or {})
+        await _bus.broadcast("backup.changed", cfg)
+        return {"ok": True, "config": cfg}
+
+    async def _backup_test(p, _ws):
+        r = await asyncio.to_thread(
+            backup_service.test_connection,
+            str((p or {}).get("url") or ""),
+            str((p or {}).get("token") or ""))
+        return r
+
+    async def _backup_run_now(_p, _ws):
+        return await asyncio.to_thread(backup_service.run_backup, _bus)
+
+    _bus.register("backup.get", _backup_get)
+    _bus.register("backup.set", _backup_set)
+    _bus.register("backup.test", _backup_test)
+    _bus.register("backup.run_now", _backup_run_now)
+
     # ---- 网络共享（v3.1.28：允许局域网设备经浏览器访问同一套前端与后端）----
     async def _network_info(_p, _ws):
         from . import settings_service as _ss
@@ -2253,6 +2278,7 @@ def start_bridge(port: int, host: str = "127.0.0.1"):
     _register_builtin_commands()
     _bus.start_loop()          # 常驻 asyncio loop（handler 全是 async）
     schedule_service.start_scheduler(_bus.emit)  # 工作流定时执行（应用内 daemon 线程）
+    backup_service.start_backup_scheduler(_bus)   # Gitee 备份定时执行（应用内 daemon 线程）
     _token_mod.get_token()     # 确保 token 已生成（同源 /api/token 供前端读取）
     dist = _bridge_dist()
     srv = make_server(dist, port, _bus, _token_mod.get_token, _token_mod.validate, host=host)
