@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import base64
+import collections
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -382,3 +384,173 @@ def start_backup_scheduler(bus) -> threading.Thread:
     t = threading.Thread(target=loop, name="backup-scheduler", daemon=True)
     t.start()
     return t
+
+
+# ============================ 还原备份 ============================
+
+def list_backup_files(bus) -> dict:
+    """列出 Gitee 仓库 backups/daybreak-deck/ 目录下所有已备份文件。
+
+    采用 BFS 递归遍历 Gitee contents API（max_depth=5 层）：
+      GET /repos/{owner}/{repo}/contents/{path}
+      返回 list（目录条目）或 dict（单个文件）；type=="file" → 收集，type=="dir" → 继续遍历。
+
+    返回：
+      成功 → {"ok": True, "files": [{"path": "...", "last_modified": "..."}]}
+      目录不存在（404）→ {"ok": True, "files": []}
+      401/403 → {"ok": False, "message": "访问令牌无效"}
+      网络错误 → {"ok": False, "message": "网络不可达"}
+      URL 格式错误 → {"ok": False, "message": "仓库 URL 格式错误"}
+    """
+    cfg = load_config()
+    url = str(cfg.get("gitee_url") or "").strip()
+    token = str(cfg.get("token") or "").strip()
+    if not url or not token:
+        return {"ok": False, "message": "未配置 Gitee 仓库 URL 或访问令牌"}
+    parsed = parse_repo_url(url)
+    if not parsed["ok"]:
+        return {"ok": False, "message": "仓库 URL 格式错误"}
+    owner, repo = parsed["owner"], parsed["repo"]
+
+    root_prefix = _BACKUP_PREFIX.rstrip("/")  # "backups/daybreak-deck"
+    # BFS 遍历
+    queue = collections.deque([root_prefix])
+    results = []
+    MAX_DEPTH = 5  # backups/daybreak-deck/data/workflows/xxx.json = 5 段
+    while queue:
+        current_dir = queue.popleft()
+        depth = current_dir.count("/")
+        if depth > MAX_DEPTH:
+            continue
+        encoded_path = urllib.parse.quote(current_dir, safe="/")
+        status, resp = _gitee_get(f"/repos/{owner}/{repo}/contents/{encoded_path}?ref=master",
+                                  token, owner, repo)
+        if status in (401, 403):
+            return {"ok": False, "message": "访问令牌无效"}
+        if status == 0:
+            return {"ok": False, "message": "网络不可达"}
+        if status == 404:
+            continue  # 目录不存在，跳过
+        if status != 200:
+            continue  # 其他 HTTP 错误跳过
+        # Gitee API 返回目录时返回 list，返回单个文件时返回 dict
+        items = resp if isinstance(resp, list) else [resp]
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            item_type = item.get("type", "")
+            item_path = item.get("path", "")
+            if item_type == "file":
+                results.append({
+                    "path": item_path,
+                    "last_modified": str(item.get("last_modified") or ""),
+                })
+            elif item_type == "dir":
+                queue.append(item_path)
+    return {"ok": True, "files": results}
+
+
+def restore_files(paths: list, bus) -> dict:
+    """从 Gitee 仓库下载路径列表（如 ["backups/daybreak-deck/data/workflows/xxx.json"]），
+    解码 base64 写回本地对应路径（去掉前缀）。
+
+    - 本地同名文件存在 → 先快照到 data/.backup_restore_snapshot/{YYYYMMDD_HHMMSS}/
+    - 父目录不存在 → makedirs
+    - 任一文件 401/网络错误 → 立即中止，返回 {"ok": False, "message": "..."}
+    - 全部成功 → {"ok": True, "restored": N, "message": "成功还原 N 个文件"}
+
+    完成后 bus.emit("backup.restore_done", {"status": ..., "message": ..., "count": N})
+    """
+    if not paths or not isinstance(paths, list):
+        return {"ok": False, "message": "未指定要还原的文件"}
+    # 只允许 backups/daybreak-deck/ 前缀路径（防目录穿越）
+    for p in paths:
+        if not str(p).startswith(_BACKUP_PREFIX):
+            return {"ok": False, "message": f"非法路径：{p}"}
+
+    cfg = load_config()
+    url = str(cfg.get("gitee_url") or "").strip()
+    token = str(cfg.get("token") or "").strip()
+    if not url or not token:
+        return {"ok": False, "message": "未配置 Gitee 仓库 URL 或访问令牌"}
+    parsed = parse_repo_url(url)
+    if not parsed["ok"]:
+        return {"ok": False, "message": "仓库 URL 格式错误"}
+    owner, repo = parsed["owner"], parsed["repo"]
+
+    # 快照目录
+    import shutil
+    snapshot_dir = _PROJECT_ROOT / "data" / ".backup_restore_snapshot" / \
+        datetime.now().strftime("%Y%m%d_%H%M%S")
+    snapshot_dir_created = False
+
+    def _snapshot(local_file: Path) -> None:
+        nonlocal snapshot_dir_created
+        if not local_file.is_file():
+            return
+        dest = snapshot_dir / local_file.relative_to(_PROJECT_ROOT)
+        if not snapshot_dir_created:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            snapshot_dir_created = True
+        shutil.copy2(local_file, dest)
+
+    restored = 0
+    for remote_path in paths:
+        local_rel = str(remote_path)[len(_BACKUP_PREFIX):]  # 去掉 "backups/daybreak-deck/"
+        local_file = (_PROJECT_ROOT / local_rel).resolve()
+        # 防目录穿越
+        try:
+            local_file.relative_to(_PROJECT_ROOT)
+        except ValueError:
+            return {"ok": False, "message": f"非法本地路径：{local_rel}"}
+
+        # 快照已有本地文件
+        _snapshot(local_file)
+
+        # 下载
+        status, resp = _gitee_get(f"/repos/{owner}/{repo}/contents/{remote_path}?ref=master",
+                                  token, owner, repo)
+        if status in (401, 403):
+            msg = f"访问令牌无效，无法还原 {local_rel}"
+            if bus is not None:
+                bus.emit("backup.restore_done", {"status": "error", "message": msg, "count": restored})
+            return {"ok": False, "message": "访问令牌无效"}
+        if status == 0:
+            msg = f"网络不可达，无法还原 {local_rel}"
+            if bus is not None:
+                bus.emit("backup.restore_done", {"status": "error", "message": msg, "count": restored})
+            return {"ok": False, "message": "网络不可达"}
+        if status == 404:
+            msg = f"Gitee 仓库中文件不存在：{remote_path}"
+            if bus is not None:
+                bus.emit("backup.restore_done", {"status": "error", "message": msg, "count": restored})
+            return {"ok": False, "message": f"Gitee 仓库中文件不存在：{remote_path}"}
+        if status != 200:
+            msg = f"查询 {remote_path} 失败（HTTP {status}）"
+            if bus is not None:
+                bus.emit("backup.restore_done", {"status": "error", "message": msg, "count": restored})
+            return {"ok": False, "message": msg}
+
+        # 解码并写入
+        content_b64 = str(resp.get("content") or "")
+        if not content_b64:
+            msg = f"文件内容为空：{remote_path}"
+            if bus is not None:
+                bus.emit("backup.restore_done", {"status": "error", "message": msg, "count": restored})
+            return {"ok": False, "message": msg}
+        try:
+            data = base64.b64decode(content_b64)
+        except Exception:
+            msg = f"Base64 解码失败：{remote_path}"
+            if bus is not None:
+                bus.emit("backup.restore_done", {"status": "error", "message": msg, "count": restored})
+            return {"ok": False, "message": msg}
+
+        local_file.parent.mkdir(parents=True, exist_ok=True)
+        local_file.write_bytes(data)
+        restored += 1
+
+    msg = f"成功还原 {restored} 个文件"
+    if bus is not None:
+        bus.emit("backup.restore_done", {"status": "ok", "message": msg, "count": restored})
+    return {"ok": True, "restored": restored, "message": msg}

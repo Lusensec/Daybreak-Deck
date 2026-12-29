@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.84"
+APP_VERSION = "3.2.85"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.85":
+"""
+画布顶栏清理 + Gitee 备份还原 + 知识库文件右键菜单：
+1、移除画布上方 ctxbar 上下文条（返回/工作流名/节点连线计数/保存状态/运行徽章，其中返回与名称与标签栏重复，运行状态由标签页三色点覆盖）与常驻操作提示条，画布可视区净增约 70px
+2、保存状态并入底部工具栏紧凑指示器：未保存=琥珀点、保存失败=红点（悬停显示失败详情），正常态隐藏；保存中仍由保存按钮转圈表达
+3、Gitee 备份增强：设置页「备份」区新增「查看备份文件 / 还原备份」——backup.list 经 Gitee contents API BFS 列目录（404 空列表 / 401 令牌无效 / 网络不可达分级提示），backup.restore 按勾选路径还原（同名覆盖前二次确认，120s 超时），还原完成经 backup.restore_done 事件自动刷新列表；两命令与 backup.run_now 同入 UNTETHERED（耗时数十秒不占全局串行锁）
+4、知识库内容浏览（KnowledgeFileViewer）左侧文件列表支持右键菜单：空白处→库级操作（刷新/重命名/上传），文件行→文件级操作（复制内容/路径），复用 CtxMenu；详情页布局同步精简
+""",
     "v3.2.84":
 """
 Gitee 备份功能（关键配置 / 数据同步到 Gitee 仓库）：

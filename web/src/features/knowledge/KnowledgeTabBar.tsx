@@ -102,14 +102,9 @@ export function KnowledgeTabBar() {
             role="tab"
             aria-selected={active}
             title={t.name}
+            onClick={() => openBase(t.id, t.name)}
           >
-            <button
-              className="wf-tab__label"
-              title={t.name}
-              onClick={() => openBase(t.id, t.name)}
-            >
-              {t.name || "未命名知识库"}
-            </button>
+            <span className="wf-tab__label">{t.name || "未命名知识库"}</span>
             <button
               className="wf-tab__close"
               title="关闭标签页"

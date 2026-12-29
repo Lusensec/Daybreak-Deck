@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate } from "react-router";
 import { X, Plus, Trash2, Pencil, Maximize2, Minimize2, RefreshCw, FolderOpen, Wrench, Download, Star, Menu, List, Settings, Sun, Moon, Monitor, ImagePlus, Bot, Eye, EyeOff, Copy, Save, Activity, PlugZap, Sparkles, Package, Brain, ChevronRight, Globe, Archive } from "lucide-react";
 import { sendCommand, subscribeEvent } from "../services/ws";
@@ -575,6 +575,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [backupTesting, setBackupTesting] = useState(false);
   const [backupRunning, setBackupRunning] = useState(false);
   const [backupTokenVisible, setBackupTokenVisible] = useState(false);
+  const [backupFileList, setBackupFileList] = useState<{path: string; last_modified: string}[]>([]);
+  const [backupListLoading, setBackupListLoading] = useState(false);
+  const [backupListError, setBackupListError] = useState("");
+  const [restoreSelected, setRestoreSelected] = useState<string[]>([]);
+  const [restoring, setRestoring] = useState(false);
 
   const BACKUP_SCOPE_LABELS: ReadonlyArray<readonly [string, string]> = [
     ["workflows", "工作流"],
@@ -633,6 +638,52 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     } catch (e) {
       toast.err(`保存备份配置失败：${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+
+  async function backupListFiles() {
+    setBackupListLoading(true);
+    setBackupListError("");
+    setBackupFileList([]);
+    setRestoreSelected([]);
+    try {
+      const r = await sendCommand("backup.list", {}) as { ok?: boolean; files?: {path: string; last_modified: string}[]; message?: string };
+      if (r.ok && r.files) {
+        setBackupFileList(r.files);
+      } else if (r.message) {
+        setBackupListError(r.message);
+      }
+    } catch (e) {
+      setBackupListError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBackupListLoading(false);
+    }
+  }
+
+  async function backupRestore() {
+    if (restoreSelected.length === 0) return;
+    const n = restoreSelected.length;
+    if (!window.confirm(`将还原 ${n} 个文件，已有同名文件将被覆盖，是否继续？`)) return;
+    setRestoring(true);
+    try {
+      const r = await sendCommand("backup.restore", { paths: restoreSelected }, 120_000) as { ok?: boolean; restored?: number; message?: string };
+      if (r.ok) {
+        toast.ok(`成功还原 ${r.restored ?? n} 个文件`);
+        setRestoreSelected([]);
+        setBackupFileList([]);
+      } else {
+        toast.err(`还原失败：${r.message ?? "未知错误"}`);
+      }
+    } catch (e) {
+      toast.err(`还原失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setRestoring(false);
+    }
+  }
+
+  function toggleRestoreFile(path: string) {
+    setRestoreSelected((prev) =>
+      prev.includes(path) ? prev.filter((s) => s !== path) : [...prev, path]
+    );
   }
 
   // 打开设置时读取已保存的更新源
@@ -745,10 +796,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         .then((r) => mergeBackupConfig(r))
         .catch(() => { /* 状态刷新失败忽略 */ });
     });
+    const unRestore = subscribeEvent("backup.restore_done", () => {
+      // 还原完成后刷新备份文件列表
+      void backupListFiles();
+    });
     void sendCommand("backup.get", {})
       .then((r) => mergeBackupConfig(r))
       .catch(() => { /* 读取失败保留默认值 */ });
-    return un;
+    return () => { un(); unRestore(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
@@ -1549,6 +1604,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     { key: "update", label: "更新检查", icon: Download },
   ];
 
+  const RAIL_DIVIDERS: ReadonlySet<TabKey> = new Set<TabKey>(["general", "tools", "browser"]);
+
   /** 左侧分类导航：按分类名称过滤 + 上下键切换（搜索框内 ↓ 进入列表） */
   const railTabs = (() => {
     const q = tabQuery.trim().toLowerCase();
@@ -1628,14 +1685,18 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
               {railTabs.map((t) => {
                 const Icon = t.icon;
                 return (
-                  <button
-                    key={t.key}
-                    className={tab === t.key ? "settings-tab active" : "settings-tab"}
-                    aria-current={tab === t.key ? "page" : undefined}
-                    onClick={() => setTab(t.key)}
-                  >
-                    <Icon size={16} /> {t.label}
-                  </button>
+                  <Fragment key={t.key}>
+                    <button
+                      className={tab === t.key ? "settings-tab active" : "settings-tab"}
+                      aria-current={tab === t.key ? "page" : undefined}
+                      onClick={() => setTab(t.key)}
+                    >
+                      <Icon size={16} /> {t.label}
+                    </button>
+                    {RAIL_DIVIDERS.has(t.key) ? (
+                      <div className="settings-rail__divider" role="separator" />
+                    ) : null}
+                  </Fragment>
                 );
               })}
               {railTabs.length === 0 ? (
@@ -2958,6 +3019,76 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                     <Save size={13} /> 保存配置
                   </button>
                 </div>
+              </section>
+
+              {/* 还原备份 */}
+              <section className="update-card">
+                <div className="update-source">
+                  <div className="update-source__info">
+                    <span className="update-source__label">还原备份</span>
+                  </div>
+                </div>
+                <div className="update-actions">
+                  <button
+                    className="form-btn"
+                    disabled={backupListLoading || !backupConfig.gitee_url}
+                    onClick={() => void backupListFiles()}
+                  >
+                    {backupListLoading ? <RefreshCw size={13} className="spin" /> : <Archive size={13} />} 查看备份文件
+                  </button>
+                </div>
+
+                {backupListError ? (
+                  <div className="up-status up-status--err">
+                    <span>{backupListError}</span>
+                  </div>
+                ) : null}
+
+                {backupFileList.length > 0 ? (
+                  <>
+                    <div style={{ maxHeight: 260, overflowY: "auto", margin: "8px 0" }}>
+                      {backupFileList.map((f) => (
+                        <label
+                          key={f.path}
+                          style={{
+                            display: "flex", alignItems: "center", gap: 8,
+                            padding: "4px 8px", cursor: "pointer",
+                            borderBottom: "1px solid var(--border, #333)",
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={restoreSelected.includes(f.path)}
+                            onChange={() => toggleRestoreFile(f.path)}
+                          />
+                          <span style={{
+                            flex: 1, overflow: "hidden", textOverflow: "ellipsis",
+                            whiteSpace: "nowrap", fontSize: "0.9em",
+                          }} title={f.path}>
+                            {f.path}
+                          </span>
+                          {f.last_modified ? (
+                            <span style={{ color: "var(--text-muted, #888)", fontSize: "0.8em", flexShrink: 0 }}>
+                              {f.last_modified.slice(0, 16).replace("T", " ")}
+                            </span>
+                          ) : null}
+                        </label>
+                      ))}
+                    </div>
+                    <div className="update-actions">
+                      <button
+                        className="form-btn primary"
+                        disabled={restoring || restoreSelected.length === 0}
+                        onClick={() => void backupRestore()}
+                      >
+                        {restoring ? <RefreshCw size={13} className="spin" /> : null}
+                        还原选中（{restoreSelected.length}）
+                      </button>
+                    </div>
+                  </>
+                ) : (!backupListLoading && !backupListError) ? (
+                  <span className="update-actions__tip">暂无备份记录，请先执行一次备份。</span>
+                ) : null}
               </section>
             </div>
           ) : null}

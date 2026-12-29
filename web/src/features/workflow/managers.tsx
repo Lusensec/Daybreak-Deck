@@ -34,6 +34,7 @@ import { useSubagentStore, type SubagentConfig } from "./subagents";
 import { useSettingsModal } from "../../store/settingsModal";
 import { EmptyState, SearchInput } from "../../ui";
 import { Markdown } from "../chat/Markdown";
+import { CtxMenu, type CtxItem } from "../../components/DynamicMenuNav";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "./agent/pickers/AgentKnowledgePicker";
 import "../../pages/WorkflowPage.css";
@@ -151,12 +152,14 @@ function buildKbTree(files: KbFileItem[]): KbTreeNode {
 }
 
 /** 递归渲染目录树（类 Windows 资源管理器：文件夹可展开，文件仅列出）。 */
-function KbDirTree({ node, expanded, onToggle, openPath, onOpen, depth = 0 }: {
+function KbDirTree({ node, expanded, onToggle, openPath, onOpen, onContext, depth = 0 }: {
   node: KbTreeNode;
   expanded: Set<string>;
   onToggle: (key: string) => void;
   openPath: string | null;
   onOpen: (f: KbFileItem) => void;
+  /** 文件行右键（不传则无文件右键菜单） */
+  onContext?: (e: React.MouseEvent, f: KbFileItem) => void;
   depth?: number;
 }) {
   const pad = 4 + depth * 14;
@@ -171,7 +174,7 @@ function KbDirTree({ node, expanded, onToggle, openPath, onOpen, depth = 0 }: {
             <em>{c.children.length}</em>
           </button>
           {expanded.has(c.key) ? (
-            <KbDirTree node={c} expanded={expanded} onToggle={onToggle} openPath={openPath} onOpen={onOpen} depth={depth + 1} />
+            <KbDirTree node={c} expanded={expanded} onToggle={onToggle} openPath={openPath} onOpen={onOpen} onContext={onContext} depth={depth + 1} />
           ) : null}
         </div>
       ) : c.file ? (
@@ -181,6 +184,11 @@ function KbDirTree({ node, expanded, onToggle, openPath, onOpen, depth = 0 }: {
           className={"wf-kbtree__file" + (openPath === c.file.path ? " is-active" : "")}
           style={{ paddingLeft: pad + 14 }}
           onClick={() => onOpen(c.file!)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onContext?.(e, c.file!);
+          }}
         >
           <FileText size={12} className="wf-kbtree__file-icon" />
           <span className="wf-kbtree__name">{c.name}</span>
@@ -273,8 +281,20 @@ function useSplitWidth(opts: {
   return { width, containerRef, startDrag, dragging, reset };
 }
 
-/** 知识库内容浏览：左目录树 + 右编辑器（点开文本文件可查看并修改保存） */
-export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
+/** 知识库内容浏览：左目录树 + 右编辑器（点开文本文件可查看并修改保存）。
+ *  左侧文件列表支持右键菜单：空白处→库级操作（刷新/重命名/上传），文件行→文件级操作（复制内容/路径）。 */
+export function KnowledgeFileViewer({
+  baseId, onRefresh, onRename, onImportFile, onImportFolder, canImport = false,
+}: {
+  baseId: string;
+  /** 库级操作回调（由详情页注入；不传则对应右键项不显示） */
+  onRefresh?: () => void;
+  onRename?: () => void;
+  onImportFile?: () => void;
+  onImportFolder?: () => void;
+  /** 是否本地副本（外部引用库只读，不显示上传项） */
+  canImport?: boolean;
+}) {
   const [files, setFiles] = useState<KbFileItem[]>([]);
   const [filesLoading, setFilesLoading] = useState(true);
   const [truncated, setTruncated] = useState(false);
@@ -291,8 +311,66 @@ export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
   const [overLimit, setOverLimit] = useState(false);
   const [saveNote, setSaveNote] = useState("");
   const [readError, setReadError] = useState("");
-  // md / html 文件默认进预览态；其余文本文件只有编辑态
-  const [viewMode, setViewMode] = useState<"preview" | "edit">("edit");
+  // md 默认分栏编辑（源码 + 实时渲染）；html 默认预览；其余文本只有编辑态
+  const [viewMode, setViewMode] = useState<"preview" | "edit" | "split">("split");
+  // 左侧文件列表右键菜单：file=null 为空白处（库级操作），否则为文件级操作
+  const [ctx, setCtx] = useState<{ x: number; y: number; file: KbFileItem | null } | null>(null);
+  const toast = useToast();
+
+  /** 库级右键项：刷新 / 重命名 / 上传文件 / 上传文件夹（按回调与 canImport 过滤） */
+  const baseCtxItems = useMemo<CtxItem[]>(() => {
+    const items: CtxItem[] = [];
+    if (onRefresh) items.push({ label: "刷新", icon: "refresh", run: () => { onRefresh(); } });
+    if (onRename) items.push({ label: "重命名知识库", icon: "pencil", run: () => { onRename(); } });
+    if (canImport && onImportFile) items.push({ label: "上传文件", icon: "plus", run: () => { onImportFile(); } });
+    if (canImport && onImportFolder) items.push({ label: "上传文件夹", icon: "folder", run: () => { onImportFolder(); } });
+    return items;
+  }, [onRefresh, onRename, onImportFile, onImportFolder, canImport]);
+
+  /** 文件级右键项：复制文件内容（按需读取）/ 复制文件路径 / 保存修改（仅未保存时） */
+  function fileCtxItems(f: KbFileItem): CtxItem[] {
+    const items: CtxItem[] = [];
+    items.push({
+      label: "复制文件内容", icon: "copy",
+      run: async () => {
+        let content = f.path === openPath ? draft : "";
+        if (f.path !== openPath) {
+          try {
+            const r = await sendCommand("knowledge.read_file", { id: baseId, path: f.path });
+            content = String(r.content ?? "");
+          } catch (e) { toast.err(`读取失败：${errText(e)}`); return; }
+        }
+        try {
+          await navigator.clipboard.writeText(content);
+          toast.ok("已复制文件内容");
+        } catch { toast.err("复制失败（浏览器权限或剪贴板不可用）"); }
+      },
+    });
+    items.push({
+      label: "复制文件路径", icon: "copy",
+      run: async () => {
+        try { await navigator.clipboard.writeText(f.path); toast.ok("已复制文件路径"); }
+        catch { toast.err("复制失败（浏览器权限或剪贴板不可用）"); }
+      },
+    });
+    if (f.path === openPath && dirty) {
+      items.push({ label: "保存修改", icon: "info", run: () => { void doSave(); } });
+    }
+    return items;
+  }
+
+  /** 空白处右键→库级菜单（行级右键已在行上 stopPropagation） */
+  function onFilesBlankContext(e: React.MouseEvent) {
+    if (baseCtxItems.length === 0) return;
+    e.preventDefault();
+    setCtx({ x: e.clientX, y: e.clientY, file: null });
+  }
+  /** 文件行右键→文件级菜单 */
+  function onFileContext(e: React.MouseEvent, f: KbFileItem) {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtx({ x: e.clientX, y: e.clientY, file: f });
+  }
   // 文件列表 / 编辑区之间可拖拽分隔（宽度持久化）
   const {
     width: filesWidth,
@@ -356,9 +434,9 @@ export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
     setOpenPath(rel);
     setReading(true); setReadError(""); setSaveNote("");
     setDraft(""); setOrig(""); setOverLimit(false);
-    // md / html 默认预览，其余编辑
-    const e = (rel.match(/\.[^.]+$/) ?? [""])[0].toLowerCase();
-    setViewMode((e === ".md" || e === ".markdown" || e === ".html" || e === ".htm") ? "preview" : "edit");
+    // md 分栏编辑（边看边改）；html 默认预览；其余默认源码编辑
+    const extOf = (rel.match(/\.[^.]+$/) ?? [""])[0].toLowerCase();
+    setViewMode(extOf === ".md" || extOf === ".markdown" ? "split" : (extOf === ".html" || extOf === ".htm") ? "preview" : "edit");
     try {
       const r = await sendCommand("knowledge.read_file", { id: baseId, path: rel });
       const text = String(r.content ?? "");
@@ -389,7 +467,15 @@ export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
         </span>
       </div>
       <div className="wf-kbview__split" ref={filesSplitRef}>
-        <div className="wf-kbview__files" style={{ width: filesWidth }}>
+        <div
+          className="wf-kbview__files"
+          style={{ width: filesWidth }}
+          onContextMenu={(e) => {
+            // 仅当点中的不是文件行/目录行时才弹库级菜单（行级右键已自行 stopPropagation）
+            if ((e.target as HTMLElement).closest(".wf-kbview__file, .wf-kbtree__file, .wf-kbtree__dir")) return;
+            onFilesBlankContext(e);
+          }}
+        >
           <input
             className="wf-input wf-input--sm"
             value={query}
@@ -411,6 +497,7 @@ export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
                     className={"wf-kbview__file" + (openPath === f.path ? " is-active" : "")}
                     title={shownName(f)}
                     onClick={() => void openFile(f)}
+                    onContextMenu={(e) => onFileContext(e, f)}
                   >
                     <FileText size={12} className="wf-kbview__file-icon" />
                     <span className="wf-kbview__file-name">{shownName(f)}</span>
@@ -421,7 +508,8 @@ export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
                 <div className="wf-kbview__state">没有可浏览的文本文件</div>
               ) : (
                 <KbDirTree node={tree} expanded={expanded} onToggle={toggleDir}
-                  openPath={openPath} onOpen={(f) => void openFile(f)} />
+                  openPath={openPath} onOpen={(f) => void openFile(f)}
+                  onContext={(e, f) => onFileContext(e, f)} />
               )
             )}
           </div>
@@ -443,12 +531,36 @@ export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
               <div className="wf-kbview__editor-head">
                 <span className="wf-kbview__editor-title" title={openPath}>{openPath}</span>
                 <div className="wf-kbview__editor-ops">
-                {canPreview ? (
+                {isMd ? (
+                  <div className="wf-kbview__modes" role="group" aria-label="显示模式">
+                    <button
+                      type="button"
+                      className={"wf-kbview__mode" + (viewMode === "preview" ? " is-active" : "")}
+                      onClick={() => setViewMode("preview")}
+                    >
+                      预览
+                    </button>
+                    <button
+                      type="button"
+                      className={"wf-kbview__mode" + (viewMode === "split" ? " is-active" : "")}
+                      onClick={() => setViewMode("split")}
+                    >
+                      分栏编辑
+                    </button>
+                    <button
+                      type="button"
+                      className={"wf-kbview__mode" + (viewMode === "edit" ? " is-active" : "")}
+                      onClick={() => setViewMode("edit")}
+                    >
+                      源码
+                    </button>
+                  </div>
+                ) : canPreview ? (
                   <button
                     type="button" className="wf-btn wf-btn--sm"
                     onClick={() => setViewMode(viewMode === "preview" ? "edit" : "preview")}
                   >
-                    {viewMode === "preview" ? "编辑" : (isHtml ? "HTML 预览" : "Markdown 预览")}
+                    {viewMode === "preview" ? "编辑" : "HTML 预览"}
                   </button>
                 ) : null}
                 <button
@@ -464,6 +576,20 @@ export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
                 <div className="wf-kbview__state"><Loader2 size={13} className="spin" /> 正在读取…</div>
               ) : readError ? (
                 <div className="wf-kbview__state is-err">{readError}</div>
+              ) : isMd && viewMode === "split" ? (
+                <div className="wf-kbview__splitedit">
+                  <textarea
+                    className="wf-kbview__textarea"
+                    value={draft}
+                    spellCheck={false}
+                    readOnly={overLimit}
+                    placeholder="（空文件）"
+                    onChange={(e) => setDraft(e.target.value)}
+                  />
+                  <div className="wf-kbview__preview">
+                    <Markdown>{draft}</Markdown>
+                  </div>
+                </div>
               ) : canPreview && viewMode === "preview" ? (
                 isHtml ? (
                   <div className="wf-kbview__preview wf-kbview__preview--html">
@@ -511,6 +637,13 @@ export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
           )}
         </div>
       </div>
+      {ctx ? (
+        <CtxMenu
+          state={{ x: ctx.x, y: ctx.y, target: { kind: "menu", name: ctx.file ? ctx.file.path : "" } }}
+          items={ctx.file ? fileCtxItems(ctx.file) : baseCtxItems}
+          onClose={() => setCtx(null)}
+        />
+      ) : null}
     </div>
   );
 }

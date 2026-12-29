@@ -194,8 +194,10 @@
   background: var(--color-bg);
 }
 
-/* 全宽内容区（浏览器 / 工作流 / Agent）：铺满、无内边距 */
-.content--flush {
+/* 全宽内容区（浏览器 / 工作流 / Agent / 知识库）：铺满、无内边距。
+   双类选择器提高优先级，确保窄窗口（≤768px）媒体查询给 .content 重加的 padding 不覆盖本规则，
+   顶部标签栏在任意宽度下都贴合顶栏（与 Agent/工作流一致，避免视觉错位）。 */
+.content.content--flush {
   padding: 0;
   overflow: hidden;
 }

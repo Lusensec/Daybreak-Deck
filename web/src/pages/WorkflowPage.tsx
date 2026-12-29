@@ -8,7 +8,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -17,7 +17,7 @@ import { confirmOpen } from "../components/ConfirmDialog";
 import { PromptOptimizeDialog, type PromptOptimizeKind } from "../components/PromptOptimizeDialog";
 import { CATEGORY_LABEL, NODE_META, PALETTE_ORDER, nodeTypes } from "../features/workflow/nodes";
 import type { FlowNode, NodeCategory } from "../features/workflow/nodes";
-import { RUN_STATUS_LABEL, bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, setWorkflowNodeDataUpdater, useWorkflowStore } from "../features/workflow/store";
+import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, setWorkflowCanvasSaver, setWorkflowNodeDataUpdater, useWorkflowStore } from "../features/workflow/store";
 import type { Workflow, WorkflowGroup, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport, RunStatus } from "../features/workflow/store";
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
@@ -1799,6 +1799,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const clearConflict = useWorkflowStore((s) => s.clearConflict);
   const revision = useWorkflowStore((s) => s.revision);
   const saveState = useWorkflowStore((s) => s.saveState);
+  const saveError = useWorkflowStore((s) => s.saveError);
   const markDirty = useWorkflowStore((s) => s.markDirty);
   const saveCurrent = useWorkflowStore((s) => s.saveCurrent);
   const validateCurrent = useWorkflowStore((s) => s.validateCurrent);
@@ -1806,7 +1807,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const stopRun = useWorkflowStore((s) => s.stopRun);
   const running = useWorkflowStore((s) => s.running);
   const runId = useWorkflowStore((s) => s.runId);
-  const runStatus = useWorkflowStore((s) => s.runStatus);
   const nodeStates = useWorkflowStore((s) => s.nodeStates);
   /** 工作流列表：工作流节点选择目标与目标失效提示共用 */
   const workflowList = useWorkflowStore((s) => s.list);
@@ -3085,50 +3085,13 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
     ? str((menuNode.data as Record<string, unknown> | undefined)?.agent_id)
     : "";
 
-  /** 上下文头右侧的保存状态：只读展示，保存动作仍由底部工具栏触发 */
-  const saveStateTag = saving || saveState === "saving"
-    ? { tone: "busy", text: "保存中…" }
-    : saveState === "error"
-      ? { tone: "error", text: "保存失败" }
-      : dirty
-        ? { tone: "dirty", text: "未保存" }
-        : { tone: "saved", text: "已保存" };
-
   return (
     <ScopeVarsContext.Provider value={scopeVars}>
     <div className="wf-page">
       <WorkflowTabBar />
 
-      {/* 轻量上下文头：面包屑 + 名称 + 只读元信息（操作按钮统一留在底部工具栏） */}
-      <div className="wf-ctxbar">
-        <button
-          className="wf-ctxbar__back"
-          onClick={() => navigate("/workflows")}
-          title="返回工作流列表"
-        >
-          <ChevronLeft size={14} />
-          工作流
-        </button>
-        <span className="wf-ctxbar__divider" />
-        <GitBranch size={14} className="wf-ctxbar__kind" />
-        <span className="wf-ctxbar__name" title={workflow.name}>{workflow.name}</span>
-        <span className="wf-ctxbar__meta">{nodes.length} 个节点 · {edges.length} 条连线</span>
-        <span className="wf-ctxbar__spacer" />
-        <span className={`wf-save-state wf-save-state--${saveStateTag.tone}`}>{saveStateTag.text}</span>
-        {running ? (
-          <span className="wf-run-badge wf-run-badge--running">
-            <Loader2 size={10} className="spin" /> 运行中
-          </span>
-        ) : runStatus ? (
-          <span className={`wf-run-badge wf-run-badge--${runStatus}`}>
-            上次运行 · {RUN_STATUS_LABEL[runStatus] ?? runStatus}
-          </span>
-        ) : null}
-      </div>
-
       <div className="wf-editor">
         <div className="wf-canvas" ref={canvasRef} onPointerDown={() => { panDownRef.current = true; }}>
-          <div className="wf-canvas__hint"><MousePointer2 size={12} /> 右键画布添加节点 · Shift + 单击多选 · Ctrl + 拖拽框选</div>
           {selectedCount >= 2 || hasGroupInSelection ? (
             <div
               className="wf-seltoolbar-wrap"
@@ -3289,6 +3252,11 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
             <button className="wf-ticon" title="保存工作流" disabled={saving} onClick={() => void handleSave()}>
               {saving ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
             </button>
+            {saveState === "error" ? (
+              <span className="wf-save-mini wf-save-mini--error" title={saveError || "保存失败"}>保存失败</span>
+            ) : dirty && !saving ? (
+              <span className="wf-save-mini wf-save-mini--dirty">未保存</span>
+            ) : null}
             <button className="wf-ticon" title="定时执行" onClick={() => setScheduleOpen(true)}>
               <Clock size={15} />
             </button>

@@ -1672,10 +1672,19 @@ def _register_builtin_commands() -> None:
     async def _backup_run_now(_p, _ws):
         return await asyncio.to_thread(backup_service.run_backup, _bus)
 
+    async def _backup_list(_p, _ws):
+        return await asyncio.to_thread(backup_service.list_backup_files, _bus)
+
+    async def _backup_restore(p, _ws):
+        paths = (p or {}).get("paths") or []
+        return await asyncio.to_thread(backup_service.restore_files, paths, _bus)
+
     _bus.register("backup.get", _backup_get)
     _bus.register("backup.set", _backup_set)
     _bus.register("backup.test", _backup_test)
     _bus.register("backup.run_now", _backup_run_now)
+    _bus.register("backup.list", _backup_list)
+    _bus.register("backup.restore", _backup_restore)
 
     # ---- 网络共享（v3.1.28：允许局域网设备经浏览器访问同一套前端与后端）----
     async def _network_info(_p, _ws):

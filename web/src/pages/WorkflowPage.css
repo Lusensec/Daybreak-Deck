@@ -47,7 +47,7 @@
   font-weight: 600;
 }
 .wf-tab--home { flex: 0 0 auto; }
-.wf-tab--item { min-width: 100px; max-width: 220px; }
+.wf-tab--item { min-width: 60px; max-width: 220px; }
 /* 可栏内拖拽重排的标签：grab 光标（对齐 .nav-bar-row__btn 拖拽样式模式） */
 .wf-tab--item.is-reorderable { cursor: grab; }
 .wf-tab--item.is-reorderable:active { cursor: grabbing; }
@@ -333,61 +333,6 @@
 .wf-topbar__spacer { flex: 1 1 auto; }
 .wf-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; }
 
-/* ---- 画布上下文头（页签行与画布之间：面包屑 + 名称 + 只读元信息） ---- */
-.wf-ctxbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex: 0 0 auto;
-  min-height: 38px;
-  padding: 0 var(--space-6);
-  border-bottom: 1px solid var(--color-border-subtle);
-  background: var(--color-surface);
-  font-family: var(--font-ui);
-}
-.wf-ctxbar__back {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  height: 24px;
-  flex: 0 0 auto;
-  margin-left: calc(var(--space-2) * -1);
-  padding: 0 var(--space-2);
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-text-tertiary);
-  font-family: var(--font-ui);
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s;
-}
-.wf-ctxbar__back:hover { background: var(--color-surface-hover); color: var(--color-accent-text); }
-.wf-ctxbar__divider {
-  width: 1px;
-  height: 14px;
-  flex: 0 0 auto;
-  background: var(--color-border);
-}
-.wf-ctxbar__kind { flex: 0 0 auto; color: var(--color-accent); }
-.wf-ctxbar__name {
-  min-width: 0;
-  max-width: 32vw;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--color-text);
-  font-size: var(--text-md);
-  font-weight: var(--weight-semibold);
-}
-.wf-ctxbar__meta {
-  flex: 0 0 auto;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-2xs);
-  white-space: nowrap;
-}
-.wf-ctxbar__spacer { flex: 1 1 auto; }
-
 .wf-btn {
   display: inline-flex;
   align-items: center;
@@ -434,42 +379,6 @@
   line-height: 1.7;
   white-space: nowrap;
 }
-
-/* 状态胶囊：保存状态与运行状态共用同一套几何，仅换色调 */
-.wf-save-state,
-.wf-run-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  flex: 0 0 auto;
-  padding: 1px var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-full);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-2xs);
-  line-height: 18px;
-  white-space: nowrap;
-}
-.wf-save-state--dirty,
-.wf-save-state--busy {
-  border-color: color-mix(in srgb, var(--color-warning) 45%, var(--color-border));
-  background: var(--color-warning-subtle);
-  color: var(--color-warning);
-}
-.wf-save-state--error {
-  border-color: color-mix(in srgb, var(--color-danger) 45%, var(--color-border));
-  background: var(--color-danger-subtle);
-  color: var(--color-danger);
-}
-.wf-run-badge--running {
-  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border));
-  background: var(--color-accent-subtle);
-  color: var(--color-accent-text);
-}
-.wf-run-badge--success { border-color: var(--color-success); color: var(--color-success); }
-.wf-run-badge--failed { border-color: var(--color-danger); color: var(--color-danger); }
-.wf-run-badge--cancelled { border-color: var(--color-border-strong); color: var(--color-text-tertiary); }
-
 
 /* ---- 列表页（PageHeader 版式） ---- */
 .wf-page--list { gap: var(--space-4); }
@@ -721,25 +630,6 @@
   --wf-kind-browser: #a78bfa;
   --wf-kind-preferred: #e879f9;
 }
-.wf-canvas__hint {
-  position: absolute;
-  left: var(--space-5);
-  top: var(--space-4);
-  z-index: 4;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--color-surface) 84%, transparent);
-  backdrop-filter: blur(4px);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-2xs);
-  line-height: 16px;
-  pointer-events: none;
-}
-.wf-canvas__hint svg { flex: 0 0 auto; opacity: 0.8; }
 
 /* ---- 并发修改提示（其他窗口 / 画布 Agent 写入后） ---- */
 .wf-conflict {
@@ -2016,6 +1906,30 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 .wf-ticon:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
 .wf-ticon.is-active { background: var(--color-accent-subtle); color: var(--color-accent); }
 .wf-ticon:disabled { opacity: 0.45; cursor: not-allowed; }
+/* 紧凑保存状态指示器：工具栏保存按钮旁（dirty=琥珀点 / error=红点；idle 与 saving 不渲染） */
+.wf-save-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 4px;
+  height: 26px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.wf-save-mini::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-text-tertiary);
+  flex: 0 0 auto;
+}
+.wf-save-mini--dirty { color: var(--color-warning); }
+.wf-save-mini--dirty::before { background: var(--color-warning); }
+.wf-save-mini--error { color: var(--color-danger); }
+.wf-save-mini--error::before { background: var(--color-danger); }
 .wf-tbtn {
   display: inline-flex;
   align-items: center;
@@ -4418,7 +4332,42 @@ body.kb-resizing {
 }
 .wf-kbview__textarea[readonly] { color: var(--muted); }
 /* 头栏右侧按钮组（预览切换 + 保存） */
-.wf-kbview__editor-ops { display: flex; gap: 6px; flex: 0 0 auto; }
+.wf-kbview__editor-ops { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
+/* md 头栏显示模式切换（预览 / 分栏编辑 / 源码） */
+.wf-kbview__modes { display: inline-flex; gap: 2px; flex: 0 0 auto; }
+.wf-kbview__mode {
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+.wf-kbview__mode:hover { color: var(--text); }
+.wf-kbview__mode.is-active {
+  background: var(--accent-lo);
+  color: var(--accent);
+  font-weight: 600;
+}
+/* md 分栏编辑：左源码（可编辑）+ 右实时渲染，边看边改（Typora 式） */
+.wf-kbview__splitedit {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.wf-kbview__splitedit .wf-kbview__textarea {
+  flex: 1 1 50%;
+  min-width: 0;
+  overflow: auto;
+  border-right: 1px solid var(--border);
+}
+.wf-kbview__splitedit .wf-kbview__preview {
+  flex: 1 1 50%;
+  min-width: 0;
+  overflow: auto;
+}
 /* md / html 预览态 */
 .wf-kbview__preview {
   flex: 1 1 auto; min-height: 120px;

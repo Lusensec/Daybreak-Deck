@@ -190,8 +190,8 @@ UNTETHERED_COMMANDS = frozenset({
     "workflow.running.list",
     # 拉取上游 /models 最长等待 20 秒，不应阻塞其他设置与菜单操作
     "llm.remote_models",
-    # Gitee 备份上传可能耗时数十秒，不占全局串行锁
-    "backup.run_now",
+    # Gitee 备份上传/列目录/还原可能耗时数十秒，不占全局串行锁
+    "backup.run_now", "backup.list", "backup.restore",
 })
 
 

@@ -474,7 +474,11 @@ export function SideNav({ mobileOpen, onClose }: {
               title="内置浏览器（有激活标签指向激活标签，否则打开首页）"
               onClick={() => goFixed(browserTo)}
             />
-            {collapsed ? null : <div className="side-nav__section">我的菜单</div>}
+            {collapsed ? (
+              <div className="side-nav__divider" role="separator" />
+            ) : (
+              <div className="side-nav__section">我的菜单</div>
+            )}
           </>
         ) : null}
 

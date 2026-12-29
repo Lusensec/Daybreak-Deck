@@ -13,7 +13,7 @@
   border-radius: 0;
 }
 
-/* 知识库详情页（/knowledge/:id）：页头 + 内容浏览铺满剩余高度 */
+/* 知识库详情页（/knowledge/:id）：标签栏 + 内容浏览铺满剩余高度（库级操作改走文件列表右键菜单） */
 .kb-detail { display: flex; flex-direction: column; height: 100%; }
 .kb-detail__body { flex: 1; min-height: 0; overflow: hidden; display: flex; }
 .kb-detail__body .wf-kbview {

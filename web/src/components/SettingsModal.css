@@ -104,6 +104,12 @@
   color: var(--color-text-tertiary);
   text-align: center;
 }
+.settings-rail__divider {
+  height: 1px;
+  background: var(--color-border-subtle);
+  margin: var(--space-2) var(--space-3);
+  flex-shrink: 0;
+}
 .settings-tab {
   display: inline-flex;
   align-items: center;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router";
-import { BookOpen, FolderOpen, Loader2, Pencil, RefreshCw, Upload, XCircle } from "lucide-react";
+import { Loader2, XCircle } from "lucide-react";
 import { sendCommand } from "../services/ws";
 import { useToast } from "../components/toast";
 import { promptOpen } from "../components/PromptDialog";
@@ -8,7 +8,7 @@ import { KnowledgeTabBar } from "../features/knowledge/KnowledgeTabBar";
 import { useKnowledgeTabs } from "../features/knowledge/tabs";
 import { useKnowledgeStore } from "../features/workflow/knowledge";
 import { KnowledgeFileViewer } from "../features/workflow/managers";
-import { Button, EmptyState, PageHeader } from "../ui";
+import { Button, EmptyState } from "../ui";
 import "./WorkflowPage.css";
 import "./KnowledgePage.css";
 
@@ -103,67 +103,6 @@ export function KnowledgeDetailPage() {
   return (
     <div className="kb-detail wf-page">
       <KnowledgeTabBar />
-      <div className="wf-list__head">
-        <PageHeader
-          breadcrumb={[
-            { label: "工作台", onClick: () => navigate("/") },
-            { label: "知识库", onClick: () => navigate("/knowledge") },
-            { label: name },
-          ]}
-          icon={<BookOpen size={18} />}
-          title={
-            <>
-              {name}
-              <span className="wf-list__stat">
-                {base ? `${base.description ? base.description + " · " : ""}${base.file_count ?? 0} 个文本文件 · ${base.local ? "本地副本" : "外部引用"}` : ""}
-              </span>
-            </>
-          }
-          actions={
-            <>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<RefreshCw size={14} />}
-                loading={loading}
-                onClick={() => { void load(true); setFileRev((n) => n + 1); }}
-              >
-                刷新
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<Pencil size={14} />}
-                onClick={() => void rename()}
-              >
-                重命名
-              </Button>
-              {base?.local === true ? (
-                <>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<Upload size={14} />}
-                    loading={importing === "file"}
-                    onClick={() => void importFrom("file")}
-                  >
-                    上传文件
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<FolderOpen size={14} />}
-                    loading={importing === "folder"}
-                    onClick={() => void importFrom("folder")}
-                  >
-                    上传文件夹
-                  </Button>
-                </>
-              ) : null}
-            </>
-          }
-        />
-      </div>
 
       {base === undefined ? (
         <div className="kb-detail__body">
@@ -175,7 +114,15 @@ export function KnowledgeDetailPage() {
         </div>
       ) : (
         <div className="kb-detail__body">
-          <KnowledgeFileViewer key={`${id}:${fileRev}`} baseId={id} />
+          <KnowledgeFileViewer
+            key={`${id}:${fileRev}`}
+            baseId={id}
+            canImport={base.local === true}
+            onRefresh={() => { void load(true); setFileRev((n) => n + 1); }}
+            onRename={() => void rename()}
+            onImportFile={() => void importFrom("file")}
+            onImportFolder={() => void importFrom("folder")}
+          />
         </div>
       )}
     </div>

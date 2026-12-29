@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useLocation } from "react-router";
-import { Pencil, Plus, Trash2, Eye, PanelLeft, Star, FolderOpen, Info, Copy, X } from "lucide-react";
+import { Pencil, Plus, Trash2, Eye, PanelLeft, Star, FolderOpen, Info, Copy, X, RefreshCw } from "lucide-react";
 import { useMenuStore } from "../features/menu/store";
 import { sendCommand } from "../services/ws";
 import { useToastStore } from "./toast";
@@ -29,7 +29,7 @@ export interface CtxItem {
   label: string;
   /** sep=true 时渲染为分隔线（label/icon 被忽略） */
   sep?: boolean;
-  icon?: "pencil" | "plus" | "trash" | "eye" | "panel-left" | "star" | "folder" | "info" | "copy";
+  icon?: "pencil" | "plus" | "trash" | "eye" | "panel-left" | "star" | "folder" | "info" | "copy" | "refresh";
   danger?: boolean;
   run: () => void | Promise<void>;
 }
@@ -93,7 +93,7 @@ export function CtxMenu({ state, items, onClose }: { state: CtxState; items: Ctx
                 void Promise.resolve(it.run()).finally(onClose);
               }}
             >
-              {it.icon === "pencil" ? <Pencil size={13} /> : it.icon === "plus" ? <Plus size={13} /> : it.icon === "trash" ? <Trash2 size={13} /> : it.icon === "eye" ? <Eye size={13} /> : it.icon === "panel-left" ? <PanelLeft size={13} /> : it.icon === "star" ? <Star size={13} /> : it.icon === "folder" ? <FolderOpen size={13} /> : it.icon === "info" ? <Info size={13} /> : it.icon === "copy" ? <Copy size={13} /> : null}
+              {it.icon === "pencil" ? <Pencil size={13} /> : it.icon === "plus" ? <Plus size={13} /> : it.icon === "trash" ? <Trash2 size={13} /> : it.icon === "eye" ? <Eye size={13} /> : it.icon === "panel-left" ? <PanelLeft size={13} /> : it.icon === "star" ? <Star size={13} /> : it.icon === "folder" ? <FolderOpen size={13} /> : it.icon === "info" ? <Info size={13} /> : it.icon === "copy" ? <Copy size={13} /> : it.icon === "refresh" ? <RefreshCw size={13} /> : null}
               {it.label}
             </button>
           )
