@@ -21,7 +21,7 @@ import { bindWorkflowEvents, bindWorkflowRunEvents, setWorkflowCanvasAutoSaver, 
 import type { Workflow, WorkflowGroup, WorkflowNodeType, WorkflowSummary, WorkflowVariable, WorkflowViewport, RunStatus } from "../features/workflow/store";
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
-import { useWorkflowStatusStore } from "../store/workflowStatus";
+import { useWorkflowStatusStore, useWorkflowStatus } from "../store/workflowStatus";
 import { AgentChatPanel } from "../features/workflow/agent/AgentChatPanel";
 import { AgentSkillPicker } from "../features/workflow/agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKnowledgePicker";
@@ -899,6 +899,8 @@ export function WorkflowListPage() {
   const list = useWorkflowStore((s) => s.list);
   const groups = useWorkflowStore((s) => s.groups);
   const loading = useWorkflowStore((s) => s.loading);
+  /** 三色状态点：黄=运行中 / 绿=完成未查看(成功) / 红=失败未查看 */
+  const { running, unviewed } = useWorkflowStatus();
   const loadList = useWorkflowStore((s) => s.loadList);
   const loadGroups = useWorkflowStore((s) => s.loadGroups);
   const createGroup = useWorkflowStore((s) => s.createGroup);
@@ -1105,12 +1107,39 @@ export function WorkflowListPage() {
   })();
   const startCreate = () => { setNewName("未命名工作流"); setNewGroup(""); setCreating(true); };
 
+  function wfStatus(id: string): "running" | "ok" | "err" | null {
+    if (running.has(id)) return "running";
+    const u = unviewed.get(id);
+    return u ? (u.ok ? "ok" : "err") : null;
+  }
+
+  /** 分组聚合状态（优先级：running > err > ok > null） */
+  function groupStatus(workflows: WorkflowSummary[]): "running" | "ok" | "err" | null {
+    let hasRunning = false, hasErr = false, hasOk = false;
+    for (const w of workflows) {
+      if (running.has(w.id)) hasRunning = true;
+      else {
+        const u = unviewed.get(w.id);
+        if (u) { if (u.ok) hasOk = true; else hasErr = true; }
+      }
+    }
+    if (hasRunning) return "running";
+    if (hasErr) return "err";
+    if (hasOk) return "ok";
+    return null;
+  }
+
   function renderWorkflowCard(item: WorkflowSummary) {
     const sched = schedules[item.id];
     return (
       <div className="wf-card" key={item.id}>
         <button className="wf-card__main" onClick={() => void openWorkflow(item.id, item.name)} title="打开画布">
-          <span className="wf-card__name">{item.name || "未命名工作流"}</span>
+          <span className="wf-card__name">
+            {item.name || "未命名工作流"}
+            {wfStatus(item.id) ? (
+              <span className={`nav-status-dot nav-status-dot--${wfStatus(item.id)}`} />
+            ) : null}
+          </span>
           <span className="wf-card__meta">
             {item.node_count} 个节点 · 更新于 {formatTime(item.updated_at)}
           </span>
@@ -1295,7 +1324,12 @@ export function WorkflowListPage() {
                     className="agent-group__cube"
                     style={{ background: s.color || "var(--accent, #4f46e5)" }}
                   />
-                  <span className="agent-group__name">{s.name}</span>
+                  <span className="agent-group__name">
+                    {s.name}
+                    {groupStatus(s.workflows) ? (
+                      <span className={`nav-status-dot nav-status-dot--${groupStatus(s.workflows)}`} />
+                    ) : null}
+                  </span>
                   <span className="agent-group__badge">{s.workflows.length}</span>
                   {!s.isUngrouped && grp ? (
                     <>

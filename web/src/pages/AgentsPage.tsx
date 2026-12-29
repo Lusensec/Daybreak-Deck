@@ -32,6 +32,7 @@ import { useMcpStore, type McpServer } from "../features/workflow/mcp";
 import { useSubagentStore } from "../features/workflow/subagents";
 import { usePluginStore, savedDefaultsOf } from "../features/workflow/plugins";
 import { useSettingsModal } from "../store/settingsModal";
+import { useAgentStatus } from "../store/agentStatus";
 import { createPortal } from "react-dom";
 import {
   AgentMcpPicker, AgentPluginToolPicker, AgentSubagentPicker,
@@ -858,6 +859,8 @@ export function AgentListPage() {
   const toast = useToast();
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  /** 三色状态点：黄=运行中 / 绿=完成未查看(成功) / 红=失败未查看 */
+  const { running, unviewed } = useAgentStatus();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
@@ -1150,6 +1153,28 @@ export function AgentListPage() {
   })();
   const startCreate = () => { setNewName(""); setNewAgentGroup(""); setCreating(true); };
 
+  function agentStatus(id: string): "running" | "ok" | "err" | null {
+    if (running.has(id)) return "running";
+    const u = unviewed.get(id);
+    return u ? (u.ok ? "ok" : "err") : null;
+  }
+
+  /** 分组聚合状态（优先级：running > err > ok > null） */
+  function groupStatus(agentsList: AgentSummary[]): "running" | "ok" | "err" | null {
+    let hasRunning = false, hasErr = false, hasOk = false;
+    for (const a of agentsList) {
+      if (running.has(a.id)) hasRunning = true;
+      else {
+        const u = unviewed.get(a.id);
+        if (u) { if (u.ok) hasOk = true; else hasErr = true; }
+      }
+    }
+    if (hasRunning) return "running";
+    if (hasErr) return "err";
+    if (hasOk) return "ok";
+    return null;
+  }
+
   function renderAgentCard(item: AgentSummary) {
     return (
       <div className="wf-card" key={item.id}>
@@ -1158,7 +1183,12 @@ export function AgentListPage() {
           title="打开 Agent 详情"
           onClick={() => openAgent(item)}
         >
-          <span className="wf-card__name">{item.name || "未命名 Agent"}</span>
+          <span className="wf-card__name">
+            {item.name || "未命名 Agent"}
+            {agentStatus(item.id) ? (
+              <span className={`nav-status-dot nav-status-dot--${agentStatus(item.id)}`} />
+            ) : null}
+          </span>
           <span className="wf-card__meta">
             {item.description || "暂无描述"}
           </span>
@@ -1359,7 +1389,12 @@ export function AgentListPage() {
                     className="agent-group__cube"
                     style={{ background: s.color || "var(--accent, #4f46e5)" }}
                   />
-                  <span className="agent-group__name">{s.name}</span>
+                  <span className="agent-group__name">
+                    {s.name}
+                    {groupStatus(s.agents) ? (
+                      <span className={`nav-status-dot nav-status-dot--${groupStatus(s.agents)}`} />
+                    ) : null}
+                  </span>
                   <span className="agent-group__badge">{s.agents.length}</span>
                   {!s.isUngrouped && grp ? (
                     <>

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.88"
+APP_VERSION = "3.2.89"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.89":
+"""
+工作流 / Agent 列表页三色状态点：
+1、Agent 列表页卡片与分组名新增三色状态点（黄=运行中 / 绿=完成未查看 / 红=失败未查看），数据来自 useAgentStatus store；分组名按 running > err > ok 优先级聚合
+2、工作流列表页同步引入三色状态点：useWorkflowStatus 新增 running / unviewed 暴露，卡片与分组名（同优先级聚合）实时显示运行 / 完成 / 失败状态
+""",
     "v3.2.88":
 """
 Agent 知识库写入 + 浮动窗口支持知识库 + 侧栏精简：
