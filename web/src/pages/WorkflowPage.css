@@ -3193,6 +3193,13 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
   font-size: 11px;
   color: var(--muted);
 }
+/* 工具白名单分组可折叠：标题行加 chevron，点击收/放本组条目 */
+.wf-agent-tools__title--toggle {
+  display: inline-flex; align-items: center; gap: 4px;
+  width: fit-content;
+  cursor: pointer; user-select: none;
+}
+.wf-agent-tools__title--toggle:hover { color: var(--text); }
 .wf-agent-tools__head {
   display: flex;
   align-items: center;

@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.78"
+APP_VERSION = "3.2.79"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.79":
+"""
+Agent 配置页布局调整 + 工具白名单分组可折叠：
+1、工具白名单四个分组（内置工具 / 浏览器工具 / 桌面操作工具 / 插件工具）标题行可点击折叠 / 展开（chevron 指示），折叠状态记忆到 localStorage（agents.toolGroupsClosed），长工具清单可按需收起
+2、Skill 区独立成节（wf-ai-section）：AgentSkillPicker 挂载 / 卸载 +「管理」入口（Skill 库新增 / 编辑 / 删除），已挂载技能以 chips 展示（未登记 / 已失效灰显提示）；子 Agent 区同步调整布局，说明选中技能注入系统提示词概要、Agent 经 skill_load 按需读取正文
+""",
     "v3.2.78":
 """
 子 Agent 库支持绑定全局 Agent（ref_agent）：

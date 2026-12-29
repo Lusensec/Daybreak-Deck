@@ -2028,6 +2028,31 @@ export function AgentDetailPage() {
   const [paramOpen, setParamOpen] = useState<Record<string, boolean>>({});
   // MCP 服务工具列表展开状态（服务 id -> open），默认收起
   const [mcpOpen, setMcpOpen] = useState<Record<string, boolean>>({});
+  // 工具白名单分组收起状态（分组 key -> closed），默认全展开，记忆到 localStorage
+  const [toolGroupsClosed, setToolGroupsClosed] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem("agents.toolGroupsClosed");
+      const arr = raw ? (JSON.parse(raw) as unknown) : null;
+      return new Set(Array.isArray(arr) ? arr.filter((k): k is string => typeof k === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "agents.toolGroupsClosed",
+        JSON.stringify([...toolGroupsClosed]),
+      );
+    } catch { /* 隐私模式等写入失败时不记忆 */ }
+  }, [toolGroupsClosed]);
+  const toggleToolGroup = (key: string) => {
+    setToolGroupsClosed((cur) => {
+      const next = new Set(cur);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+  };
 
   useEffect(() => {
     void loadSkills();
@@ -4439,8 +4464,16 @@ export function AgentDetailPage() {
             </div>
             <div className="wf-agent-tools">
               <div className="wf-agent-tools__group">
-                <div className="wf-agent-tools__title">内置工具</div>
-                {BUILTIN_TOOLS.map((tool) => {
+                <div
+                  className={"wf-agent-tools__title wf-agent-tools__title--toggle" + (toolGroupsClosed.has("builtin") ? " is-closed" : "")}
+                  role="button"
+                  aria-expanded={!toolGroupsClosed.has("builtin")}
+                  onClick={() => toggleToolGroup("builtin")}
+                >
+                  {toolGroupsClosed.has("builtin") ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  内置工具
+                </div>
+                {toolGroupsClosed.has("builtin") ? null : BUILTIN_TOOLS.map((tool) => {
                   const token = `builtin:${tool.name}`;
                   return (
                     <label className="wf-agent-tool" key={token} title={tool.desc}>
@@ -4456,8 +4489,16 @@ export function AgentDetailPage() {
                 })}
               </div>
               <div className="wf-agent-tools__group">
-                <div className="wf-agent-tools__title">浏览器工具</div>
-                {BROWSER_TOOLS.map((tool) => {
+                <div
+                  className={"wf-agent-tools__title wf-agent-tools__title--toggle" + (toolGroupsClosed.has("browser") ? " is-closed" : "")}
+                  role="button"
+                  aria-expanded={!toolGroupsClosed.has("browser")}
+                  onClick={() => toggleToolGroup("browser")}
+                >
+                  {toolGroupsClosed.has("browser") ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  浏览器工具
+                </div>
+                {toolGroupsClosed.has("browser") ? null : BROWSER_TOOLS.map((tool) => {
                   const token = `browser:${tool.name}`;
                   return (
                     <label className="wf-agent-tool" key={token} title={tool.desc}>
@@ -4473,27 +4514,47 @@ export function AgentDetailPage() {
                 })}
               </div>
               <div className="wf-agent-tools__group">
-                <div className="wf-agent-tools__title">桌面操作工具</div>
-                <div className="wf-field__hint">桌面操作需在工作台设置中开启；写动作默认逐次确认</div>
-                {COMPUTER_TOOLS.map((tool) => {
-                  const token = `computer:${tool.name}`;
-                  return (
-                    <label className="wf-agent-tool" key={token} title={tool.desc}>
-                      <input
-                        type="checkbox"
-                        checked={selectedTools.has(token)}
-                        onChange={(e) => toggleTool(token, e.target.checked)}
-                      />
-                      <span className="wf-agent-tool__name">{tool.label}</span>
-                      <span className="wf-agent-tool__desc">{tool.desc}</span>
-                    </label>
-                  );
-                })}
+                <div
+                  className={"wf-agent-tools__title wf-agent-tools__title--toggle" + (toolGroupsClosed.has("computer") ? " is-closed" : "")}
+                  role="button"
+                  aria-expanded={!toolGroupsClosed.has("computer")}
+                  onClick={() => toggleToolGroup("computer")}
+                >
+                  {toolGroupsClosed.has("computer") ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  桌面操作工具
+                </div>
+                {toolGroupsClosed.has("computer") ? null : (
+                  <>
+                    <div className="wf-field__hint">桌面操作需在工作台设置中开启；写动作默认逐次确认</div>
+                    {COMPUTER_TOOLS.map((tool) => {
+                      const token = `computer:${tool.name}`;
+                      return (
+                        <label className="wf-agent-tool" key={token} title={tool.desc}>
+                          <input
+                            type="checkbox"
+                            checked={selectedTools.has(token)}
+                            onChange={(e) => toggleTool(token, e.target.checked)}
+                          />
+                          <span className="wf-agent-tool__name">{tool.label}</span>
+                          <span className="wf-agent-tool__desc">{tool.desc}</span>
+                        </label>
+                      );
+                    })}
+                  </>
+                )}
               </div>
               {/* 插件工具：选择已安装插件的工具，可覆盖参数（档案 tool_params，优先于插件库默认参数） */}
               <div className="wf-agent-tools__group">
                 <div className="wf-agent-tools__head">
-                  <div className="wf-agent-tools__title">插件工具</div>
+                  <div
+                    className={"wf-agent-tools__title wf-agent-tools__title--toggle" + (toolGroupsClosed.has("plugin") ? " is-closed" : "")}
+                    role="button"
+                    aria-expanded={!toolGroupsClosed.has("plugin")}
+                    onClick={() => toggleToolGroup("plugin")}
+                  >
+                    {toolGroupsClosed.has("plugin") ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                    插件工具
+                  </div>
                   <div className="wf-agent-tools__headactions">
                     <AgentPluginToolPicker
                       plugins={plugins}
@@ -4511,7 +4572,7 @@ export function AgentDetailPage() {
                     </button>
                   </div>
                 </div>
-                {pluginRows.length === 0 ? (
+                {toolGroupsClosed.has("plugin") ? null : (pluginRows.length === 0 ? (
                   <div className="wf-agent-tools__empty">
                     {pluginsLoading ? "正在读取插件…"
                       : plugins.length === 0 ? "暂无插件，点击「管理」导入插件"
@@ -4630,8 +4691,63 @@ export function AgentDetailPage() {
                       ) : null}
                     </div>
                   );
-                })}
+                }))}
               </div>
+            </div>
+          </section>
+
+          <section className="wf-ai-section">
+            <div className="wf-agent-tools__head">
+              <div className="wf-ai-section__head">Skill · 已挂载 {doc.skills.length}</div>
+              <div className="wf-agent-tools__headactions">
+                <AgentSkillPicker
+                  skills={skills}
+                  selected={selectedSkills}
+                  loading={skillsLoading}
+                  onToggle={toggleSkill}
+                />
+                <button
+                  type="button"
+                  className="wf-btn wf-btn--sm"
+                  title="管理 Skill 库（新增/编辑/删除）"
+                  onClick={() => setSkillMgrOpen(true)}
+                >
+                  <Settings size={13} /> 管理
+                </button>
+              </div>
+            </div>
+            <div className="wf-field__hint">
+              选中的技能会注入系统提示词概要，Agent 通过 skill_load 按需读取正文。
+            </div>
+            <div className="wf-agent-tools">
+              {doc.skills.length === 0 ? (
+                <div className="wf-agent-tools__empty">尚未挂载 Skill</div>
+              ) : doc.skills.map((sid) => {
+                  const meta = skills.find((s) => s.id === sid);
+                  const missing = !meta;
+                  return (
+                    <div
+                      key={sid}
+                      className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
+                      title={sid}
+                    >
+                      <span className="wf-agent-tool__name">
+                        {meta ? meta.name : `Skill 已失效（${sid}）`}
+                      </span>
+                      <span className="wf-agent-tool__desc">
+                        {missing ? "请从 Skill 库重新挂载" : (meta.description || meta.category || sid)}
+                      </span>
+                      <button
+                        type="button"
+                        className="wf-agent-tool__del"
+                        title="移除"
+                        onClick={() => toggleSkill(sid, false)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
             </div>
           </section>
 
@@ -4744,156 +4860,6 @@ export function AgentDetailPage() {
             </div>
           </section>
 
-          {/* 子 Agent / 全局 Agent 引用：主 Agent 通过工具委派任务，结果只回传摘要 */}
-          <section className="wf-ai-section">
-            <div className="wf-agent-tools__head">
-              <div className="wf-ai-section__head">子 Agent · 已选 {selectedSubagentIds.size + selectedAgentRefIds.size}</div>
-              <div className="wf-agent-tools__headactions">
-                <AgentSubagentPicker
-                  subagents={subagents}
-                  selected={selectedSubagentIds}
-                  loading={subagentsLoading}
-                  onToggle={(id, checked) => toggleTool(`subagent:${id}`, checked)}
-                  agents={globalAgents}
-                  selectedAgents={selectedAgentRefIds}
-                  onToggleAgent={(id, checked) => toggleTool(`agentref:${id}`, checked)}
-                  excludeAgentId={doc.id}
-                />
-                <button
-                  type="button"
-                  className="wf-btn wf-btn--sm"
-                  title="管理子 Agent（新增 / 编辑 / 删除）"
-                  onClick={() => openSettingsModal({ tab: "subagents" })}
-                >
-                  <Settings size={13} /> 管理
-                </button>
-              </div>
-            </div>
-            <div className="wf-field__hint">
-              在「管理」中维护子 Agent 后选择启用；Agent 通过工具把任务委派给子 Agent，结果只回传摘要。子 Agent 默认继承主 Agent 的工具（不包含其他子 Agent）。
-              也可勾选「全局 Agent」作为子 Agent：以该 Agent 的独立会话与工作区执行，对话记录进入其历史会话，超时按其档案 timeout，全自动执行（不弹审批 / 反问）。
-            </div>
-            <div className="wf-agent-tools">
-              {selectedSubagentIds.size + selectedAgentRefIds.size === 0 ? (
-                <div className="wf-agent-tools__empty">尚未添加子 Agent</div>
-              ) : (
-                <>
-                  {[...selectedSubagentIds].map((id) => {
-                    const config = subagents.find((s) => s.id === id);
-                    const missing = subagentsLoaded && !config;
-                    return (
-                      <div
-                        key={id}
-                        className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
-                        title={id}
-                      >
-                        <span className="wf-agent-tool__name">
-                          {config ? config.name : `子 Agent 已失效（${id}）`}
-                        </span>
-                        <span className="wf-agent-tool__desc">
-                          {missing
-                            ? "请到「管理」中重新创建或移除"
-                            : (config?.description || config?.model || id)}
-                        </span>
-                        <button
-                          type="button"
-                          className="wf-agent-tool__del"
-                          title="移除"
-                          onClick={() => toggleTool(`subagent:${id}`, false)}
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                  {[...selectedAgentRefIds].map((aid) => {
-                    const refAgent = globalAgents.find((a) => a.id === aid);
-                    const missing = globalAgentsLoaded && !refAgent;
-                    return (
-                      <div
-                        key={aid}
-                        className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
-                        title={aid}
-                      >
-                        <span className="wf-agent-tool__name">
-                          {refAgent?.name ? `${refAgent.name}（全局 Agent）` : `全局 Agent 已失效（${aid}）`}
-                        </span>
-                        <span className="wf-agent-tool__desc">
-                          {missing
-                            ? "该全局 Agent 已不存在，请移除或重新选择"
-                            : (refAgent?.description || "全局 Agent · 独立会话与工作区")}
-                        </span>
-                        <button
-                          type="button"
-                          className="wf-agent-tool__del"
-                          title="移除"
-                          onClick={() => toggleTool(`agentref:${aid}`, false)}
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </>
-              )}
-            </div>
-          </section>
-
-          <section className="wf-ai-section">
-            <div className="wf-agent-tools__head">
-              <div className="wf-ai-section__head">Skill · 已挂载 {doc.skills.length}</div>
-              <div className="wf-agent-tools__headactions">
-                <AgentSkillPicker
-                  skills={skills}
-                  selected={selectedSkills}
-                  loading={skillsLoading}
-                  onToggle={toggleSkill}
-                />
-                <button
-                  type="button"
-                  className="wf-btn wf-btn--sm"
-                  title="管理 Skill 库（新增/编辑/删除）"
-                  onClick={() => setSkillMgrOpen(true)}
-                >
-                  <Settings size={13} /> 管理
-                </button>
-              </div>
-            </div>
-            <div className="wf-field__hint">
-              选中的技能会注入系统提示词概要，Agent 通过 skill_load 按需读取正文。
-            </div>
-            <div className="wf-agent-tools">
-              {doc.skills.length === 0 ? (
-                <div className="wf-agent-tools__empty">尚未挂载 Skill</div>
-              ) : doc.skills.map((sid) => {
-                  const meta = skills.find((s) => s.id === sid);
-                  const missing = !meta;
-                  return (
-                    <div
-                      key={sid}
-                      className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
-                      title={sid}
-                    >
-                      <span className="wf-agent-tool__name">
-                        {meta ? meta.name : `Skill 已失效（${sid}）`}
-                      </span>
-                      <span className="wf-agent-tool__desc">
-                        {missing ? "请从 Skill 库重新挂载" : (meta.description || meta.category || sid)}
-                      </span>
-                      <button
-                        type="button"
-                        className="wf-agent-tool__del"
-                        title="移除"
-                        onClick={() => toggleSkill(sid, false)}
-                      >
-                        <X size={12} />
-                      </button>
-                    </div>
-                  );
-                })}
-            </div>
-          </section>
-
           <section className="wf-ai-section">
             <div className="wf-agent-tools__head">
               <div className="wf-ai-section__head">
@@ -4996,6 +4962,101 @@ export function AgentDetailPage() {
                   </span>
                 </label>
               ))}
+            </div>
+          </section>
+
+          {/* 子 Agent / 全局 Agent 引用：主 Agent 通过工具委派任务，结果只回传摘要 */}
+          <section className="wf-ai-section">
+            <div className="wf-agent-tools__head">
+              <div className="wf-ai-section__head">子 Agent · 已选 {selectedSubagentIds.size + selectedAgentRefIds.size}</div>
+              <div className="wf-agent-tools__headactions">
+                <AgentSubagentPicker
+                  subagents={subagents}
+                  selected={selectedSubagentIds}
+                  loading={subagentsLoading}
+                  onToggle={(id, checked) => toggleTool(`subagent:${id}`, checked)}
+                  agents={globalAgents}
+                  selectedAgents={selectedAgentRefIds}
+                  onToggleAgent={(id, checked) => toggleTool(`agentref:${id}`, checked)}
+                  excludeAgentId={doc.id}
+                />
+                <button
+                  type="button"
+                  className="wf-btn wf-btn--sm"
+                  title="管理子 Agent（新增 / 编辑 / 删除）"
+                  onClick={() => openSettingsModal({ tab: "subagents" })}
+                >
+                  <Settings size={13} /> 管理
+                </button>
+              </div>
+            </div>
+            <div className="wf-field__hint">
+              在「管理」中维护子 Agent 后选择启用；Agent 通过工具把任务委派给子 Agent，结果只回传摘要。子 Agent 默认继承主 Agent 的工具（不包含其他子 Agent）。
+              也可勾选「全局 Agent」作为子 Agent：以该 Agent 的独立会话与工作区执行，对话记录进入其历史会话，超时按其档案 timeout，全自动执行（不弹审批 / 反问）。
+            </div>
+            <div className="wf-agent-tools">
+              {selectedSubagentIds.size + selectedAgentRefIds.size === 0 ? (
+                <div className="wf-agent-tools__empty">尚未添加子 Agent</div>
+              ) : (
+                <>
+                  {[...selectedSubagentIds].map((id) => {
+                    const config = subagents.find((s) => s.id === id);
+                    const missing = subagentsLoaded && !config;
+                    return (
+                      <div
+                        key={id}
+                        className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
+                        title={id}
+                      >
+                        <span className="wf-agent-tool__name">
+                          {config ? config.name : `子 Agent 已失效（${id}）`}
+                        </span>
+                        <span className="wf-agent-tool__desc">
+                          {missing
+                            ? "请到「管理」中重新创建或移除"
+                            : (config?.description || config?.model || id)}
+                        </span>
+                        <button
+                          type="button"
+                          className="wf-agent-tool__del"
+                          title="移除"
+                          onClick={() => toggleTool(`subagent:${id}`, false)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {[...selectedAgentRefIds].map((aid) => {
+                    const refAgent = globalAgents.find((a) => a.id === aid);
+                    const missing = globalAgentsLoaded && !refAgent;
+                    return (
+                      <div
+                        key={aid}
+                        className={"wf-agent-tool wf-agent-tool--selected wf-agent-tool--entry" + (missing ? " is-missing" : "")}
+                        title={aid}
+                      >
+                        <span className="wf-agent-tool__name">
+                          {refAgent?.name ? `${refAgent.name}（全局 Agent）` : `全局 Agent 已失效（${aid}）`}
+                        </span>
+                        <span className="wf-agent-tool__desc">
+                          {missing
+                            ? "该全局 Agent 已不存在，请移除或重新选择"
+                            : (refAgent?.description || "全局 Agent · 独立会话与工作区")}
+                        </span>
+                        <button
+                          type="button"
+                          className="wf-agent-tool__del"
+                          title="移除"
+                          onClick={() => toggleTool(`agentref:${aid}`, false)}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
           </section>
 
