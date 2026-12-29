@@ -1202,10 +1202,11 @@ def _register_builtin_commands() -> None:
         return result
 
     async def _knowledge_create(p, _ws) -> dict:
-        """新建空知识库：在 data/knowledge 下建本地副本目录"""
+        """新建空知识库：在 data/knowledge 下建本地副本目录（支持创建即入组）"""
         result = await asyncio.to_thread(
             _knowledge_call, knowledge_service.create_base,
-            str(p.get("name", "")), str(p.get("description", "")))
+            str(p.get("name", "")), str(p.get("description", "")),
+            str(p.get("folder_id", "")))
         await _bus.broadcast("knowledge.changed", {})
         return result
 
@@ -1234,6 +1235,54 @@ def _register_builtin_commands() -> None:
             _knowledge_call, knowledge_service.save_base_file,
             str(p.get("id", "")), str(p.get("path", "")), str(p.get("content", "")))
 
+    # ---- 知识库分组（config/knowledge_groups.json）----
+    async def _knowledge_group_list(_p, _ws) -> dict:
+        return {"groups": await asyncio.to_thread(
+            _knowledge_call, knowledge_service.list_groups)}
+
+    async def _knowledge_group_create(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.create_group,
+            str(p.get("name", "")), str(p.get("color", "")))
+        await _bus.broadcast("knowledge.group.changed", {"source": "user"})
+        return {"group": group}
+
+    async def _knowledge_group_rename(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.rename_group,
+            str(p.get("id", "")), str(p.get("name", "")))
+        await _bus.broadcast("knowledge.group.changed", {"id": group["id"], "source": "user"})
+        return {"group": group}
+
+    async def _knowledge_group_color(p, _ws) -> dict:
+        group = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.set_group_color,
+            str(p.get("id", "")), str(p.get("color", "")))
+        await _bus.broadcast("knowledge.group.changed", {"id": group["id"], "source": "user"})
+        return {"group": group}
+
+    async def _knowledge_group_reorder(p, _ws) -> dict:
+        groups = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.reorder_groups, p.get("order") or [])
+        await _bus.broadcast("knowledge.group.changed", {"source": "user"})
+        return {"groups": groups}
+
+    async def _knowledge_group_delete(p, _ws) -> dict:
+        result = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.delete_group, str(p.get("id", "")))
+        await _bus.broadcast("knowledge.group.changed", {"id": str(p.get("id", "")), "source": "user"})
+        if result.get("cleared"):
+            await _bus.broadcast("knowledge.changed", {"source": "user"})
+        return result
+
+    async def _knowledge_move(p, _ws) -> dict:
+        """移动知识库到分组（folder_id 为空表示移出分组）"""
+        base = await asyncio.to_thread(
+            _knowledge_call, knowledge_service.move_base,
+            str(p.get("id", "")), str(p.get("folder_id", "")))
+        await _bus.broadcast("knowledge.changed", {"source": "user"})
+        return {"ok": True, "base": base}
+
     _bus.register("knowledge.list", _knowledge_list)
     _bus.register("knowledge.save", _knowledge_save)
     _bus.register("knowledge.create", _knowledge_create)
@@ -1242,6 +1291,13 @@ def _register_builtin_commands() -> None:
     _bus.register("knowledge.files", _knowledge_files)
     _bus.register("knowledge.read_file", _knowledge_read_file)
     _bus.register("knowledge.save_file", _knowledge_save_file)
+    _bus.register("knowledge.group.list", _knowledge_group_list)
+    _bus.register("knowledge.group.create", _knowledge_group_create)
+    _bus.register("knowledge.group.rename", _knowledge_group_rename)
+    _bus.register("knowledge.group.color", _knowledge_group_color)
+    _bus.register("knowledge.group.reorder", _knowledge_group_reorder)
+    _bus.register("knowledge.group.delete", _knowledge_group_delete)
+    _bus.register("knowledge.move", _knowledge_move)
 
     # ---- Agent 记忆（全局共享 + 单 Agent 专属）----
     def _memory_call(fn, *a, **kw):

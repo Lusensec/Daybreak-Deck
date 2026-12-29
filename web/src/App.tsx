@@ -20,6 +20,8 @@ const AgentListPage = lazy(() => import("./pages/AgentsPage").then((m) => ({ def
 const AgentDetailGate = lazy(() => import("./features/agent/AgentDetailGate").then((m) => ({ default: m.default })));
 /** 知识库独立页：与 工作台设置 → 知识库 共用同一套管理面板 */
 const KnowledgePage = lazy(() => import("./pages/KnowledgePage").then((m) => ({ default: m.KnowledgePage })));
+/** 知识库详情页（/knowledge/:id）：内容浏览 + 导入/重命名 */
+const KnowledgeDetailPage = lazy(() => import("./pages/KnowledgeDetailPage").then((m) => ({ default: m.KnowledgeDetailPage })));
 /** 仅开发态：UI 原语预览页（生产构建不注册该路由） */
 const UiPreviewPage = lazy(() => import("./pages/UiPreviewPage").then((m) => ({ default: m.UiPreviewPage })));
 
@@ -61,6 +63,7 @@ export default function App() {
           <Route path="agents/:id" element={<AgentDetailRoute />} />
           {/* 知识库：独立页面（与 工作台设置 → 知识库 共用同一套管理面板） */}
           <Route path="knowledge" element={<KnowledgePage />} />
+          <Route path="knowledge/:id" element={<KnowledgeDetailPage />} />
           {/* 工作流：列表 + 节点画布编辑（数据在 data/workflows，不进 config.json） */}
           <Route path="workflows" element={<WorkflowListPage />} />
           <Route path="workflows/:id" element={<WorkflowEditorPage />} />

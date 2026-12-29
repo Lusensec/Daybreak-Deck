@@ -274,7 +274,7 @@ function useSplitWidth(opts: {
 }
 
 /** 知识库内容浏览：左目录树 + 右编辑器（点开文本文件可查看并修改保存） */
-function KnowledgeFileViewer({ baseId }: { baseId: string }) {
+export function KnowledgeFileViewer({ baseId }: { baseId: string }) {
   const [files, setFiles] = useState<KbFileItem[]>([]);
   const [filesLoading, setFilesLoading] = useState(true);
   const [truncated, setTruncated] = useState(false);

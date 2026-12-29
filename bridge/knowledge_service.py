@@ -25,6 +25,7 @@ import shutil
 import sys
 import tempfile
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 # 项目根（bridge/knowledge_service.py → 上一级；frozen → exe 旁）
@@ -275,9 +276,188 @@ def _save_config(items: list) -> None:
         raise
 
 
+# ---------------------------- 知识库分组注册表 ----------------------------
+
+def _groups_path() -> Path:
+    return _PROJECT_ROOT / "config" / "knowledge_groups.json"
+
+
+def _load_groups() -> list:
+    try:
+        data = json.loads(_groups_path().read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("items")
+    if not isinstance(data, list):
+        return []
+    out = []
+    for g in data:
+        if not isinstance(g, dict):
+            continue
+        gid = str(g.get("id") or "").strip()
+        if not gid:
+            continue
+        order = g.get("order")
+        out.append({
+            "id": gid,
+            "name": str(g.get("name") or "") or "未命名分组",
+            "color": str(g.get("color") or ""),
+            "order": int(order) if isinstance(order, int) else 0,
+        })
+    out.sort(key=lambda item: (item["order"], item["id"]))
+    return out
+
+
+def _save_groups(groups: list) -> None:
+    path = _groups_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".knowledge_groups_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(groups, fh, ensure_ascii=False, indent=4)
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def _require_group(gid) -> str:
+    """校验分组存在并返回归一 id；不存在抛 KNOWLEDGE_GROUP_NOT_FOUND。"""
+    key = str(gid or "").strip()
+    if not key or not any(g["id"] == key for g in _load_groups()):
+        raise KnowledgeError("KNOWLEDGE_GROUP_NOT_FOUND", f"分组不存在：{gid}")
+    return key
+
+
+def list_groups() -> list:
+    """返回知识库分组（按 order 升序），带出每组当前知识库数量。"""
+    counts: dict = {}
+    for item in _load_config():
+        fid = str(item.get("folder_id") or "")
+        if fid:
+            counts[fid] = counts.get(fid, 0) + 1
+    groups = _load_groups()
+    for g in groups:
+        g["count"] = counts.get(g["id"], 0)
+    return groups
+
+
+def create_group(name: str, color: str = "") -> dict:
+    groups = _load_groups()
+    gid = uuid.uuid4().hex
+    order = max((g["order"] for g in groups), default=0) + 1
+    group = {"id": gid, "name": str(name or "").strip() or "未命名分组",
+             "color": str(color or ""), "order": order}
+    groups.append(group)
+    _save_groups(groups)
+    group["count"] = 0
+    return group
+
+
+def _mutate_group(gid, **fields) -> dict:
+    groups = _load_groups()
+    key = str(gid or "").strip()
+    for g in groups:
+        if g["id"] == key:
+            for k, v in fields.items():
+                g[k] = v
+            _save_groups(groups)
+            return dict(g)
+    raise KnowledgeError("KNOWLEDGE_GROUP_NOT_FOUND", f"分组不存在：{gid}")
+
+
+def rename_group(gid, name: str) -> dict:
+    return _mutate_group(gid, name=str(name or "").strip() or "未命名分组")
+
+
+def set_group_color(gid, color: str = "") -> dict:
+    return _mutate_group(gid, color=str(color or ""))
+
+
+def reorder_groups(ordered_ids: list) -> list:
+    """按给定 id 顺序重排；未列出的分组按原 order 追加在后。"""
+    groups = _load_groups()
+    id_order = [str(x) for x in (ordered_ids or [])]
+    pos = {gid: i for i, gid in enumerate(id_order)}
+    for i, g in enumerate(groups):
+        p = pos.get(g["id"])
+        g["order"] = p if p is not None else (len(id_order) + i)
+    groups.sort(key=lambda item: item["order"])
+    _save_groups(groups)
+    return groups
+
+
+def delete_group(gid) -> dict:
+    """删除分组：从注册表移除，并把该组下所有知识库的 folder_id 置空（不删知识库）。"""
+    target = _require_group(gid)
+    _save_groups([g for g in _load_groups() if g["id"] != target])
+    items = _load_config()
+    cleared = 0
+    for item in items:
+        if str(item.get("folder_id") or "") == target:
+            item["folder_id"] = ""
+            cleared += 1
+    if cleared:
+        _save_config(items)
+    return {"ok": True, "id": target, "cleared": cleared}
+
+
+def move_base(base_id, folder_id) -> dict:
+    """把知识库移入指定分组（folder_id 为空表示移出分组）。"""
+    key = str(base_id or "").strip()
+    folder = str(folder_id or "").strip()
+    items = _load_config()
+    target = next((x for x in items if str(x.get("id") or "") == key), None)
+    if target is None:
+        raise KnowledgeError("KNOWLEDGE_BASE_NOT_FOUND", f"知识库不存在：{key}")
+    if folder:
+        _require_group(folder)
+    target["folder_id"] = folder
+    _save_config(items)
+    return target
+
+
+# ---------------------------- 列表与统计 ----------------------------
+
+def _base_stats(path_text: str) -> tuple:
+    """统计知识库可检索文本文件数与最新修改时间（异常退化为 0 / ""）。"""
+    try:
+        files, _truncated = _iter_files([str(path_text or "")])
+    except Exception:
+        return 0, ""
+    count = 0
+    latest = 0.0
+    for p in files:
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            continue
+        count += 1
+        if mtime > latest:
+            latest = mtime
+    if count == 0 or latest <= 0:
+        return count, ""
+    try:
+        stamp = datetime.fromtimestamp(latest).isoformat(timespec="seconds")
+    except (OSError, OverflowError, ValueError):
+        stamp = ""
+    return count, stamp
+
+
 def list_bases() -> list:
-    """返回知识库列表（按名称排序）。"""
-    return sorted(_load_config(), key=lambda item: str(item.get("name") or ""))
+    """返回知识库列表（按名称排序），补充分组、文件数与更新时间。"""
+    out = []
+    for item in _load_config():
+        entry = dict(item)
+        entry["folder_id"] = str(entry.get("folder_id") or "")
+        file_count, updated_at = _base_stats(str(entry.get("path") or ""))
+        entry["file_count"] = file_count
+        entry["updated_at"] = updated_at
+        out.append(entry)
+    out.sort(key=lambda item: str(item.get("name") or ""))
+    return out
 
 
 def save_base(item) -> dict:
@@ -304,12 +484,21 @@ def save_base(item) -> dict:
         base_id = f"kb_{secrets.token_hex(6)}"
         while any(str(x.get("id") or "") == base_id for x in items):
             base_id = f"kb_{secrets.token_hex(6)}"
+    old_entry = next((x for x in items if str(x.get("id") or "") == base_id), None)
+    # 编辑元数据时未显式传 folder_id 则保留原分组，避免保存后丢分组
+    if "folder_id" in item:
+        folder = str(item.get("folder_id") or "").strip()
+        if folder:
+            _require_group(folder)
+    else:
+        folder = str((old_entry or {}).get("folder_id") or "")
     entry = {
         "id": base_id,
         "name": name,
         "path": target.as_posix(),
         "type": "folder" if target.is_dir() else "file",
         "description": str(item.get("description") or "").strip(),
+        "folder_id": folder,
     }
     # 本地副本库（目录在 data/knowledge 内）保留 local 标记，编辑后删除/导入仍按本地库处理
     if is_local_copy(str(target)):
@@ -465,7 +654,7 @@ def import_into(base_id, source) -> dict:
     return {"ok": True, "base": _base_entry(base_id), "files": count}
 
 
-def create_base(name: str, description: str = "") -> dict:
+def create_base(name: str, description: str = "", folder_id: str = "") -> dict:
     """新建空知识库：在 data/knowledge/<id>/ 建本地副本目录并登记条目。
 
     与导入一致（local=True），后续往该目录放文本文件即可被检索；
@@ -474,6 +663,9 @@ def create_base(name: str, description: str = "") -> dict:
     name = str(name or "").strip()
     if not name:
         raise KnowledgeError("KNOWLEDGE_BASE_INVALID", "知识库名称不能为空")
+    folder = str(folder_id or "").strip()
+    if folder:
+        _require_group(folder)
     items = _load_config()
     used = {str(x.get("name") or "") for x in items}
     final = name
@@ -494,6 +686,7 @@ def create_base(name: str, description: str = "") -> dict:
         "type": "folder",
         "description": str(description or "").strip(),
         "local": True,
+        "folder_id": folder,
     }
     items.append(entry)
     _save_config(items)

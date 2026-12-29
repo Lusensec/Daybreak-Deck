@@ -1,0 +1,112 @@
+import { create } from "zustand";
+
+/** 顶部知识库标签（类似浏览器标签页；仅 UI 状态，持久化到 localStorage） */
+export interface KnowledgeTab {
+  id: string;
+  name: string;
+}
+
+const STORAGE_KEY = "daybreak.knowledge.tabs";
+
+interface KnowledgeTabsState {
+  tabs: KnowledgeTab[];
+  activeId: string;
+  ensure: (id: string, name: string) => void;
+  rename: (id: string, name: string) => void;
+  close: (id: string) => void;
+  setActive: (id: string) => void;
+  /** 栏内拖放重排：把 fromId 标签插到 toId 标签的位置（目标右移）；自身/不存在 no-op */
+  moveTab: (fromId: string, toId: string) => void;
+}
+
+function load(): { tabs: KnowledgeTab[]; activeId: string } {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { tabs: [], activeId: "" };
+    const parsed = JSON.parse(raw) as { tabs?: unknown; activeId?: unknown };
+    const tabs = Array.isArray(parsed.tabs)
+      ? parsed.tabs
+          .filter((t): t is { id: string; name: string } =>
+            !!t && typeof (t as { id?: unknown }).id === "string")
+          .map((t) => ({ id: String(t.id), name: String(t.name ?? "") }))
+      : [];
+    const activeId = typeof parsed.activeId === "string" ? parsed.activeId : "";
+    return {
+      tabs,
+      activeId: tabs.some((t) => t.id === activeId) ? activeId : (tabs[0]?.id ?? ""),
+    };
+  } catch {
+    return { tabs: [], activeId: "" };
+  }
+}
+
+function persist(tabs: KnowledgeTab[], activeId: string): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ tabs, activeId }));
+  } catch {
+    /* localStorage 不可用时忽略（仅影响下次启动恢复） */
+  }
+}
+
+export const useKnowledgeTabs = create<KnowledgeTabsState>((set, get) => {
+  const initial = load();
+  return {
+    tabs: initial.tabs,
+    activeId: initial.activeId,
+
+    ensure: (id, name) => {
+      if (!id) return;
+      const label = name || "未命名知识库";
+      const tabs = get().tabs;
+      const idx = tabs.findIndex((t) => t.id === id);
+      const next = idx >= 0
+        ? tabs.map((t) => (t.id === id ? { ...t, name: label } : t))
+        : [...tabs, { id, name: label }];
+      set({ tabs: next, activeId: id });
+      persist(next, id);
+    },
+
+    rename: (id, name) => {
+      const tabs = get().tabs.map((t) => (
+        t.id === id ? { ...t, name: name || "未命名知识库" } : t
+      ));
+      set({ tabs });
+      persist(tabs, get().activeId);
+    },
+
+    close: (id) => {
+      const tabs = get().tabs;
+      const idx = tabs.findIndex((t) => t.id === id);
+      if (idx < 0) return;
+      const next = tabs.filter((t) => t.id !== id);
+      let activeId = get().activeId;
+      if (activeId === id) {
+        activeId = next[Math.min(idx, next.length - 1)]?.id ?? "";
+      }
+      set({ tabs: next, activeId });
+      persist(next, activeId);
+    },
+
+    setActive: (id) => {
+      set({ activeId: id });
+      persist(get().tabs, id);
+    },
+
+    moveTab: (fromId, toId) => {
+      const tabs = get().tabs;
+      const from = tabs.findIndex((t) => t.id === fromId);
+      const to = tabs.findIndex((t) => t.id === toId);
+      if (from < 0 || to < 0 || from === to) return;
+      const next = [...tabs];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      set({ tabs: next });
+      persist(next, get().activeId);
+    },
+  };
+});
+
+/** 顶部知识库入口路径：有激活标签时跳详情页，否则回列表页 */
+export function knowledgeEntryPath(activeId: string): string {
+  return activeId ? `/knowledge/${encodeURIComponent(activeId)}` : "/knowledge";
+}

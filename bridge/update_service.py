@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.82"
+APP_VERSION = "3.2.83"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.83":
+"""
+知识库详情页 / 标签页 + 知识库分组管理：
+1、新增知识库详情页（/knowledge/:id，侧栏 / 卡片点击进入）：标签栏（KnowledgeTabBar，标签可跨页保持、ensure 幂等登记）+ 页头（刷新 / 重命名 / 导入文件 / 导入文件夹 / 关闭），左侧文件树 + 右侧编辑器复用工作流 KnowledgeFileViewer（导入成功后重挂载刷新，按钮分类型加载态防连点）
+2、知识库分组管理：分组增 / 删 / 改名 / 换色 / 拖拽排序（config/knowledge_groups.json 持久化，经 knowledge.group.* 命令 + knowledge.group.changed 广播），新建知识库支持创建即入组（create_base 带 folder_id），知识库可移入 / 移出分组（knowledge.move，删除分组时清空成员库的 folder_id）
+3、知识库列表页接入分组区块与详情入口（KnowledgePage 576 行增量），store 增 group CRUD / reorder / moveBase 动作与乐观更新回滚（web/src/features/workflow/knowledge.ts +109）
+""",
     "v3.2.82":
 """
 品牌统一为 Daybreak Deck（弃用「曦枢 Lumen」）：

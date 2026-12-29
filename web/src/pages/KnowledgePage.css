@@ -12,3 +12,14 @@
   box-shadow: none;
   border-radius: 0;
 }
+
+/* 知识库详情页（/knowledge/:id）：页头 + 内容浏览铺满剩余高度 */
+.kb-detail { display: flex; flex-direction: column; height: 100%; }
+.kb-detail__body { flex: 1; min-height: 0; overflow: hidden; display: flex; }
+.kb-detail__body .wf-kbview {
+  flex: 1; min-width: 0;
+  /* 嵌入模态框时的上分隔（margin/padding/border-top）在详情页由页头自带，去掉避免双分隔线 */
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
