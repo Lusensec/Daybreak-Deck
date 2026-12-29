@@ -1,4 +1,29 @@
 {
     "version": 1,
-    "subagents": []
+    "subagents": [
+        {
+            "id": "agentref_cd7b04fe3b844be79f3c91f698185507",
+            "name": "全局 Agent · 测试 Agent",
+            "description": "",
+            "system_prompt": "",
+            "prompt": "",
+            "model": "",
+            "base_url": "",
+            "api_key": "",
+            "temperature": null,
+            "max_input_tokens": null,
+            "max_tokens": null,
+            "reasoning_effort": "",
+            "max_steps": 20,
+            "timeout": 300.0,
+            "tools_mode": "inherit",
+            "tools": [],
+            "tool_params": {},
+            "knowledge": [],
+            "knowledge_bases": [],
+            "skills": [],
+            "workspace": "",
+            "ref_agent": "cd7b04fe3b844be79f3c91f698185507"
+        }
+    ]
 }

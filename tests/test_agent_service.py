@@ -2465,3 +2465,27 @@ def test_subagent_inherits_parent_tools_without_agentref(
     )
 
     assert captured["child_tools"] == ["read_file"]
+
+
+def test_subagent_bound_to_global_agent_becomes_agentref(subagent_root, monkeypatch):
+    """子 Agent 库条目绑定全局 Agent（ref_agent）：解析成 agentref 执行条目。"""
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    subagent_service.save_subagent({"id": "bound", "ref_agent": "writer"})
+    entry = agent_service._build_tools(["subagent:bound"])[0]
+    assert entry["agent_ref"] is True
+    assert entry["subagent_id"] == "writer"
+    assert entry["config"]["id"] == "bound"
+    assert entry["config"]["ref_agent"] == "writer"
+    fn = entry["schema"]["function"]
+    assert fn["name"] == "subagent_bound"
+    assert "全局 Agent" in fn["description"]
+    assert list(fn["parameters"]["properties"]) == ["task"]
+
+
+def test_subagent_bound_missing_global_agent_warns(subagent_root, monkeypatch):
+    monkeypatch.setattr(agent_profile_service, "get_agent", _agentref_get_agent)
+    subagent_service.save_subagent({"id": "ghostbound", "ref_agent": "ghost"})
+    warnings: list = []
+    entries = agent_service._build_tools(["subagent:ghostbound"], warnings=warnings)
+    assert entries == []
+    assert any("ghost" in text for text in warnings)

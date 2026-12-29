@@ -10,7 +10,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-  Braces, Check, ChevronDown, ChevronRight, Copy, Download, FileArchive, FileText, Folder, FolderOpen,
+  Bot, Braces, Check, ChevronDown, ChevronRight, Copy, Download, FileArchive, FileText, Folder, FolderOpen,
   Loader2, MoreHorizontal, Package, Plus, Puzzle, Search, Settings, Sparkles, Trash2, Wrench, X,
 } from "lucide-react";
 import { useToast } from "../../components/toast";
@@ -31,6 +31,7 @@ import {
   type McpServer, type McpMarketItem,
 } from "./mcp";
 import { useSubagentStore, type SubagentConfig } from "./subagents";
+import { useSettingsModal } from "../../store/settingsModal";
 import { Markdown } from "../chat/Markdown";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "./agent/pickers/AgentKnowledgePicker";
@@ -2395,7 +2396,7 @@ export function SubagentManagerModal({
     tools_mode: "inherit" | "custom";
     tools: string[]; toolParams: Record<string, Record<string, unknown>>;
     knowledge: string[]; knowledgeBases: string[]; skills: string[];
-    workspace: string;
+    workspace: string; ref_agent: string;
   };
   const emptyDraft = (): Draft => ({
     id: "", name: "", description: "", system_prompt: "", prompt: "",
@@ -2404,6 +2405,7 @@ export function SubagentManagerModal({
     reasoning_effort: "", max_steps: "", timeout: "",
     tools_mode: "inherit", tools: [], toolParams: {},
     knowledge: [], knowledgeBases: [], skills: [], workspace: "",
+    ref_agent: "",
   });
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState(false);
@@ -2416,6 +2418,10 @@ export function SubagentManagerModal({
   const [kbOpen, setKbOpen] = useState(false);
   const [pluginLibOpen, setPluginLibOpen] = useState(false);
   const [skillLibOpen, setSkillLibOpen] = useState(false);
+  // 「新增子 Agent」：先选绑定已有全局 Agent（独立会话/工作区执行），或空白新建轻量配置
+  const [adding, setAdding] = useState(false);
+  const [globalAgents, setGlobalAgents] = useState<Array<{ id: string; name?: string; description?: string }>>([]);
+  const [globalAgentsLoading, setGlobalAgentsLoading] = useState(false);
 
   // 模态框可拖拽：标题栏作为把手
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -2427,6 +2433,27 @@ export function SubagentManagerModal({
   useEffect(() => { void loadMcp(); }, [loadMcp]);
   useEffect(() => { void loadKb(); }, [loadKb]);
   useEffect(() => { void loadSkills(); }, [loadSkills]);
+  // 全局 Agent 候选列表（新增时绑定用）；失败静默，降级显示 id
+  useEffect(() => {
+    let alive = true;
+    setGlobalAgentsLoading(true);
+    sendCommand("agent.list", {})
+      .then((r) => {
+        if (!alive) return;
+        const list = Array.isArray(r.agents) ? r.agents : [];
+        const agents: Array<{ id: string; name?: string; description?: string }> = [];
+        for (const raw of list) {
+          const item = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+          const id = String(item.id ?? "");
+          if (!id) continue;
+          agents.push({ id, name: String(item.name ?? ""), description: String(item.description ?? "") });
+        }
+        setGlobalAgents(agents);
+      })
+      .catch(() => { /* 静默：候选列表为空 */ })
+      .finally(() => { if (alive) setGlobalAgentsLoading(false); });
+    return () => { alive = false; };
+  }, []);
 
   // 已选 MCP 工具所在服务：打开配置时自动加载工具列表
   const draftTools = draft?.tools ?? [];
@@ -2464,16 +2491,57 @@ export function SubagentManagerModal({
       knowledgeBases: [...(item.knowledge_bases || [])],
       skills: [...(item.skills || [])],
       workspace: item.workspace || "",
+      ref_agent: item.ref_agent || "",
     };
   }
 
   const patch = (value: Partial<Draft>) =>
     setDraft((cur) => (cur ? { ...cur, ...value } : cur));
 
+  // 「新增」入口：弹出全局 Agent 绑定面板（也可空白新建轻量配置）
   function startNew() {
     setOptimize(null);
+    setAdding(true);
     setDraft(emptyDraft());
     setEditing(false);
+  }
+
+  function startBlank() {
+    setAdding(false);
+    setDraft(emptyDraft());
+    setEditing(false);
+  }
+
+  async function bindGlobalAgent(agent: { id: string; name?: string; description?: string }) {
+    // 生成不冲突的绑定配置 ID
+    const taken = new Set(subagents.map((s) => s.id));
+    let id = `agentref_${agent.id}`;
+    let seq = 2;
+    while (taken.has(id)) { id = `agentref_${agent.id}_${seq}`; seq += 1; }
+    setBusy(true);
+    try {
+      const refName = agent.name || agent.id;
+      const payload = {
+        id,
+        name: `全局 Agent · ${refName}`,
+        description: agent.description || "",
+        ref_agent: agent.id,
+        tools_mode: "inherit",
+      };
+      const r = await sendCommand("subagent.save", { subagent: payload });
+      toast.ok(`已绑定全局 Agent：${refName}`);
+      await load(true);
+      const saved = (r as { subagent?: SubagentConfig }).subagent;
+      setAdding(false);
+      if (saved) {
+        setDraft(toDraft(saved));
+        setEditing(true);
+      }
+    } catch (e) {
+      toast.err(`绑定全局 Agent 失败：${errText(e)}`);
+    } finally {
+      setBusy(false);
+    }
   }
 
   function selectItem(item: SubagentConfig) {
@@ -2513,6 +2581,8 @@ export function SubagentManagerModal({
       knowledge_bases: draft.knowledgeBases,
       skills: draft.skills,
       workspace: draft.workspace.trim(),
+      // 绑定全局 Agent（agentref）：空串表示普通子 Agent 配置
+      ref_agent: draft.ref_agent.trim(),
     };
     setBusy(true);
     try {
@@ -2697,12 +2767,56 @@ export function SubagentManagerModal({
                 onClick={() => selectItem(item)}
               >
                 <span>{item.name}</span>
-                <em>{item.tools_mode === "custom" ? "自定义工具" : "继承工具"}</em>
+                <em>{item.ref_agent
+                  ? `全局 Agent · ${item.ref_agent}`
+                  : (item.tools_mode === "custom" ? "自定义工具" : "继承工具")}</em>
               </button>
             ))}
           </aside>
           <section className="wf-pluginlib__main">
-            {!draft ? (
+            {adding ? (
+              <div className="wf-ai wf-subagent-form">
+                {/* 绑定全局 Agent */}
+                <section className="wf-ai-section">
+                  <div className="wf-ai-section__head">绑定已有全局 Agent</div>
+                  <div className="wf-field__hint">
+                    选择后将生成一条子 Agent 绑定配置：执行时以该全局 Agent 的独立会话、工作区与档案配置（提示词 / 模型 / 工具 / 知识库）运行，对话记录进入其历史会话，超时按其档案 timeout，全自动执行（不弹审批 / 反问）。
+                  </div>
+                  {globalAgentsLoading ? (
+                    <div className="wf-pluginlib__empty">正在读取全局 Agent…</div>
+                  ) : globalAgents.length === 0 ? (
+                    <div className="wf-pluginlib__empty">暂无全局 Agent，可先创建全局 Agent 或下方新建轻量配置</div>
+                  ) : (
+                    <div className="wf-subagent-bindlist">
+                      {globalAgents.map((agent) => (
+                        <button
+                          key={agent.id}
+                          type="button"
+                          className="wf-subagent-bindlist__item"
+                          disabled={busy}
+                          onClick={() => { void bindGlobalAgent(agent); }}
+                        >
+                          <Bot size={13} />
+                          <span className="wf-subagent-bindlist__name">{agent.name || agent.id}</span>
+                          <span className="wf-subagent-bindlist__desc">
+                            {agent.description || agent.id}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="wf-agent-tools__headactions">
+                    <button
+                      type="button"
+                      className="wf-btn wf-btn--sm"
+                      onClick={startBlank}
+                    >
+                      或新建轻量子 Agent 配置
+                    </button>
+                  </div>
+                </section>
+              </div>
+            ) : !draft ? (
               <div className="wf-pluginlib__empty">选择左侧子 Agent 进行编辑，或点击「新增子 Agent」。</div>
             ) : (
               <div className="wf-ai wf-subagent-form">
@@ -2721,27 +2835,68 @@ export function SubagentManagerModal({
                       <ValueInput value={draft.name} placeholder="显示名称" showVars={false}
                         onChange={(v) => patch({ name: v })} />
                     </AiRow>
-                    <AiRow name="description" label="描述" type="string">
-                      <AiTextArea value={draft.description} showVars={false}
-                        placeholder="描述该子 Agent 擅长什么（会展示给主 Agent）"
-                        rows={3}
-                        onOptimize={() => setOptimize({
-                          kind: "subagent_description", title: "描述",
-                          text: draft.description,
-                        })}
-                        onChange={(v) => patch({ description: v })} />
-                    </AiRow>
-                    <AiRow name="tools_mode" label="工具来源" type="string">
-                      <select className="wf-input wf-input--sm" value={draft.tools_mode}
-                        onChange={(e) => patch({ tools_mode: e.target.value === "custom" ? "custom" : "inherit" })}>
-                        <option value="inherit">继承主 Agent（不含子 Agent）</option>
-                        <option value="custom">自定义白名单</option>
-                      </select>
-                    </AiRow>
+                    {draft.ref_agent ? (
+                      <AiRow name="ref_agent" label="绑定全局 Agent" type="string" required>
+                        <input className="wf-input wf-input--sm" value={draft.ref_agent}
+                          disabled spellCheck={false} />
+                      </AiRow>
+                    ) : (
+                      <>
+                        <AiRow name="description" label="描述" type="string">
+                          <AiTextArea value={draft.description} showVars={false}
+                            placeholder="描述该子 Agent 擅长什么（会展示给主 Agent）"
+                            rows={3}
+                            onOptimize={() => setOptimize({
+                              kind: "subagent_description", title: "描述",
+                              text: draft.description,
+                            })}
+                            onChange={(v) => patch({ description: v })} />
+                        </AiRow>
+                        <AiRow name="tools_mode" label="工具来源" type="string">
+                          <select className="wf-input wf-input--sm" value={draft.tools_mode}
+                            onChange={(e) => patch({ tools_mode: e.target.value === "custom" ? "custom" : "inherit" })}>
+                            <option value="inherit">继承主 Agent（不含子 Agent）</option>
+                            <option value="custom">自定义白名单</option>
+                          </select>
+                        </AiRow>
+                      </>
+                    )}
                   </div>
-                  <div className="wf-field__hint">ID 保存后不可修改；描述会作为工具用途说明暴露给主 Agent。</div>
+                  <div className="wf-field__hint">
+                    {draft.ref_agent
+                      ? "ID 保存后不可修改；本页仅维护条目名称与绑定关系。"
+                      : "ID 保存后不可修改；描述会作为工具用途说明暴露给主 Agent。"}
+                  </div>
                 </section>
 
+                {/* 绑定全局 Agent 条目：模型 / 任务 / 工具 / 知识 / 技能 / 工作区等执行参数
+                    全部取被绑定 Agent 的档案，本表单不渲染这些失效分区，改到其详情页 */}
+                {draft.ref_agent ? (
+                  <section className="wf-ai-section">
+                    <div className="wf-ai-section__head">执行配置 · 取自被绑定 Agent</div>
+                    <div className="wf-field__hint">
+                      模型 / 接口与密钥 / 系统提示词 / 工具白名单 / 知识库 / 技能 / 工作区 / 超时
+                      全部按全局 Agent「{globalAgents.find((a) => a.id === draft.ref_agent)?.name || draft.ref_agent}」
+                      的档案执行，独立会话与工作区，全自动运行（不弹审批 / 反问）；这些参数在此页不生效。
+                    </div>
+                    <div className="wf-subagent-bindlist__jump">
+                      <button
+                        type="button"
+                        className="wf-btn wf-btn--sm"
+                        onClick={() => {
+                          // 先关「工作台设置」弹框（子 Agent 标签页所在弹框）与独立形态的子弹框，再切路由
+                          useSettingsModal.getState().closeModal();
+                          onClose?.();
+                          window.history.pushState({}, "", `/agents/${draft.ref_agent}`);
+                          window.dispatchEvent(new PopStateEvent("popstate"));
+                        }}
+                      >
+                        <Settings size={13} /> 到全局 Agent「{globalAgents.find((a) => a.id === draft.ref_agent)?.name || draft.ref_agent}」的设置页修改
+                      </button>
+                    </div>
+                  </section>
+                ) : (
+                  <>
                 {/* 模型 */}
                 <section className="wf-ai-section">
                   <div className="wf-ai-section__head">模型</div>
@@ -3206,6 +3361,8 @@ export function SubagentManagerModal({
                     )}
                   </div>
                 </section>
+                  </>
+                )}
 
                 {/* 输出 */}
                 <section className="wf-ai-section">
@@ -3240,7 +3397,9 @@ export function SubagentManagerModal({
                   ) : null}
                 </div>
                 <div className="wf-pluginlib__hint">
-                  子 Agent 会以独立上下文运行并把摘要返回主 Agent；默认继承主 Agent 工具，但不会自动获得其他子 Agent，避免意外递归。
+                  {draft.ref_agent
+                    ? `子调用以全局 Agent「${globalAgents.find((a) => a.id === draft.ref_agent)?.name || draft.ref_agent}」的独立会话与工作区执行，对话记录进入其历史会话，超时按其档案 timeout，全自动执行。`
+                    : "子 Agent 会以独立上下文运行并把摘要返回主 Agent；默认继承主 Agent 工具，但不会自动获得其他子 Agent，避免意外递归。"}
                 </div>
               </div>
             )}

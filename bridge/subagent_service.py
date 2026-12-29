@@ -155,6 +155,8 @@ def _validate(patch) -> dict:
         "knowledge_bases": _str_list(patch.get("knowledge_bases")),
         "skills": _str_list(patch.get("skills")),
         "workspace": _str(patch.get("workspace")),
+        # 绑定的全局 Agent（agentref）：执行时以该全局 Agent 的独立会话/工作区/档案生效
+        "ref_agent": _str(patch.get("ref_agent")),
     }
 
 

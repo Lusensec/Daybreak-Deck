@@ -25,6 +25,8 @@ export interface SubagentConfig {
   knowledge_bases: string[];
   skills: string[];
   workspace: string;
+  /** 绑定的全局 Agent（agentref）：非空时执行走该全局 Agent 的独立会话/工作区 */
+  ref_agent?: string;
 }
 
 interface SubagentState {

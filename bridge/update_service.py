@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.77"
+APP_VERSION = "3.2.78"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.78":
+"""
+子 Agent 库支持绑定全局 Agent（ref_agent）：
+1、子 Agent 库条目可绑定已有全局 Agent（ref_agent 字段）：绑定条目是引用壳，执行时走该全局 Agent 的独立会话 / 工作区 / 档案（提示词、模型、工具、知识库），对话记录进入其历史会话、超时按其档案，全自动执行（不弹审批 / 反问）；绑定目标不存在时跳过并提示
+2、「新增子 Agent」入口先展示全局 Agent 绑定面板（agent.list 候选，选中自动生成 agentref_<id> 绑定配置保存），也可空白新建轻量配置；绑定条目列表显示「全局 Agent · ……」标记，subagent.patch 支持 ref_agent 字段
+3、新增 scripts/dev_port_run.py 开发测试启动器：把 bridge 服务端口钉到 5xxxx（默认 55555），共享现有 data/ 与 config/，不影响 48765 的正式实例
+""",
     "v3.2.77":
 """
 全局 Agent 引用（agentref:）——把已有全局 Agent 作为子 Agent：

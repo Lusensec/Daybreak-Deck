@@ -3569,6 +3569,24 @@ body.wf-moving .wf-props__head { cursor: grabbing; }
 }
 .wf-subagent-form .wf-ai-section { padding: 12px 0; }
 .wf-subagent-form .wf-ai-colhead { padding-top: 2px; }
+/* 新增子 Agent 时绑定全局 Agent 的候选列表 */
+.wf-subagent-bindlist {
+  display: flex; flex-direction: column; gap: 4px;
+  margin: 8px 0; max-height: 260px; overflow-y: auto;
+}
+.wf-subagent-bindlist__item {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.4fr);
+  align-items: center; gap: 8px;
+  width: 100%; padding: 6px 8px;
+  border: 0; border-radius: 6px; background: transparent;
+  text-align: left; cursor: pointer;
+}
+.wf-subagent-bindlist__item:hover { background: var(--entry-bg); }
+.wf-subagent-bindlist__item:disabled { opacity: .55; cursor: default; }
+.wf-subagent-bindlist__item:disabled:hover { background: transparent; }
+.wf-subagent-bindlist__name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-subagent-bindlist__desc { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-subagent-bindlist__jump { margin-top: 8px; }
 .wf-mcpform { display: flex; flex-direction: column; gap: 10px; padding: 14px; overflow: auto; min-width: 0; }
 .wf-mcpform__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .wf-mcpform label { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--muted); }

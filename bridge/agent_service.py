@@ -908,14 +908,43 @@ def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
             except subagent_service.SubagentError:
                 warnings.append(f"子 Agent {subagent_id} 不存在，已跳过")
                 continue
-            name = _unique_tool_name(f"subagent_{subagent_id}", used)
-            entries.append({
-                "name": name,
-                "schema": _subagent_schema(name, config),
-                "kind": "subagent",
-                "subagent_id": subagent_id,
-                "config": config,
-            })
+            ref_agent = str(config.get("ref_agent") or "").strip()
+            if ref_agent:
+                # 绑定全局 Agent：子 Agent 库条目只是引用壳，执行走被引用 Agent 的
+                # 独立会话/工作区（agentref 分支），此处解析被引用档案
+                from . import agent_profile_service
+                try:
+                    gdoc = agent_profile_service.get_agent(ref_agent)
+                except agent_profile_service.AgentProfileError:
+                    warnings.append(
+                        f"子 Agent {subagent_id} 绑定的全局 Agent {ref_agent} "
+                        f"不存在，已跳过")
+                    continue
+                gname = str(gdoc.get("name") or ref_agent)
+                gdesc = str(gdoc.get("description") or gname)
+                name = _unique_tool_name(f"subagent_{subagent_id}", used)
+                entries.append({
+                    "name": name,
+                    "schema": _subagent_schema(name, {
+                        "description": (
+                            f"{gdesc}（绑定全局 Agent「{gname}」：独立会话与工作区，"
+                            f"全自动执行）"),
+                    }),
+                    "kind": "subagent",
+                    "subagent_id": ref_agent,
+                    "agent_ref": True,
+                    "config": {**config, "ref_agent": ref_agent,
+                               "ref_agent_name": gname},
+                })
+            else:
+                name = _unique_tool_name(f"subagent_{subagent_id}", used)
+                entries.append({
+                    "name": name,
+                    "schema": _subagent_schema(name, config),
+                    "kind": "subagent",
+                    "subagent_id": subagent_id,
+                    "config": config,
+                })
         elif text.startswith("agentref:"):
             ref_id = text.split(":", 1)[1].strip()
             if not ref_id:
