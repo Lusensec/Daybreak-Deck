@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.74"
+APP_VERSION = "3.2.75"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,11 +289,16 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.75":
+"""
+画布分组背景按主题区分（浅色可读性修正）：
+1、浅色主题下画布分组容器背景改用中性灰（neutral-400）12% 半透明：原 surface（白色）半透明在浅色下与 #f5f5f5 画布几乎同色、视觉上等同透明，改由中性灰调出层次；深色主题保持 24% surface 半透明（#292929 抬升面板）
+""",
     "v3.2.74":
 """
-画布分组框背景修复 + Agent 绑定选择器升级：
-1、分组容器背景由 24% 透明 surface 改为不透明 var(--color-surface)：浅色主题下纯白面板衬在 #f5f5f5 画布上清晰可辨（此前 24% 混合后与画布底色仅差 ~1% 灰度，视觉上等同于透明），深色主题为 #292929 抬升面板
-2、工作流页 Agent 绑定选择器（AgentBindingPicker）：一级为 agent.group.list 注册分组（悬停展开组内 Agent，带色块与计数），「未分组」兜底；搜索框有内容时退化为扁平过滤（组名命中整组保留，否则按 Agent 名称 / id 过滤），支持「不绑定（使用节点自己的配置）」，已失效的 Agent 置灰提示重选
+Agent 绑定选择器升级 + 画布分组背景区分主题：
+1、工作流页 Agent 绑定选择器（AgentBindingPicker）：一级为 agent.group.list 注册分组（悬停展开组内 Agent，带色块与计数），「未分组」兜底；搜索框有内容时退化为扁平过滤（组名命中整组保留，否则按 Agent 名称 / id 过滤），支持「不绑定（使用节点自己的配置）」，已失效的 Agent 置灰提示重选
+2、画布分组容器背景按主题区分：浅色主题改用中性灰 12% 半透明（原 surface 半透明在浅色下是白色，与 #f5f5f5 画布几乎同色、视觉上等同透明）；深色主题保持 24% surface 半透明不变
 """,
     "v3.2.73":
 """
