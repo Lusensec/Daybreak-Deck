@@ -11,7 +11,6 @@ import "@xyflow/react/dist/style.css";
 import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Save, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
-import { useAnchoredPicker } from "../hooks/useAnchoredPicker";
 import { useToast } from "../components/toast";
 import { promptOpen } from "../components/PromptDialog";
 import { confirmOpen } from "../components/ConfirmDialog";
@@ -4599,8 +4598,10 @@ const AGENT_INHERIT_KEYS = [
   "tools", "knowledge", "knowledge_bases", "skills", "workspace",
 ] as const;
 
-/** Agent 绑定选择器：一级为分组列表（悬停展开组内 Agent），「未分组」兜底；
- *  搜索框有内容时退化为扁平过滤（组名命中整组保留，否则按 Agent 名 / id 过滤）。 */
+/** Agent 绑定选择器：与「上游节点参数」同款的 wf-gemenu 两层列表：
+ *  一层 = 分组行（色块 + 名称 + 数量 + >），悬停/点击行激活并对齐二级层顶边；
+ *  二层 = 一级左侧弹出的嵌套浮动子面板（flyout），列组内 Agent，点击即绑定；
+ *  「不绑定」为一级直选行；已失效的绑定 Agent 置灰提示。 */
 function AgentBindingPicker({ agents, groups, boundId, onPick }: {
   agents: Array<{ id: string; name: string; folder_id: string }>;
   groups: Array<{ id: string; name: string; color: string }>;
@@ -4608,68 +4609,67 @@ function AgentBindingPicker({ agents, groups, boundId, onPick }: {
   onPick: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const [hoverId, setHoverId] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  // 悬停展开延迟关闭：鼠标斜着穿到二级行时不清态，避免闪烁
-  const hoverTimer = useRef(0);
-  useDismiss(wrapRef, () => { setOpen(false); setHoverId(null); setQuery(""); }, menuRef);
-  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const flyRef = useRef<HTMLDivElement | null>(null);
+  /** 当前激活的一层行（分组 id / "__none__"）；空则不展开二层 */
+  const [active, setActive] = useState("");
+  /** 二层层顶边相对菜单容器的偏移：默认 0（容器顶），悬停/展开时对齐到该行 */
+  const [flyTop, setFlyTop] = useState(0);
+  useDismiss(wrapRef, () => { setOpen(false); setActive(""); }, menuRef);
 
-  const keyword = query.trim().toLowerCase();
-  const flatMode = keyword.length > 0;
-
-  /** 一级区块：注册分组（服务端顺序）+「未分组」兜底；扁平模式下按关键词过滤 */
-  const sections = useMemo(() => {
-    const byFolder = new Map<string, typeof agents>();
+  const byFolder = useMemo(() => {
+    const m = new Map<string, typeof agents>();
     for (const a of agents) {
       const key = a.folder_id || "__none__";
-      const arr = byFolder.get(key);
+      const arr = m.get(key);
       if (arr) arr.push(a);
-      else byFolder.set(key, [a]);
+      else m.set(key, [a]);
     }
-    const match = (a: { id: string; name: string }) =>
-      a.name.toLowerCase().includes(keyword) || a.id.toLowerCase().includes(keyword);
-    const named = groups.map((g) => {
-      const items = byFolder.get(g.id) ?? [];
-      return {
-        key: g.id, name: g.name, color: g.color, isNone: false,
-        items: flatMode ? (g.name.toLowerCase().includes(keyword) ? items : items.filter(match)) : items,
-        count: items.length,
-      };
-    });
-    const noneItems = byFolder.get("__none__") ?? [];
-    named.push({
-      key: "__none__", name: "未分组", color: "", isNone: true,
-      items: flatMode ? noneItems.filter(match) : noneItems,
-      count: noneItems.length,
-    });
-    return named;
-  }, [agents, groups, keyword, flatMode]);
+    return m;
+  }, [agents]);
 
+  /** 一层区块：注册分组（服务端顺序）+「未分组」兜底 */
+  const sections = useMemo(
+    () => groups.map((g) => ({ key: g.id, name: g.name, color: g.color, isNone: false, items: byFolder.get(g.id) ?? [] }))
+      .concat([{ key: "__none__", name: "未分组", color: "", isNone: true, items: byFolder.get("__none__") ?? [] }]),
+    [groups, byFolder]);
+  const activeSection = sections.find((s) => s.key === active);
   const boundName = boundId ? agents.find((a) => a.id === boundId)?.name ?? "" : "";
-  const estH = 46 + 34 + Math.min(agents.length * 30 + (flatMode ? 0 : 46 * groups.length) + 40, 300);
-  const pos = useAnchoredPicker(open, btnRef, menuRef, 320, estH);
 
-  function enterHover(key: string) {
-    window.clearTimeout(hoverTimer.current);
-    setHoverId(key);
-  }
-  function leaveHover() {
-    hoverTimer.current = window.setTimeout(() => setHoverId(null), 150);
-  }
-  function pick(id: string) {
-    onPick(id);
-    setOpen(false);
-    setHoverId(null);
-    setQuery("");
-  }
+  /** 把二层层顶边对齐到指定行：按行相对菜单容器的视觉偏移计算，视口顶 8px / 底 8px 夹紧 */
+  const alignFlyTo = (row: HTMLElement) => {
+    const c = menuRef.current;
+    if (!c) return;
+    const cr = c.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    const fh = flyRef.current?.offsetHeight ?? 0;
+    const top = rr.top - cr.top;
+    const minT = 8 - cr.top;
+    const maxT = fh ? window.innerHeight - fh - 8 - cr.top : top;
+    setFlyTop(Math.max(minT, Math.min(top, maxT)));
+  };
+  // 展开内容变化后按新高度重新夹紧（仍对齐当前激活行）
+  useLayoutEffect(() => {
+    const el = listRef.current?.querySelector<HTMLElement>(".wf-gemenu__row.is-active");
+    if (el) alignFlyTo(el);
+  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const visibleSections = flatMode
-    ? sections.filter((s) => s.items.length > 0)
-    : sections.filter((s) => !s.isNone || s.count > 0 || groups.length === 0);
+  const pos = useAnchorFollow(open, btnRef, (r) => {
+    const W = 212;
+    return {
+      // 左侧预留二层展开层宽度（248 + 8 间隙），避免控件贴近屏幕左缘时二层被裁
+      left: Math.max(264, Math.min(r.right - W, window.innerWidth - W - 8)),
+      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 280)),
+    };
+  });
+
+  function activate(key: string, row: HTMLElement) {
+    setActive(key);
+    alignFlyTo(row);
+  }
 
   return (
     <div className="wf-abp" ref={wrapRef}>
@@ -4685,75 +4685,74 @@ function AgentBindingPicker({ agents, groups, boundId, onPick }: {
         <ChevronDown size={12} className="wf-abp__chev" />
       </button>
       {open ? createPortal(
-        <div ref={menuRef} className="wf-agent-picker" style={{ left: pos.left, top: pos.top }}>
-          <div className="wf-agent-picker__head">
-            <Search size={12} />
-            <input
-              autoFocus
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                if (e.target.value.trim()) setHoverId(null);
-              }}
-              placeholder="搜索 Agent 名称或分组"
-              spellCheck={false}
-            />
-          </div>
-          <div className="wf-agent-picker__list">
-            <button
-              type="button"
-              className={"wf-agent-picker__tool wf-abp__row" + (boundId === "" ? " is-selected" : "")}
-              onClick={() => pick("")}
-            >
-              <span className="wf-agent-picker__check">{boundId === "" ? <Check size={11} /> : null}</span>
-              <span className="wf-agent-picker__name">不绑定（使用节点自己的配置）</span>
-            </button>
-            {agents.length === 0 ? (
-              <div className="wf-agent-tools__empty">暂无全局 Agent，请先在顶部「Agent」菜单创建</div>
-            ) : null}
-            {visibleSections.map((s) => {
-              const showGroupRow = !flatMode;
-              const expanded = flatMode || hoverId === s.key;
-              return (
-                <div
-                  key={s.key}
-                  className="wf-abp__sec"
-                  onMouseEnter={showGroupRow ? () => enterHover(s.key) : undefined}
-                  onMouseLeave={showGroupRow ? leaveHover : undefined}
+        <div ref={menuRef} className="wf-gemenu" style={{ left: pos.left, top: pos.top }} role="menu">
+          <div className="wf-gemenu__title">绑定全局 Agent</div>
+          <button
+            type="button"
+            className={"wf-gemenu__field" + (boundId === "" ? " is-selected" : "")}
+            onClick={() => { onPick(""); setOpen(false); }}
+          >
+            {boundId === "" ? <Check size={11} /> : <span className="wf-gemenu__dot" style={{ visibility: "hidden" }} />}
+            <span className="wf-gemenu__fname">不绑定（使用节点自己的配置）</span>
+          </button>
+          {agents.length === 0 ? (
+            <div className="wf-gemenu__empty">暂无全局 Agent，请先在顶部「Agent」菜单创建</div>
+          ) : (
+            <>
+              <div className="wf-gemenu__sep" />
+              <div
+                ref={listRef}
+                className="wf-gemenu__list"
+                onScroll={() => {
+                  // 列表滚动后行位置变化：把二层层重新对齐到当前激活行
+                  const el = listRef.current?.querySelector<HTMLElement>(".wf-gemenu__row.is-active");
+                  if (el) alignFlyTo(el);
+                }}
+              >
+                {sections.map((s) => (
+                  <div
+                    key={s.key}
+                    className={"wf-gemenu__row" + (active === s.key ? " is-active" : "")}
+                    onMouseEnter={(e) => activate(s.key, e.currentTarget)}
+                    onClick={() => setActive(s.key)}
+                  >
+                    <span
+                      className={s.isNone ? "wf-gemenu__dot" : "wf-gemenu__cube"}
+                      style={s.color ? { background: s.color } : undefined}
+                    />
+                    <span className="wf-gemenu__label" title={s.name}>{s.name}</span>
+                    <span className="wf-gemenu__count">{s.items.length}</span>
+                    <ChevronRight size={12} className="wf-gemenu__chev" />
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          {boundId && !agents.some((a) => a.id === boundId) ? (
+            <div className="wf-gemenu__field is-disabled" title="该 Agent 已不存在，重选后恢复配置">
+              <span className="wf-gemenu__dot" />
+              <span className="wf-gemenu__fname">已失效的 Agent（{boundId}），重选后恢复配置</span>
+            </div>
+          ) : null}
+          {activeSection ? (
+            <div className="wf-gemenu__flyout" ref={flyRef} style={{ top: flyTop }}>
+              <div className="wf-gemenu__flyhead">{activeSection.name} · 组内 {activeSection.items.length}</div>
+              {activeSection.items.length === 0 ? (
+                <div className="wf-gemenu__empty">该分组暂无 Agent</div>
+              ) : activeSection.items.map((a) => (
+                <button
+                  key={a.id}
+                  type="button"
+                  className={"wf-gemenu__field" + (boundId === a.id ? " is-selected" : "")}
+                  title={a.name}
+                  onClick={() => { onPick(a.id); setOpen(false); }}
                 >
-                  {showGroupRow ? (
-                    <div className="wf-abp__group">
-                      <span
-                        className="wf-abp__cube"
-                        style={{ background: s.color || "var(--accent, #4f46e5)" }}
-                      />
-                      <span className="wf-abp__gname" title={s.name}>{s.name}</span>
-                      <span className="wf-abp__gcount">{s.count}</span>
-                      <ChevronRight size={11} className={"wf-abp__gchev" + (expanded ? " is-open" : "")} />
-                    </div>
-                  ) : null}
-                  {expanded ? s.items.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={"wf-agent-picker__tool wf-abp__row" + (boundId === a.id ? " is-selected" : "")}
-                      title={a.name}
-                      onClick={() => pick(a.id)}
-                    >
-                      <span className="wf-agent-picker__check">{boundId === a.id ? <Check size={11} /> : null}</span>
-                      <span className="wf-agent-picker__name">{a.name}</span>
-                    </button>
-                  )) : null}
-                </div>
-              );
-            })}
-            {boundId && !agents.some((a) => a.id === boundId) ? (
-              <button type="button" className="wf-agent-picker__tool wf-abp__row is-missing" disabled>
-                <span className="wf-agent-picker__check" />
-                <span className="wf-agent-picker__name">已失效的 Agent（{boundId}），重选后恢复配置</span>
-              </button>
-            ) : null}
-          </div>
+                  <span className="wf-gemenu__fname">{a.name}</span>
+                  {boundId === a.id ? <span className="wf-gemenu__ftype">已绑定</span> : null}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>,
         document.body,
       ) : null}

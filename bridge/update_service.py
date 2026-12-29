@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.75"
+APP_VERSION = "3.2.76"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -289,6 +289,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.76":
+"""
+Agent 绑定选择器改为两层嵌套 flyout：
+1、工作流页 AgentBindingPicker 改为与「上游节点参数」同款的 wf-gemenu 两层列表：一层为分组行（色块 + 名称 + 数量），悬停/点击分组行在一层左侧弹出嵌套二层层（flyout，顶边对齐当前行、视口夹紧，列表滚动后自动重对齐）列组内 Agent，点击即绑定；移除搜索框与扁平过滤
+2、「不绑定（使用节点自己的配置）」为一级直选行；组内已绑定的 Agent 带「已绑定」标记，已失效的 Agent 置灰提示重选；一层左侧为二层层预留宽度，控件贴近屏幕左缘时二层层不被裁切
+""",
     "v3.2.75":
 """
 画布分组背景按主题区分（浅色可读性修正）：
@@ -297,7 +303,7 @@ _VERSIONS = {
     "v3.2.74":
 """
 Agent 绑定选择器升级 + 画布分组背景区分主题：
-1、工作流页 Agent 绑定选择器（AgentBindingPicker）：一级为 agent.group.list 注册分组（悬停展开组内 Agent，带色块与计数），「未分组」兜底；搜索框有内容时退化为扁平过滤（组名命中整组保留，否则按 Agent 名称 / id 过滤），支持「不绑定（使用节点自己的配置）」，已失效的 Agent 置灰提示重选
+1、工作流页 Agent 绑定选择器（AgentBindingPicker）：改为与「上游节点参数」同款的 wf-gemenu 两层列表——一层为 agent.group.list 注册分组（色块 + 名称 + 数量 + >），悬停/点击分组行在一层左侧弹出嵌套二层层（flyout，顶边对齐悬停行、视口夹紧）列组内 Agent，「未分组」兜底；点击组内 Agent 即绑定，「不绑定（使用节点自己的配置）」一级直选，已失效的 Agent 置灰提示重选
 2、画布分组容器背景按主题区分：浅色主题改用中性灰 12% 半透明（原 surface 半透明在浅色下是白色，与 #f5f5f5 画布几乎同色、视觉上等同透明）；深色主题保持 24% surface 半透明不变
 """,
     "v3.2.73":
