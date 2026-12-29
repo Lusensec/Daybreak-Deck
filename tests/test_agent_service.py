@@ -809,6 +809,92 @@ def test_knowledge_tool_injected(tmp_path, monkeypatch):
     assert hit["relative_path"].endswith("cache.md")
 
 
+# ---- 知识库写入工具（knowledge_write）----
+def test_knowledge_write_tool_injected_for_local_base(tmp_path, monkeypatch):
+    """挂载本地可写知识库时自动暴露 knowledge_write；单库 base_id 带默认值。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("可写知识库")["base"]
+    entries = agent_service._build_tools(
+        [], knowledge_bases=ks.writable_bases([base["id"]]))
+    entry = next(e for e in entries if e["kind"] == "knowledge_write")
+    fn = entry["schema"]["function"]
+    assert fn["name"] == "knowledge_write"
+    assert "base_id" not in fn["parameters"]["required"]
+    assert fn["parameters"]["properties"]["base_id"]["default"] == base["id"]
+
+
+def test_knowledge_write_tool_base_id_enum_for_multiple_bases(tmp_path, monkeypatch):
+    """多个可写知识库时 base_id 必填且枚举限定。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    a = ks.create_base("库 A")["base"]
+    b = ks.create_base("库 B")["base"]
+    entries = agent_service._build_tools(
+        [], knowledge_bases=ks.writable_bases([a["id"], b["id"]]))
+    fn = next(e for e in entries if e["kind"] == "knowledge_write")["schema"]["function"]
+    assert "base_id" in fn["parameters"]["required"]
+    assert set(fn["parameters"]["properties"]["base_id"]["enum"]) == {a["id"], b["id"]}
+
+
+def test_knowledge_write_not_exposed_for_external_base(tmp_path, monkeypatch):
+    """仅外部引用库时不暴露 knowledge_write（天然只读）。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    user = tmp_path / "ext"
+    user.mkdir()
+    (user / "f.md").write_text("f", encoding="utf-8")
+    ref = ks.save_base({"name": "外部只读库", "path": str(user)})
+    entries = agent_service._build_tools(
+        [], knowledge_bases=ks.writable_bases([ref["id"]]))
+    assert entries == []
+
+
+def test_knowledge_write_tool_executes_write(tmp_path, monkeypatch):
+    """knowledge_write 执行：新建子目录文件并落盘；缺 path 报错。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("执行写入库")["base"]
+    entry = next(e for e in agent_service._build_tools(
+        [], knowledge_bases=ks.writable_bases([base["id"]]))
+        if e["kind"] == "knowledge_write")
+    result = agent_service._run_knowledge_write_tool(
+        entry, {"path": "docs/agent-note.md", "content": "Agent 写入"})
+    assert result["ok"] is True
+    written = Path(base["path"]) / "docs" / "agent-note.md"
+    assert written.read_text(encoding="utf-8") == "Agent 写入"
+    with pytest.raises(RuntimeError, match="path"):
+        agent_service._run_knowledge_write_tool(entry, {"path": "", "content": "x"})
+
+
+def test_knowledge_write_run_agent_exposes_tool(tmp_path, monkeypatch):
+    """run_agent 挂本地知识库时工具含 knowledge_write，且调用可写入。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("全流程写入库")["base"]
+    rounds = 0
+
+    def fake_chat(messages, **kwargs):
+        nonlocal rounds
+        rounds += 1
+        if rounds > 1:
+            return {"content": "已写入", "tool_calls": [],
+                    "message": {"role": "assistant", "content": "已写入"},
+                    "model": "fake", "usage": _usage(1, 1), "finish_reason": "stop"}
+        call = {"id": "w1", "type": "function",
+                "function": {"name": "knowledge_write",
+                             "arguments": json.dumps({
+                                 "base_id": base["id"],
+                                 "path": "answer.md",
+                                 "content": "结论"})}}
+        return {"content": "", "tool_calls": [call],
+                "message": {"role": "assistant", "content": "", "tool_calls": [call]},
+                "model": "fake", "usage": _usage(1, 1), "finish_reason": "tool_calls"}
+
+    out = agent_service.run_agent(
+        {"prompt": "把结论写进知识库", "knowledge_bases": [base["id"]],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat)
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert tool_steps and "ok" in tool_steps[0]["result"]
+    assert (Path(base["path"]) / "answer.md").read_text(encoding="utf-8") == "结论"
+
+
 # ---- 内置命令 / 文件工具 ----
 def test_builtin_tools_registered():
     entries = agent_service._build_tools([

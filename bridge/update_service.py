@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.87"
+APP_VERSION = "3.2.88"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.88":
+"""
+Agent 知识库写入 + 浮动窗口支持知识库 + 侧栏精简：
+1、Agent 新增 knowledge_write 工具：挂载本地可写知识库时自动暴露（外部引用库只读），支持新建/覆盖文件（单文件 ≤1MB，文本格式）；knowledge_service 新增 writable_bases 查询与 _resolve_in_base 写入模式
+2、浮动窗口支持 kind=knowledge：直接打开 /knowledge/:id 路由（ID 仅格式校验，存在性由前端空态处理）；float_service 增加 target 正则校验与路由映射
+3、侧栏固定入口体系精简：移除 fixedTabs.ts 独立模块，固定入口逻辑内聚至 SideNav / DynamicMenuNav；KnowledgeTabBar 标签管理优化
+""",
     "v3.2.87":
 """
 画布保存操作简化 + 固定入口与标签右键关闭菜单：

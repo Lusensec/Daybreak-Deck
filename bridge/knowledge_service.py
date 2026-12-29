@@ -730,14 +730,14 @@ def _base_entry(base_id: str) -> dict:
     raise KnowledgeError("KNOWLEDGE_BASE_NOT_FOUND", f"知识库不存在：{key}")
 
 
-def _resolve_in_base(base: dict, rel: str) -> Path:
+def _resolve_in_base(base: dict, rel: str, must_exist: bool = True) -> Path:
     """把请求路径解析到知识库根目录内，拒绝越界与非文本文件。"""
     root = _resolve(str(base.get("path") or ""))
     rel_text = str(rel or "").strip()
     if not rel_text:
         raise KnowledgeError("KNOWLEDGE_FILE_INVALID", "缺少文件路径")
     target = (root / rel_text).resolve()
-    if not target.is_file():
+    if must_exist and not target.is_file():
         raise KnowledgeError("KNOWLEDGE_FILE_NOT_FOUND",
                              f"文件不存在或不是文件：{rel_text}")
     try:
@@ -748,12 +748,13 @@ def _resolve_in_base(base: dict, rel: str) -> Path:
     if target.suffix.lower() not in _TEXT_EXTENSIONS:
         raise KnowledgeError("KNOWLEDGE_FILE_INVALID",
                              f"不支持的文本格式：{target.suffix}")
-    try:
-        if target.stat().st_size > _MAX_FILE_BYTES:
-            raise KnowledgeError("KNOWLEDGE_FILE_TOO_LARGE",
-                                 "文件超过 1MB 上限，无法浏览")
-    except OSError:
-        pass
+    if must_exist:
+        try:
+            if target.stat().st_size > _MAX_FILE_BYTES:
+                raise KnowledgeError("KNOWLEDGE_FILE_TOO_LARGE",
+                                     "文件超过 1MB 上限，无法浏览")
+        except OSError:
+            pass
     return target
 
 
@@ -808,6 +809,60 @@ def save_base_file(base_id: str, rel_path: str, content: str) -> dict:
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8")
     return {"ok": True, "path": str(rel_path or "").strip(), "chars": len(text)}
+
+
+def writable_bases(ids) -> list:
+    """返回指定知识库 ID 中本地可写的库（外部引用库不含在内）；ID 不存在即抛错。
+
+    返回 [{"id", "name"}]，供 Agent knowledge_write 工具挂载与枚举。
+    """
+    if isinstance(ids, str):
+        ids = [ids]
+    if not isinstance(ids, list):
+        return []
+    by_id = {str(item.get("id") or ""): item for item in _load_config()}
+    out: list = []
+    missing: list = []
+    for raw in ids:
+        key = str(raw or "").strip()
+        if not key:
+            continue
+        item = by_id.get(key)
+        if not item:
+            missing.append(key)
+            continue
+        if item.get("local") is True:
+            out.append({"id": key, "name": str(item.get("name") or key)})
+    if missing:
+        raise KnowledgeError("KNOWLEDGE_BASE_NOT_FOUND",
+                             f"知识库不存在：{', '.join(missing)}")
+    return out
+
+
+def agent_write_file(base_id: str, rel_path: str, content: str) -> dict:
+    """Agent knowledge_write 工具：向知识库写新建文件或覆盖已有文件。
+
+    仅本地副本库可写（外部引用库只读）；路径防越界、文本后缀白名单、限 1MB，
+    子目录自动创建。
+    """
+    base = _base_entry(base_id)
+    if base.get("local") is not True:
+        raise KnowledgeError("KNOWLEDGE_BASE_READ_ONLY",
+                             "外部引用知识库为只读，无法写入")
+    target = _resolve_in_base(base, rel_path, must_exist=False)
+    text = str(content or "")
+    if len(text.encode("utf-8")) > _MAX_FILE_BYTES:
+        raise KnowledgeError("KNOWLEDGE_FILE_TOO_LARGE",
+                             f"内容超过 {_MAX_FILE_BYTES // 1024 // 1024}MB，无法保存")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    root = _resolve(str(base.get("path") or ""))
+    try:
+        rel_out = target.relative_to(root).as_posix()
+    except ValueError:
+        rel_out = str(rel_path or "").strip()
+    return {"ok": True, "base_id": str(base_id).strip(), "path": rel_out,
+            "chars": len(text)}
 
 
 # ============================ 对外 API ============================

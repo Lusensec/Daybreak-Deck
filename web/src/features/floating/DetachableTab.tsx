@@ -15,10 +15,17 @@ const TAB_STATUS_TITLE: Record<DetachableTabStatus, string> = {
   ok: "已完成，点击查看",
   err: "执行失败，点击查看",
 };
-const KIND_LABEL: Record<"workflow" | "agent", string> = { workflow: "工作流", agent: "Agent" };
+const KIND_LABEL: Record<"workflow" | "agent" | "knowledge", string> = {
+  workflow: "工作流", agent: "Agent", knowledge: "知识库",
+};
+
+/** 标签名回退文案（空名时显示） */
+function fallbackName(kind: "workflow" | "agent" | "knowledge"): string {
+  return kind === "workflow" ? "未命名工作流" : kind === "agent" ? "未命名 Agent" : "未命名知识库";
+}
 
 /**
- * 可拖出为子窗口的标签（工作流 / Agent 共用）。
+ * 可拖出为子窗口的标签（工作流 / Agent / 知识库共用）。
  *
  * 与浏览器标签一致：按住拖动，拖出标签栏松手 → 创建原生子窗口；
  * 点击仍是切换标签（拖拽后吞掉 click）。已脱离时标签显示虚线 +「已脱离」。
@@ -28,7 +35,7 @@ export function DetachableTab({
   kind, targetId, name, active, barRef, onOpen, onClose, onDetached, status = null,
   reorderable = false, onReorder, onContextMenu,
 }: {
-  kind: "workflow" | "agent";
+  kind: "workflow" | "agent" | "knowledge";
   targetId: string;
   name: string;
   active: boolean;
@@ -47,18 +54,20 @@ export function DetachableTab({
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
   const key = `${kind}::${targetId}`;
+  const label = name || fallbackName(kind);
   const toast = useToast();
   const detached = useDetachStore((s) => key in s.detached);
   const { startDrag, suppressClick, ghost, hoverMe } = useDetachDrag({
     name,
     key,
-    label: name || (kind === "workflow" ? "未命名工作流" : "未命名 Agent"),
+    label,
     barRef,
     reorderable,
     onInBarDrop: onReorder,
     detach: (x, y) => {
       // A1：Agent 脱离时查「空闲会话快照缓存」附加 handoff + session（与对话头部按钮路径同源），
-      // 新浮窗首帧复用、不再冷加载对话；流式进行中只透传 session（冷加载 + liveRun 续接）
+      // 新浮窗首帧复用、不再冷加载对话；流式进行中只透传 session（冷加载 + liveRun 续接）。
+      // 工作流 / 知识库走简单分支：只传 key/label/kind/target/x/y，不附加会话逻辑。
       let handoff: unknown = null;
       let session = "";
       if (kind === "agent") {
@@ -77,7 +86,7 @@ export function DetachableTab({
       }
       void detachToFloat({
         key,
-        label: name || (kind === "workflow" ? "未命名工作流" : "未命名 Agent"),
+        label,
         kind,
         menu: "",
         nav: "",
@@ -128,7 +137,7 @@ export function DetachableTab({
       }}
       onContextMenu={onContextMenu}
     >
-      <span className="wf-tab__label">{name || (kind === "workflow" ? "未命名工作流" : "未命名 Agent")}</span>
+      <span className="wf-tab__label">{label}</span>
       {detached ? <span className="nav-link__detached-tag">已脱离</span> : null}
       {showStatus && status ? (
         <span className="wf-tab__status" role="img" aria-label={statusTitle} title={statusTitle}>

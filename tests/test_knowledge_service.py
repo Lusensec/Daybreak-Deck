@@ -167,6 +167,73 @@ def test_save_base_file_rejects_out_of_range(tmp_path, monkeypatch):
     assert not (tmp_path / "evil.md").exists()
 
 
+# ============================ Agent knowledge_write（agent_write_file / writable_bases）============================
+
+def test_agent_write_file_creates_new(tmp_path, monkeypatch):
+    """agent_write_file：新建子目录文件与覆盖已有文件。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("写入库")["base"]
+    target = Path(base["path"])
+    r = ks.agent_write_file(base["id"], "notes/a.md", "新文件")
+    assert r["ok"] is True
+    assert r["path"] == "notes/a.md"
+    assert (target / "notes" / "a.md").read_text(encoding="utf-8") == "新文件"
+    ks.agent_write_file(base["id"], "notes/a.md", "覆盖")
+    assert (target / "notes" / "a.md").read_text(encoding="utf-8") == "覆盖"
+
+
+def test_agent_write_file_rejects_external_base(tmp_path, monkeypatch):
+    """agent_write_file：外部引用库只读，不得写入。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / "f.md").write_text("f", encoding="utf-8")
+    ref = ks.save_base({"name": "只读引用库", "path": str(user)})
+    assert ref.get("local") is not True
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.agent_write_file(ref["id"], "x.md", "x")
+    assert exc.value.code == "KNOWLEDGE_BASE_READ_ONLY"
+    assert not (user / "x.md").exists()
+
+
+def test_agent_write_file_rejects_traversal_and_bad_ext(tmp_path, monkeypatch):
+    """agent_write_file：越界路径与非文本后缀拒绝。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("越界写入库")["base"]
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.agent_write_file(base["id"], "../../evil.md", "hack")
+    assert exc.value.code == "KNOWLEDGE_FILE_INVALID"
+    assert not (tmp_path / "evil.md").exists()
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.agent_write_file(base["id"], "img.png", "x")
+    assert exc.value.code == "KNOWLEDGE_FILE_INVALID"
+
+
+def test_agent_write_file_size_limit(tmp_path, monkeypatch):
+    """agent_write_file：内容超 1MB 拒绝。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    base = ks.create_base("超限写入库")["base"]
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.agent_write_file(base["id"], "big.md", "x" * (ks._MAX_FILE_BYTES + 1))
+    assert exc.value.code == "KNOWLEDGE_FILE_TOO_LARGE"
+
+
+def test_writable_bases_filters_external(tmp_path, monkeypatch):
+    """writable_bases：只返回本地可写库；ID 缺失抛错。"""
+    monkeypatch.setattr(ks, "_PROJECT_ROOT", tmp_path)
+    local = ks.create_base("可写库")["base"]
+    user = tmp_path / "u2"
+    user.mkdir()
+    (user / "f.md").write_text("f", encoding="utf-8")
+    ref = ks.save_base({"name": "只读引用库2", "path": str(user)})
+    assert ks.writable_bases([local["id"], ref["id"]]) == [
+        {"id": local["id"], "name": "可写库"}]
+    assert ks.writable_bases([ref["id"]]) == []
+    with pytest.raises(ks.KnowledgeError) as exc:
+        ks.writable_bases([local["id"], "kb_missing_write"])
+    assert exc.value.code == "KNOWLEDGE_BASE_NOT_FOUND"
+
+
 # ============================ 本地知识库追加导入（import_into）============================
 
 def test_import_into_folder_copies_text_only(tmp_path, monkeypatch):

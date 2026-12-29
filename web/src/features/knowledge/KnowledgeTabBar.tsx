@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { Loader2, Plus, X } from "lucide-react";
 import { useToast } from "../../components/toast";
 import { useKnowledgeStore } from "../workflow/knowledge";
 import { useKnowledgeTabs } from "./tabs";
+import { DetachableTab } from "../floating/DetachableTab";
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -24,6 +25,7 @@ export function KnowledgeTabBar() {
   const [query, setQuery] = useState("");
   const [newName, setNewName] = useState("未命名知识库");
   const [busy, setBusy] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
 
   const routeId = useMemo(() => {
     const m = location.pathname.match(/^\/knowledge\/([^/]+)/);
@@ -39,6 +41,9 @@ export function KnowledgeTabBar() {
     if (!q) return bases;
     return bases.filter((b) => (b.name || "未命名知识库").toLowerCase().includes(q));
   }, [bases, query]);
+
+  // 子窗口（?float=1）是「该知识库专属窗口」：标签栏无导航价值（Agent 标签栏同款先例），直接不渲染
+  if (new URLSearchParams(window.location.search).has("float")) return null;
 
   function openList() {
     setActive("");
@@ -82,7 +87,7 @@ export function KnowledgeTabBar() {
   }
 
   return (
-    <div className="wf-tabs" role="tablist" aria-label="知识库标签">
+    <div className="wf-tabs" role="tablist" aria-label="知识库标签" ref={barRef}>
       <button
         className={"wf-tab wf-tab--home" + (routeId ? "" : " is-active")}
         onClick={openList}
@@ -96,26 +101,19 @@ export function KnowledgeTabBar() {
       {tabs.map((t) => {
         const active = !!routeId && t.id === routeId;
         return (
-          <div
+          <DetachableTab
             key={t.id}
-            className={"wf-tab wf-tab--item" + (active ? " is-active" : "")}
-            role="tab"
-            aria-selected={active}
-            title={t.name}
-            onClick={() => openBase(t.id, t.name)}
-          >
-            <span className="wf-tab__label">{t.name || "未命名知识库"}</span>
-            <button
-              className="wf-tab__close"
-              title="关闭标签页"
-              onClick={(e) => {
-                e.stopPropagation();
-                closeOne(t.id);
-              }}
-            >
-              <X size={12} />
-            </button>
-          </div>
+            kind="knowledge"
+            targetId={t.id}
+            name={t.name}
+            active={active}
+            barRef={barRef}
+            onOpen={() => openBase(t.id, t.name)}
+            onClose={() => closeOne(t.id)}
+            reorderable
+            onReorder={(targetKey) =>
+              useKnowledgeTabs.getState().moveTab(t.id, targetKey.replace(/^knowledge::/, ""))}
+          />
         );
       })}
 

@@ -14,15 +14,15 @@ import { useDetachStore, FLOAT_W, FLOAT_H } from "./detachStore";
  */
 export interface FloatSpec {
   /** 唯一标识：菜单=菜单名；导航=`${菜单}::${导航}`；浏览器标签=`browser::${tab.id}`；
-   *  工作流标签=`workflow::${id}`；Agent 标签=`agent::${id}` */
+   *  工作流标签=`workflow::${id}`；Agent 标签=`agent::${id}`；知识库标签=`knowledge::${id}` */
   key: string;
   label: string;
-  kind: "menu" | "nav" | "browser" | "workflow" | "agent";
+  kind: "menu" | "nav" | "browser" | "workflow" | "agent" | "knowledge";
   menu: string;
   nav: string;
   /** kind=browser 时的目标网页地址 */
   url?: string;
-  /** kind=workflow|agent 时的目标实体 ID */
+  /** kind=workflow|agent|knowledge 时的目标实体 ID */
   target?: string;
   /** kind=agent 时主窗口当前活跃会话 id（浮窗经 ?session= 跟随，无快照时冷加载也落在同一会话） */
   session?: string;
@@ -60,9 +60,9 @@ export async function detachToFloat(spec: FloatSpec): Promise<boolean> {
     useDetachStore.getState().markNative(spec.key);
     return true;
   } catch {
-    // 工作流 / Agent 页面无法用 HTML 浮层承载（它们依赖路由与完整页面布局），
+    // 工作流 / Agent / 知识库页面无法用 HTML 浮层承载（它们依赖路由与完整页面布局），
     // 原生子窗口不可用时直接返回 false，由调用方提示，不落回旧浮层。
-    if (spec.kind === "workflow" || spec.kind === "agent") return false;
+    if (spec.kind === "workflow" || spec.kind === "agent" || spec.kind === "knowledge") return false;
     // 回退：在松手处开旧的 HTML 浮层（顶边对齐光标，与 v2.3.1 行为一致）
     useDetachStore.getState().open(spec.key, spec.x - FLOAT_W / 2, spec.y);
     return false;

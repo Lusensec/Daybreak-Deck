@@ -12,12 +12,11 @@ import { useDetachDrag } from "../features/floating/useDetachDrag";
 import { detachToFloat, closeFloat } from "../features/floating/floatClient";
 import { useBrowserStore, BROWSER_HOME_ID, type BrowserTab } from "../features/browser/store";
 import { confirmLeaveWorkflow } from "../features/workflow/store";
-import { useFixedTabs, type FixedTabKey } from "../features/menu/fixedTabs";
 
-/** 右键菜单目标：动态菜单栏 或 导航栏按钮 或 固定入口（SideNav 首页/工作流/Agent/知识库/浏览器） 或 标签（工作流/Agent 标签） */
+/** 右键菜单目标：动态菜单栏 或 导航栏按钮 或 标签（工作流/Agent 标签） */
 export interface CtxTarget {
-  kind: "menu" | "nav" | "fixed" | "tab";
-  /** menu=菜单栏名；nav=导航栏名（所属菜单取 activeMenu）；fixed=固定入口 key；tab=标签 id */
+  kind: "menu" | "nav" | "tab";
+  /** menu=菜单栏名；nav=导航栏名（所属菜单取 activeMenu）；tab=标签 id */
   name: string;
 }
 export interface CtxState {
@@ -183,52 +182,6 @@ export function ctxItemsFor(target: CtxTarget, opts: { menuName: string; navigat
   }
   const n = target.name;
   const menuName = opts.menuName;
-  if (target.kind === "fixed") {
-    // 固定入口（SideNav）：关闭 / 关闭左侧 / 关闭其他 / 关闭右侧 / 全部关闭；
-    // 工作流为首页锚点，不可关闭（「关闭」「关闭左侧」置灰）
-    const key = n as FixedTabKey;
-    const isWorkflows = key === "workflows";
-    const store = useFixedTabs.getState();
-    // 路由映射：关闭的标签若正是当前路由 → 跳回 /workflows
-    const routeMap: Record<string, string> = {
-      home: "/", agents: "/agents", knowledge: "/knowledge", browser: "/browser",
-    };
-    return [
-      {
-        label: "关闭", icon: "trash",
-        ...(isWorkflows ? { disabled: true } : {}),
-        run: () => {
-          if (isWorkflows) return;
-          store.closeTab(key);
-          const targetPath = routeMap[key];
-          if (targetPath && window.location.pathname.startsWith(targetPath)) {
-            opts.navigate("/workflows");
-          }
-        },
-      },
-      { label: "", sep: true },
-      {
-        label: "关闭左侧", icon: "panel-left",
-        ...(isWorkflows ? { disabled: true } : {}),
-        run: () => {
-          if (isWorkflows) return;
-          store.closeLeft(key);
-        },
-      },
-      {
-        label: "关闭其他", icon: "trash",
-        run: () => store.closeOthers(key),
-      },
-      {
-        label: "关闭右侧", icon: "panel-left",
-        run: () => store.closeRight(key),
-      },
-      {
-        label: "全部关闭", icon: "trash",
-        run: () => store.closeAll(),
-      },
-    ];
-  }
   return [
     {
       label: "重命名", icon: "pencil",

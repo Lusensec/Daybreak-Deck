@@ -17,6 +17,8 @@
   - mcp:<server_id>:<tool>
   - subagent:<subagent_id>
   knowledge 为本地知识来源路径数组；非空时自动暴露 knowledge_search 工具。
+  knowledge_bases 为知识库 ID 数组；非空时同样挂载为知识来源，且其中本地
+  可写知识库会自动暴露 knowledge_write 工具（外部引用知识库只读）。
   skills 为本地 Skill ID 数组；系统提示词只注入技能概要，正文由 Agent 通过
   skill_load 工具按需加载（不执行脚本）。
   workspace 为节点工作区目录；留空时使用 data/workspaces/<workflow_id>/<node_id>。
@@ -612,6 +614,44 @@ def _knowledge_schema(name: str) -> dict:
     return schema
 
 
+def _knowledge_write_schema(name: str, bases: list) -> dict:
+    """knowledge_write 工具 schema：向本地知识库写入文本文件（新建或覆盖）。"""
+    props = {
+        "base_id": {"type": "string",
+                    "description": "目标知识库 ID（仅本地副本知识库可写，外部引用知识库只读）"},
+        "path": {"type": "string",
+                 "description": "知识库根目录内的文件相对路径（可含子目录，自动创建）；"
+                                "支持新建文件或覆盖已有文件"},
+        "content": {"type": "string", "description": "要写入的完整文件文本内容"},
+    }
+    required = ["path", "content"]
+    if len(bases) == 1:
+        only = bases[0]
+        props["base_id"]["default"] = str(only.get("id"))
+        props["base_id"]["description"] = (
+            f"目标知识库 ID；当前节点仅挂载一个可写知识库"
+            f"{only.get('name') or only.get('id')}（ID：{only.get('id')}），直接使用该 ID")
+    else:
+        props["base_id"]["description"] = (
+            "目标知识库 ID，必须为以下可写知识库之一："
+            + "、".join(f"{b.get('name') or b.get('id')}（{b.get('id')}）"
+                        for b in bases)
+            + "（外部引用知识库只读，不在其中）")
+        props["base_id"]["enum"] = [str(b.get("id")) for b in bases]
+        required.append("base_id")
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": ("把文本文件写入挂载的知识库（新建或覆盖已有文件）；"
+                            "仅本地副本知识库可写，外部引用知识库只读。"
+                            "单文件不超过 1MB，仅支持常见文本格式（.md/.txt/.json/.py 等）"),
+            "parameters": {"type": "object", "properties": props,
+                            "required": required},
+        },
+    }
+
+
 def _subagent_schema(name: str, config: dict) -> dict:
     """把子 Agent 暴露成一个只接收 task 的工具。"""
     desc = str(config.get("description") or config.get("name") or "").strip()
@@ -775,7 +815,8 @@ def _effective_plugin_defaults(global_defaults: dict, node_params) -> dict:
     return effective
 
 
-def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
+def _build_tools(specs, *, knowledge_paths=None, knowledge_bases=None, skills=None,
+                 mcp_factory=None,
                  clients=None, warnings=None, tool_params=None) -> list:
     """解析 tools 声明，返回 [{name, schema, kind, ...}]（名称唯一且合法）。
 
@@ -1007,6 +1048,17 @@ def _build_tools(specs, *, knowledge_paths=None, skills=None, mcp_factory=None,
             "schema": _knowledge_schema(name),
             "kind": "knowledge",
             "paths": sources,
+        })
+    # 本地可写知识库 → knowledge_write 工具（外部引用库不含在可写列表内，天然只读）
+    writable = [b for b in (knowledge_bases or [])
+                if isinstance(b, dict) and str(b.get("id") or "").strip()]
+    if writable:
+        name = _unique_tool_name("knowledge_write", used)
+        entries.append({
+            "name": name,
+            "schema": _knowledge_write_schema(name, writable),
+            "kind": "knowledge_write",
+            "bases": writable,
         })
     skill_ids = _skill_ids(skills)
     if skill_ids:
@@ -2252,6 +2304,22 @@ def _run_knowledge_tool(entry: dict, args: dict) -> dict:
     return result
 
 
+def _run_knowledge_write_tool(entry: dict, args: dict) -> dict:
+    bases = entry.get("bases") or []
+    base_id = str(args.get("base_id") or "").strip()
+    if not base_id and len(bases) == 1:
+        base_id = str(bases[0].get("id") or "")
+    if not base_id:
+        raise RuntimeError("缺少参数 base_id")
+    rel_path = str(args.get("path") or "").strip()
+    if not rel_path:
+        raise RuntimeError("缺少参数 path")
+    content = args.get("content")
+    if not isinstance(content, str):
+        content = json.dumps(content, ensure_ascii=False) if content is not None else ""
+    return knowledge_service.agent_write_file(base_id, rel_path, content)
+
+
 # ============================ 辅助 ============================
 
 def _float_or(value, default: float) -> float:
@@ -2648,17 +2716,21 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
     warnings: list = []
     try:
         knowledge_paths = _knowledge_paths(data.get("knowledge"))
-        base_ids = data.get("knowledge_bases")
-        if isinstance(base_ids, list) and base_ids:
+        raw_base_ids = data.get("knowledge_bases")
+        base_ids = [str(x) for x in (raw_base_ids if isinstance(raw_base_ids, list) else [])
+                    if str(x or "").strip()]
+        writable_bases: list = []
+        if base_ids:
             try:
-                knowledge_paths += knowledge_service.base_paths(
-                    [str(x) for x in base_ids if str(x or "").strip()])
+                knowledge_paths += knowledge_service.base_paths(base_ids)
+                writable_bases = knowledge_service.writable_bases(base_ids)
             except knowledge_service.KnowledgeError as e:
                 raise AgentError(e.code or "KNOWLEDGE_BASE_NOT_FOUND",
                                  e.message or str(e)) from None
         entries = _build_tools(
             data.get("tools"),
             knowledge_paths=knowledge_paths,
+            knowledge_bases=writable_bases,
             skills=data.get("skills"),
             mcp_factory=mcp_factory,
             clients=clients,
@@ -2716,6 +2788,21 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                              "或用绝对路径。工具返回绝对路径时，直接使用该路径，"
                              "不要做全盘递归搜索。")
             _append_system(allowed_text)
+
+        kw_entries = [e for e in entries if e["kind"] == "knowledge_write"]
+        if kw_entries or any(e["kind"] == "knowledge" for e in entries):
+            lines = []
+            if any(e["kind"] == "knowledge" for e in entries):
+                lines.append("已挂载知识库：可用 knowledge_search 检索其中内容，"
+                             "回答涉及知识库主题时先检索再作答。")
+            if kw_entries:
+                lines.append("需要沉淀新知识或更新知识库文件时，用 knowledge_write 写入"
+                             "（path 为知识库根目录内的相对路径；"
+                             "外部引用知识库只读，写入会失败）。")
+                lines.append("可写知识库：" + "、".join(
+                    f"{b.get('name') or b.get('id')}（ID：{b.get('id')}）"
+                    for e in kw_entries for b in (e.get("bases") or [])))
+            _append_system("\n".join(lines))
 
         subagent_entries = [entry for entry in entries if entry["kind"] == "subagent"]
         if subagent_entries:
@@ -3075,6 +3162,8 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         result = _run_subagent(entry, args, tool_timeout)
                     elif entry["kind"] == "knowledge":
                         result = _run_knowledge_tool(entry, args)
+                    elif entry["kind"] == "knowledge_write":
+                        result = _run_knowledge_write_tool(entry, args)
                     elif entry["kind"] == "skill":
                         result = _run_skill_tool(entry, args)
                     elif entry["kind"] == "computer":

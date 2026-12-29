@@ -29,6 +29,9 @@ const AgentDetailLazy = lazy(() =>
 const AgentListLazy = lazy(() =>
   import("../../pages/AgentsPage").then((m) => ({ default: m.AgentListPage })),
 );
+const KnowledgeDetailLazy = lazy(() =>
+  import("../../pages/KnowledgeDetailPage").then((m) => ({ default: m.KnowledgeDetailPage })),
+);
 
 /**
  * 原生浮动子窗口页面（v2.3.2）。
@@ -47,14 +50,14 @@ export default function FloatShell() {
   const [params] = useState(() => new URLSearchParams(window.location.search));
   const key = params.get("key") ?? "";
   const rawKind = params.get("kind");
-  const kind = (["nav", "browser", "workflow", "agent"].includes(rawKind ?? "")
-    ? rawKind : "menu") as "menu" | "nav" | "browser" | "workflow" | "agent";
+  const kind = (["nav", "browser", "workflow", "agent", "knowledge"].includes(rawKind ?? "")
+    ? rawKind : "menu") as "menu" | "nav" | "browser" | "workflow" | "agent" | "knowledge";
   const menu = params.get("menu") ?? "首页";
   const nav = params.get("nav") ?? "首页";
   const url = params.get("url") ?? "";
   const target = params.get("target") ?? "";
   const label = params.get("label") ?? (key || menu);
-  const isPage = kind === "workflow" || kind === "agent";
+  const isPage = kind === "workflow" || kind === "agent" || kind === "knowledge";
   // 订阅菜单数据：首帧菜单未加载时先显示默认蓝点，数据到达/改色后自动更新
   const menus = useMenuStore((s) => s.menus);
   const dotColor = menus.find((m) => m.name === menu)?.menu_color || "#2980b9";
@@ -327,8 +330,8 @@ export default function FloatShell() {
       >
         {kind === "browser" ? (
           <FloatBrowser floatKey={key} url={url} />
-        ) : kind === "workflow" || kind === "agent" ? (
-          // 工作流 / Agent 子窗口：用嵌套路由复用主应用页面，靠 target 参数落到对应实体
+        ) : isPage ? (
+          // 工作流 / Agent / 知识库子窗口：用嵌套路由复用主应用页面，靠 target 参数落到对应实体
           !target ? (
             <div className="tool-canvas__empty tool-canvas__empty--err">缺少目标 ID，无法打开页面</div>
           ) : (
@@ -338,6 +341,7 @@ export default function FloatShell() {
                 <Route path="/workflows/:id" element={<WorkflowEditorLazy />} />
                 <Route path="/agents" element={<AgentListLazy />} />
                 <Route path="/agents/:id" element={<AgentDetailLazy />} />
+                <Route path="/knowledge/:id" element={<KnowledgeDetailLazy />} />
               </Routes>
             </Suspense>
           )

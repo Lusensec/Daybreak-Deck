@@ -18,7 +18,7 @@ import { useDetachDrag } from "../features/floating/useDetachDrag";
 import { detachToFloat, closeFloat } from "../features/floating/floatClient";
 import { SearchInput } from "../ui";
 import { CtxMenu, ctxItemsFor, type CtxState, type CtxTarget } from "./DynamicMenuNav";
-import { useFixedTabs, FIXED_TAB_ORDER, type FixedTabKey } from "../features/menu/fixedTabs";
+
 import { promptOpen } from "./PromptDialog";
 import { useToast } from "./toast";
 import "./SideNav.css";
@@ -59,27 +59,23 @@ function save(key: string, value: string) {
   try { localStorage.setItem(key, value); } catch { /* 隐私模式忽略 */ }
 }
 
-/** 固定入口行（首页 / 工作流 / Agent / 知识库 / 浏览器）：不参与拖拽脱离与菜单排序；
- *  右键 → 关闭类菜单（关闭/关闭左侧/关闭其他/关闭右侧/全部关闭） */
-function FixedEntry({ icon, label, active, collapsed, title, onClick, onContextMenu, dimmed }: {
+/** 固定入口行（首页 / 工作流 / Agent / 知识库 / 浏览器）：不参与拖拽脱离与菜单排序 */
+function FixedEntry({ icon, label, active, collapsed, title, onClick }: {
   icon: React.ReactNode;
   label: string;
   active: boolean;
   collapsed: boolean;
   title: string;
   onClick: () => void;
-  onContextMenu?: (e: React.MouseEvent) => void;
-  dimmed?: boolean;
 }) {
   return (
     <div className="side-nav__row">
       <button
-        className={"side-nav__item" + (active ? " is-active" : "") + (dimmed ? " is-dimmed" : "")}
+        className={"side-nav__item" + (active ? " is-active" : "")}
         title={title}
         aria-label={title}
         aria-current={active ? "page" : undefined}
         onClick={onClick}
-        onContextMenu={onContextMenu}
       >
         <span className="side-nav__item-icon" aria-hidden>{icon}</span>
         {collapsed ? null : <span className="side-nav__item-label">{label}</span>}
@@ -244,9 +240,6 @@ export function SideNav({ mobileOpen, onClose }: {
   const [ctx, setCtx] = useState<{ state: CtxState; menuName: string } | null>(null);
   // 列表空白处右键：增加菜单栏 / 导航栏 / 工具
   const [blankCtx, setBlankCtx] = useState<{ x: number; y: number } | null>(null);
-  // 固定入口：打开状态（useFixedTabs）+ 右键关闭菜单
-  const fixedTabs = useFixedTabs((s) => s.open);
-  const [fixedCtx, setFixedCtx] = useState<{ x: number; y: number; target: CtxTarget } | null>(null);
   const toast = useToast();
 
   // 固定入口路由：工作流 / Agent 回到上次停留的页面；浏览器指向激活标签（否则首页标签）
@@ -439,40 +432,49 @@ export function SideNav({ mobileOpen, onClose }: {
           setBlankCtx({ x: e.clientX, y: e.clientY });
         }}
       >
-        {/* 固定入口：首页 / 工作流 / Agent / 知识库 / 浏览器（不参与菜单排序，不可拖出；
-            右键可关闭；关闭后灰色显示，点击重新打开） */}
+        {/* 固定入口：首页 / 工作流 / Agent / 知识库 / 浏览器（不参与菜单排序，不可拖出） */}
         {!searching ? (
           <>
-            {FIXED_TAB_ORDER.map((key) => {
-              const entryMap: Record<FixedTabKey, { icon: React.ReactNode; label: string; active: boolean; title: string; onClick: () => void }> = {
-                home: { icon: <Home size={16} />, label: "首页", active: homeActive, title: "首页：工作台总览", onClick: () => goFixed("/") },
-                workflows: { icon: <GitBranch size={16} />, label: "工作流", active: workflowActive, title: "工作流画布（节点编排）", onClick: () => goFixed(workflowTo) },
-                agents: { icon: <Bot size={16} />, label: "Agent", active: agentActive, title: "全局 Agent（定义库、独立会话与节点调试）", onClick: () => goFixed(agentTo) },
-                knowledge: { icon: <BookOpen size={16} />, label: "知识库", active: knowledgeActive, title: "知识库（与工作台设置中的知识库管理一致）", onClick: () => goFixed("/knowledge") },
-                browser: { icon: <Globe size={16} />, label: "浏览器", active: browserActive, title: "内置浏览器（有激活标签指向激活标签，否则打开首页）", onClick: () => goFixed(browserTo) },
-              };
-              const e = entryMap[key];
-              const isOpen = fixedTabs.includes(key);
-              return (
-                <FixedEntry
-                  key={key}
-                  icon={e.icon}
-                  label={e.label}
-                  active={e.active && isOpen}
-                  collapsed={collapsed}
-                  title={isOpen ? e.title : `${e.title}（已关闭，点击重新打开）`}
-                  dimmed={!isOpen}
-                  onClick={() => {
-                    useFixedTabs.getState().openTab(key);
-                    e.onClick();
-                  }}
-                  onContextMenu={(ev) => {
-                    ev.preventDefault();
-                    setFixedCtx({ x: ev.clientX, y: ev.clientY, target: { kind: "fixed", name: key } });
-                  }}
-                />
-              );
-            })}
+            <FixedEntry
+              icon={<Home size={16} />}
+              label="首页"
+              active={homeActive}
+              collapsed={collapsed}
+              title="首页：工作台总览"
+              onClick={() => goFixed("/")}
+            />
+            <FixedEntry
+              icon={<GitBranch size={16} />}
+              label="工作流"
+              active={workflowActive}
+              collapsed={collapsed}
+              title="工作流画布（节点编排）"
+              onClick={() => goFixed(workflowTo)}
+            />
+            <FixedEntry
+              icon={<Bot size={16} />}
+              label="Agent"
+              active={agentActive}
+              collapsed={collapsed}
+              title="全局 Agent（定义库、独立会话与节点调试）"
+              onClick={() => goFixed(agentTo)}
+            />
+            <FixedEntry
+              icon={<BookOpen size={16} />}
+              label="知识库"
+              active={knowledgeActive}
+              collapsed={collapsed}
+              title="知识库（与工作台设置中的知识库管理一致）"
+              onClick={() => goFixed("/knowledge")}
+            />
+            <FixedEntry
+              icon={<Globe size={16} />}
+              label="浏览器"
+              active={browserActive}
+              collapsed={collapsed}
+              title="内置浏览器（有激活标签指向激活标签，否则打开首页）"
+              onClick={() => goFixed(browserTo)}
+            />
             {collapsed ? (
               <div className="side-nav__divider" role="separator" />
             ) : (
@@ -594,17 +596,6 @@ export function SideNav({ mobileOpen, onClose }: {
           )
         : null}
 
-      {/* 固定入口右键：关闭 / 关闭左侧 / 关闭其他 / 关闭右侧 / 全部关闭 */}
-      {fixedCtx
-        ? createPortal(
-            <CtxMenu
-              state={{ x: fixedCtx.x, y: fixedCtx.y, target: fixedCtx.target }}
-              items={ctxItemsFor(fixedCtx.target, { menuName: "", navigate, omitUnpin: true })}
-              onClose={() => setFixedCtx(null)}
-            />,
-            document.body,
-          )
-        : null}
 
       {/* 列表空白处右键：增加菜单栏 / 导航栏 / 工具 */}
       {blankCtx
