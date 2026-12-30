@@ -501,9 +501,9 @@ def _normalize_options(raw) -> dict:
     # 旧客户端只传 readonly：False 时保持旧的直接执行语义；新客户端显式传 mode。
     if "mode" in raw:
         mode = str(raw.get("mode") or "manual").strip().lower()
-        if mode not in {"manual", "auto"}:
+        if mode not in {"manual", "auto", "full"}:
             raise AgentChatError(
-                "AGENT_CHAT_OPTION_INVALID", "mode 必须是 manual / auto 之一")
+                "AGENT_CHAT_OPTION_INVALID", "mode 必须是 manual / auto / full 之一")
     else:
         mode = "auto" if not bool(raw.get("readonly")) else "manual"
     readonly = bool(raw.get("readonly")) if "readonly" in raw else False
@@ -789,6 +789,14 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     memory_block = memory_service.compose_block(aid)
     if memory_block:
         system_prompt = f"{system_prompt}\n\n{memory_block}".strip() if system_prompt else memory_block
+    # full 完全自主档：追加「不反问」指引（unattended 无同类提示，full 单独注入即可）
+    if opts["mode"] == "full":
+        full_block = (
+            "完全自主执行模式：不要向用户反问（反问工具不可用）。"
+            "遇到不确定或歧义时，自主做出最合理的判断并继续执行；"
+            "在最终答复中说明所做出的假设与尚未验证的项。")
+        system_prompt = (f"{system_prompt}\n\n{full_block}".strip()
+                         if system_prompt else full_block)
     # 请求级技能并入 profile 技能（仅本轮生效，不落盘）
     merged_skills = _merge_skills(profile.get("skills"), skills)
     # 请求级模型切换：优先用请求指定模型，其次档案 model_override，最后跟随 profile（= resolve 后的激活模型）
@@ -840,11 +848,11 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     }
     # save_memory 工具：全局 Agent 恒可用（不走工具白名单），只读模式停用；
     # 手动审批模式下它在 _APPROVAL_REQUIRED_TOOLS 里，写入前逐次确认
-    # ask_user 工具：全局 Agent 恒可用（非 readonly 时），不进审批列表（反问本身即用户交互）
+    # ask_user 工具：全局 Agent 恒可用（非 readonly 时），不进审批列表（反问本身即用户交互）；
+    # 无人值守（如被父 Agent 作为子 Agent 调用）与 full 完全自主档不提供反问工具，避免阻塞等待用户
     if not opts["readonly"]:
         data["tools"].append("builtin:save_memory")
-        # 无人值守（如被父 Agent 作为子 Agent 调用）不提供反问工具，避免阻塞等待用户
-        if not opts["unattended"]:
+        if not opts["unattended"] and opts["mode"] != "full":
             data["tools"].append("builtin:ask_user")
         data["memory_agent_id"] = aid
     timeout = float(profile.get("timeout") or _DEFAULT_TIMEOUT)

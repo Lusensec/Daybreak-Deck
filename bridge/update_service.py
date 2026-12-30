@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.89"
+APP_VERSION = "3.2.90"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.90":
+"""
+Agent 聊天新增「完全自主（full）」执行档：
+1、agent_chat_service 的 mode 归一化新增 full 档：该档与无人值守 unattended 一致，不暴露 ask_user 反问工具（避免阻塞等待用户），并追加系统提示「不反问、遇不确定自主判断继续、最终答复说明所做假设与未验证项」；manual / auto 行为不变，full 单独注入不反问指引
+2、Agent 页前端同步新增 full 档入口与样式（AgentsPage.tsx / .css），配套单测覆盖 full 档工具注入与提示注入
+""",
     "v3.2.89":
 """
 工作流 / Agent 列表页三色状态点：

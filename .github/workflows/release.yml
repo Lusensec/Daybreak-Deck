@@ -1,6 +1,6 @@
-# 破晓工作台 —— 多平台打包 & GitHub Release
+# 破晓工作台 —— Windows 打包 & GitHub Release（v3.2.90 起暂只出 Windows；macOS/Linux 条目已移除）
 # 触发：
-#   - push 标签 v*（四个平台并行构建，首个上传步骤幂等创建 Release 后挂附件）
+#   - push 标签 v*（Windows 两条目并行构建，首个上传步骤幂等创建 Release 后挂附件）
 #   - 手动 workflow_dispatch（仅构建，产物存普通 Artifact）
 #
 # 附件命名：Daybreak-Deck-<tag|-manual-><平台>.zip
@@ -47,27 +47,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # v3.2.90 起：暂只打包 Windows（安装程序 exe + 便携 zip）；macOS / Linux 条目移除
         include:
           - os: windows-latest
             artifact-suffix: win-x64
             pyinstaller: --onedir --noconsole
             add-data-sep: ";"
             icon: packaging/daybreak_logo.ico
-          - os: macos-latest
-            artifact-suffix: mac-arm64
-            pyinstaller: --onedir --windowed
-            add-data-sep: ":"
-            icon: ""
-          - os: macos-15
-            artifact-suffix: mac-x64
-            pyinstaller: --onedir --windowed
-            add-data-sep: ":"
-            icon: ""
-          - os: ubuntu-24.04
-            artifact-suffix: linux-x64
-            pyinstaller: --onedir
-            add-data-sep: ":"
-            icon: ""
           # Windows 安装程序（Inno Setup，windows-latest runner 预装 iscc）：复用 Windows 构建链 + 打包 setup.exe
           - os: windows-latest
             artifact-suffix: win-setup
@@ -206,10 +192,8 @@ jobs:
           if ! gh release view "$ver" >/dev/null 2>&1; then
             gh release create "$ver" \
               --title "Daybreak Deck $ver" \
-              --notes "破晓工作台 $ver 多平台安装包（Windows / macOS / Linux，包内含 README）。
-              Windows：推荐 win-setup.exe 安装程序（选安装路径）；或解压 zip 运行 DaybreakDeck.exe（托盘常驻）；
-              macOS：双击 DaybreakDeck.app（首次 右键→打开 绕过 Gatekeeper）；
-              Linux：解压运行 ./DaybreakDeck（需系统含 libgtk；托盘仅 Windows 生效）。" \
+              --notes "破晓工作台 $ver Windows 安装包。
+              推荐 win-setup.exe 安装程序（选安装路径）；或解压 win-x64.zip 运行 DaybreakDeck.exe（托盘常驻）。" \
               --target "${{ github.sha }}" || echo "release create raced/skipped"
           fi
           # 资产：win-setup 条目上传 Inno 安装程序（.exe），其余条目上传 zip

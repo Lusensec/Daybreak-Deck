@@ -1586,7 +1586,7 @@ body.agents-resizing {
 .agents-chat__plus-menu {
   position: absolute;
   left: 8px;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 6px);
   z-index: 70;
   width: calc(100% - 16px);
   display: flex;
@@ -1594,7 +1594,7 @@ body.agents-resizing {
   border: 1px solid var(--border);
   border-radius: 14px;
   background: var(--panel);
-  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
   animation: agents-mode-in 0.13s ease-out;
   overflow: hidden;
 }
@@ -1983,10 +1983,31 @@ body.agents-resizing {
   color: color-mix(in srgb, var(--accent) 72%, var(--text));
 }
 
-/* 自动执行：警示色，提示会直接运行工具 */
+/* 自动审批：警示色，提示会直接运行工具 */
 .agents-chat__mode.is-warn {
   border-color: color-mix(in srgb, var(--warn) 38%, var(--border));
   color: color-mix(in srgb, var(--warn) 78%, var(--text));
+}
+
+/* 完全自主（full）：比自动审批更强的警示态（警示色边框 + 底色），提示不审批、不反问 */
+.agents-chat__mode.is-full {
+  border-color: color-mix(in srgb, var(--warn) 62%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, var(--entry-bg));
+  color: color-mix(in srgb, var(--warn) 85%, var(--text));
+}
+
+.agents-chat__mode-caret {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: transform 0.15s, color 0.15s;
+}
+
+.agents-chat__mode:hover .agents-chat__mode-caret {
+  color: var(--text);
+}
+
+.agents-chat__mode-caret.is-open {
+  transform: rotate(180deg);
 }
 
 .agents-chat__mode-label {
@@ -1998,14 +2019,14 @@ body.agents-resizing {
 .agents-chat__mode-confirm {
   position: absolute;
   left: 0;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 6px);
   z-index: 60;
   width: 264px;
   padding: 11px 12px;
   border: 1px solid color-mix(in srgb, var(--warn) 34%, var(--border));
   border-radius: 12px;
   background: color-mix(in srgb, var(--panel) 96%, black 4%);
-  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
   animation: agents-mode-in 0.13s ease-out;
 }
 
@@ -2047,6 +2068,97 @@ body.agents-resizing {
   border: 0;
   background: var(--accent-strong);
   color: #fff;
+}
+
+/* 审批模式菜单：贴模式胶囊上缘向上展开（wrap 为 relative，含确认气泡与弹框），宽度比 + 面板窄一档 */
+.agents-chat__mode-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 70;
+  width: 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  animation: agents-mode-in 0.13s ease-out;
+  overflow: hidden;
+}
+
+.agents-chat__mode-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.agents-chat__mode-menu-item:hover {
+  background: var(--entry-bg);
+}
+
+.agents-chat__mode-menu-item.is-active {
+  background: var(--accent-lo);
+}
+
+/* 行尾选中勾 */
+.agents-chat__mode-menu-item > .lucide {
+  flex: 0 0 auto;
+  color: var(--accent);
+}
+
+.agents-chat__mode-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--entry-bg);
+  color: var(--muted);
+}
+
+.agents-chat__mode-menu-item.is-active .agents-chat__mode-menu-icon {
+  color: var(--accent);
+}
+
+/* 警示档（自动审批 / 自动执行）：图标用警示色 */
+.agents-chat__mode-menu-icon.is-warn,
+.agents-chat__mode-menu-item.is-warn .agents-chat__mode-menu-icon {
+  color: var(--warn);
+}
+
+.agents-chat__mode-menu-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.agents-chat__mode-menu-name {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.agents-chat__mode-menu-desc {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 /* 模型菜单：位于输入栏右侧，向右对齐向上展开，避免超出窗口 */
@@ -2175,7 +2287,7 @@ body.agents-resizing {
   border: 1px solid var(--border);
   border-radius: 14px;
   background: color-mix(in srgb, var(--panel) 96%, black 4%);
-  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
   animation: agents-mode-in 0.13s ease-out;
   /* 长菜单（思考等级 8 项等）向上展开时限制高度并可滚动，避免顶出视口 */
   max-height: min(440px, 64vh);

@@ -168,7 +168,7 @@ interface ChatMessage {
   sentAt?: string;
 }
 
-type ChatMode = "manual" | "auto";
+type ChatMode = "manual" | "auto" | "full";
 
 interface ApprovalRequest {
   pending_id: string;
@@ -187,11 +187,14 @@ const CHAT_MODES: Array<{
   warn?: boolean;
 }> = [
   { value: "manual", label: "手动审批", short: "审批", desc: "危险操作逐次确认，读取与查询直接执行", icon: ShieldCheck },
-  { value: "auto", label: "自动执行", short: "自动", desc: "校验通过后直接运行所有已启用工具", icon: Zap, warn: true },
+  { value: "auto", label: "自动审批", short: "自动", desc: "校验通过后直接运行，Agent 关键处可反问", icon: Zap, warn: true },
+  { value: "full", label: "自动执行", short: "执行", desc: "不弹审批、不再提问，任务直接执行到底", icon: Bot, warn: true },
 ];
 
-/** localStorage 键：首次切换到自动执行的确认标记（确认后不再提示） */
+/** localStorage 键：首次切换到自动审批的确认标记（确认后不再提示） */
 const AUTO_MODE_CONFIRM_KEY = "daybreak.deck.agents.autoModeConfirmed";
+/** localStorage 键：首次切换到自动执行（完全自主）的确认标记（确认后不再提示） */
+const FULL_MODE_CONFIRM_KEY = "daybreak.deck.agents.fullModeConfirmed";
 
 /** 思考等级下拉选项：默认 = none */
 const REASONING_EFFORTS: Array<{ value: string; label: string; desc: string }> = [
@@ -819,7 +822,7 @@ function normalizeDoc(raw: unknown): AgentDoc {
     max_input_tokens: Number(data.max_input_tokens ?? 456704),
     reasoning_effort: String(data.reasoning_effort ?? ""),
     model_override: String(data.model_override ?? ""),
-    mode: String(data.mode ?? "manual") === "auto" ? "auto" : "manual",
+    mode: (["manual", "auto", "full"].includes(String(data.mode ?? "manual")) ? String(data.mode) : "manual") as ChatMode,
     max_steps: Number(data.max_steps ?? 50),
     // 缺省开：旧档案无该字段时按 true 处理（与后端 _normalize 缺省一致）
     auto_memory: data.auto_memory === undefined ? true : data.auto_memory === true,
@@ -1746,8 +1749,13 @@ export function AgentDetailPage() {
     return acc;
   }, []), [messages]);
   const [chatMode, setChatMode] = useState<ChatMode>("manual");
-  // 首次切到自动执行时的轻确认气泡（确认标记存 localStorage，之后直接生效）
+  // 首次切到自动审批/自动执行时的轻确认气泡（确认标记存 localStorage，之后直接生效）
   const [modeConfirmOpen, setModeConfirmOpen] = useState(false);
+  // 正在走轻确认的目标模式（manual 不确认）
+  const [modeConfirmTarget, setModeConfirmTarget] = useState<ChatMode | null>(null);
+  // 模式上拉选择菜单（三档：手动审批 / 自动审批 / 自动执行）
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [resolvingApproval, setResolvingApproval] = useState("");
   // ---- Agent 反问（ask_user）聚合：与 approvals 同策略（发送清空 / 快照还原 / done 收尾过滤）----
@@ -2607,6 +2615,26 @@ export function AgentDetailPage() {
     };
   }, [plusOpen]);
 
+  // 模式菜单：点击外部 / Esc 关闭（点胶囊本身不关，交由 click 切换）
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (!modeWrapRef.current?.contains(target) && !modeMenuRef.current?.contains(target)) {
+        setModeMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModeMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [modeMenuOpen]);
+
   /** + 菜单：插入 / 唤起技能选择 */
   function startSkillMention() {
     setPlusOpen(false);
@@ -2639,32 +2667,45 @@ export function AgentDetailPage() {
   }
 
   /** localStorage 不可用时跳过确认，避免挡住切换 */
-  function autoModeConfirmed(): boolean {
+  function modeConfirmed(target: ChatMode): boolean {
     try {
-      return window.localStorage.getItem(AUTO_MODE_CONFIRM_KEY) === "1";
+      const key = target === "full" ? FULL_MODE_CONFIRM_KEY : AUTO_MODE_CONFIRM_KEY;
+      return window.localStorage.getItem(key) === "1";
     } catch {
       return true;
     }
   }
 
-  /** 胶囊点击：首次切自动执行先弹轻确认；切手动直接生效 */
+  /** 胶囊 / 菜单选中：首次切 auto / full 先弹轻确认；切手动直接生效 */
   function selectChatMode(next: ChatMode) {
-    if (next === chatMode) return;
-    if (next === "auto" && !autoModeConfirmed()) {
+    if (next === chatMode) {
+      setModeMenuOpen(false);
+      return;
+    }
+    if (next !== "manual" && !modeConfirmed(next)) {
+      setModeMenuOpen(false);
+      setModeConfirmTarget(next);
       setModeConfirmOpen(true);
       return;
     }
     changeChatMode(next);
+    setModeMenuOpen(false);
   }
 
-  function confirmAutoMode() {
+  function confirmMode() {
+    const target = modeConfirmTarget;
     setModeConfirmOpen(false);
+    setModeConfirmTarget(null);
+    if (target === null) return;
     try {
-      window.localStorage.setItem(AUTO_MODE_CONFIRM_KEY, "1");
+      window.localStorage.setItem(
+        target === "full" ? FULL_MODE_CONFIRM_KEY : AUTO_MODE_CONFIRM_KEY,
+        "1",
+      );
     } catch {
       // 标记持久化失败不影响本次切换
     }
-    changeChatMode("auto");
+    changeChatMode(target);
   }
 
   /** 展开/收起时间线中的思考块或工具行 */
@@ -4260,8 +4301,11 @@ export function AgentDetailPage() {
     },
     {
       key: "权限", icon: <ShieldCheck size={13} />, name: "权限",
-      desc: `切换手动审批与自动执行（当前：${currentChatMode.label}）`,
-      run: () => selectChatMode(chatMode === "auto" ? "manual" : "auto"),
+      desc: `选择审批模式（当前：${currentChatMode.label}）`,
+      run: () => {
+        setPlusOpen(false);
+        if (!modeMenuOpen) setModeMenuOpen(true);
+      },
     },
     {
       key: "优化", icon: <Sparkles size={13} />, name: "AI 优化",
@@ -4605,7 +4649,7 @@ export function AgentDetailPage() {
           <section className="wf-ai-section">
             <div className="wf-ai-section__head">工具白名单 · 已选 {doc.tools.length}</div>
             <div className="wf-field__hint">
-              默认「手动审批」：命令、写文件与浏览器写操作需确认，读取/查询直接执行；切换为「自动执行」后全部直接运行。
+              默认「手动审批」：命令、写文件与浏览器写操作需确认，读取/查询直接执行；「自动审批」全部直接运行，「自动执行」不弹审批、不再提问，任务直接执行到底。
             </div>
             <div className="wf-agent-tools">
               <div className="wf-agent-tools__group">
@@ -6153,30 +6197,87 @@ export function AgentDetailPage() {
                 <div className="agents-chat__mode-wrap" ref={modeWrapRef}>
                   <button
                     type="button"
-                    className={"agents-chat__mode" + (chatMode === "auto" ? " is-warn" : " is-manual")}
-                    title={chatMode === "auto"
-                      ? "当前：自动执行，点击切换为「手动审批」"
-                      : "当前：手动审批，点击切换为「自动执行」"}
-                    onClick={() => selectChatMode(chatMode === "auto" ? "manual" : "auto")}
+                    className={
+                      "agents-chat__mode"
+                      + (chatMode === "manual" ? " is-manual" : " is-warn")
+                      + (chatMode === "full" ? " is-full" : "")
+                    }
+                    title={`当前：${currentChatMode.label}，点击选择审批模式`}
+                    aria-haspopup="menu"
+                    aria-expanded={modeMenuOpen}
+                    onClick={() => setModeMenuOpen((v) => !v)}
                   >
                     <CurrentModeIcon size={12} />
                     <span className="agents-chat__mode-label">{currentChatMode.label}</span>
+                    <ChevronDown
+                      size={11}
+                      className={"agents-chat__mode-caret" + (modeMenuOpen ? " is-open" : "")}
+                    />
                   </button>
                   {modeConfirmOpen ? (
-                    <div className="agents-chat__mode-confirm" role="alertdialog" aria-label="确认切换为自动执行">
-                      <p>切换为「自动执行」后，已启用工具校验通过即直接运行，危险操作不再逐次确认。</p>
+                    <div
+                      className="agents-chat__mode-confirm"
+                      role="alertdialog"
+                      aria-label={`确认切换为「${modeConfirmTarget === "full" ? "自动执行" : "自动审批"}」`}
+                    >
+                      <p>
+                        {modeConfirmTarget === "full"
+                          ? "切换为「自动执行」后，执行中不弹审批、不再向你提问，Agent 将自主把任务执行到底。"
+                          : "切换为「自动审批」后，已启用工具校验通过即直接运行，危险操作不再逐次确认，Agent 关键处可反问。"}
+                      </p>
                       <div className="agents-chat__mode-confirm__actions">
                         <button
                           type="button"
                           className="agents-chat__mode-confirm__cancel"
-                          onClick={() => setModeConfirmOpen(false)}
+                          onClick={() => {
+                            setModeConfirmOpen(false);
+                            setModeConfirmTarget(null);
+                          }}
                         >
                           取消
                         </button>
-                        <button type="button" className="agents-chat__mode-confirm__ok" onClick={confirmAutoMode}>
+                        <button type="button" className="agents-chat__mode-confirm__ok" onClick={confirmMode}>
                           确认切换
                         </button>
                       </div>
+                    </div>
+                  ) : null}
+                  {/* 审批模式菜单：放在胶囊容器内（wrap 为 relative），贴胶囊上缘向上展开；
+                      放在外层兄弟节点会让包含块回落到 composer-box，悬在整张输入卡片上方 */}
+                  {modeMenuOpen ? (
+                    <div
+                      className="agents-chat__mode-menu"
+                      role="menu"
+                      aria-label="选择审批模式"
+                      ref={modeMenuRef}
+                    >
+                      {CHAT_MODES.map((entry) => {
+                        const ModeIcon = entry.icon;
+                        const active = chatMode === entry.value;
+                        return (
+                          <button
+                            key={entry.value}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            className={
+                              "agents-chat__mode-menu-item"
+                              + (active ? " is-active" : "")
+                              + (entry.warn ? " is-warn" : "")
+                            }
+                            onClick={() => selectChatMode(entry.value)}
+                          >
+                            <span className={"agents-chat__mode-menu-icon" + (entry.warn ? " is-warn" : "")}>
+                              <ModeIcon size={14} />
+                            </span>
+                            <span className="agents-chat__mode-menu-body">
+                              <span className="agents-chat__mode-menu-name">{entry.label}</span>
+                              <span className="agents-chat__mode-menu-desc">{entry.desc}</span>
+                            </span>
+                            {active ? <Check size={14} /> : null}
+                          </button>
+                        );
+                      })}
                     </div>
                   ) : null}
                 </div>

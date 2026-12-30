@@ -1626,6 +1626,78 @@ def test_normalize_options_unattended():
     assert agent_chat_service._normalize_options({})["unattended"] is False
 
 
+def test_normalize_options_full_mode():
+    """mode=full 归一化通过（三档：manual / auto / full）。"""
+    assert agent_chat_service._normalize_options({"mode": "full"})["mode"] == "full"
+    with pytest.raises(agent_chat_service.AgentChatError) as ei:
+        agent_chat_service._normalize_options({"mode": "wat"})
+    assert ei.value.code == "AGENT_CHAT_OPTION_INVALID"
+
+
+# ---------------------------------------------------------------- full 完全自主模式
+def test_full_mode_omits_ask_user(profile, monkeypatch):
+    """full 档 data["tools"] 不含 builtin:ask_user。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "hi", options={"mode": "full"})
+    tools = calls[-1]["data"]["tools"]
+    assert "builtin:ask_user" not in tools
+    assert "builtin:save_memory" in tools
+
+
+def test_auto_mode_keeps_ask_user(profile, monkeypatch):
+    """回归：显式 auto 档仍挂载 builtin:ask_user。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "hi", options={"mode": "auto"})
+    assert "builtin:ask_user" in calls[-1]["data"]["tools"]
+
+
+def test_full_unattended_omits_ask_user(profile, monkeypatch):
+    """full + unattended 叠加：仍不挂 ask_user，行为一致。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(
+        profile["id"], "hi", options={"mode": "full", "unattended": True})
+    assert "builtin:ask_user" not in calls[-1]["data"]["tools"]
+
+
+def test_full_mode_bypasses_approval(profile, monkeypatch):
+    """full 档审批钩子：危险工具直接 approved=True，不产生审批挂起。"""
+    def fake_run(data, **kwargs):
+        before = kwargs["before_tool"]
+        decision = before(
+            {"kind": "builtin", "name": "write_file", "builtin": "write_file"},
+            "write_file", {"path": "a.txt", "content": "x"})
+        assert decision == {"approved": True}
+        assert not agent_chat_service._pending_approvals
+        return {"content": "done", "steps": [], "usage": {}, "model": "m"}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run)
+    result = agent_chat_service.chat(profile["id"], "写", options={"mode": "full"})
+    assert result["reply"] == "done"
+
+
+def test_full_mode_system_prompt_guidance(profile, monkeypatch):
+    """full 档系统提示含「不反问、自主判断、说明假设与未验证项」指引。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "hi", options={"mode": "full"})
+    prompt = calls[-1]["data"]["system_prompt"]
+    assert "不要向用户反问" in prompt
+    assert "最合理" in prompt
+    assert "假设" in prompt
+    assert "未验证" in prompt
+
+
+def test_auto_mode_system_prompt_no_full_guidance(profile, monkeypatch):
+    """回归：auto 档不注入 full 专属指引。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "hi", options={"mode": "auto"})
+    assert "不要向用户反问" not in calls[-1]["data"]["system_prompt"]
+
+
 def test_filter_tools_readonly_removes_agentref():
     kept = agent_chat_service._filter_tools(
         ["agentref:writer", "builtin:read_file", "builtin:list_files"], True)
