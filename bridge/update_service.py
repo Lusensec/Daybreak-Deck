@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.90"
+APP_VERSION = "3.2.91"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.91":
+"""
+Agent 聊天发送队列（多槽 FIFO）：
+1、运行中再按发送不再阻塞，而是入队（会话级、不落盘，上限 5 条 _MAX_QUEUED）；本轮结束自动逐条发送剩余队列消息
+2、每条入队快照 内容 + 附件 + 技能 + 文件；队列满时本条不入队并 toast 提示（内容保留在输入区不丢失）；restoreQueued 把队列项写回输入区（末尾换行追加 + 恢复附件/技能/文件后聚焦编辑器）
+3、输入层（运行中走入队、空闲交 doSend）与执行层 doSend（无条件发 RPC）分离；queuedMsgsRef 镜像 state 避免 finally 收尾分流读到过期闭包；配套 chip 列表样式（AgentsPage.css）
+""",
     "v3.2.90":
 """
 Agent 聊天新增「完全自主（full）」执行档：

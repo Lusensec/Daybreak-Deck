@@ -1296,6 +1296,51 @@ body.agents-resizing {
   font-size: 11.5px;
 }
 
+/* ---- 发送队列 chip 列表（多槽 FIFO：运行中再按发送时入队，本轮结束逐条自动发，上限 5） ---- */
+.agents-chat__queue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.agents-chat__queue-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.agents-chat__queue-chip-text {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agents-chat__queue-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.agents-chat__queue-chip-x:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text);
+}
+
 /* ---- / 选技能、@ 选文件 的上下文 chip（本条消息，发送后清除） ---- */
 .agents-chat__ctx {
   display: flex;

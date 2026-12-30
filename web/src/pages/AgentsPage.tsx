@@ -692,6 +692,7 @@ function AssistantMessageContent({ msg, onToggle }: {
 
 const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const _MAX_QUEUED = 5; // 发送队列多槽 FIFO 上限，超出拒绝入队并提示
 const ALLOWED_EXTENSIONS = new Set([
   "png", "jpg", "jpeg", "webp", "gif", "bmp",
   "pdf", "txt", "md", "json", "csv", "yaml", "yml",
@@ -1798,6 +1799,16 @@ export function AgentDetailPage() {
   // 输入框里已嵌入的技能胶囊（发送时走请求级 skills 通道）
   const [pickedSkillIds, setPickedSkillIds] = useState<Set<string>>(new Set());
   const [pickedFiles, setPickedFiles] = useState<string[]>([]);
+  // ---- 发送队列（多槽 FIFO，会话级不落盘）：运行中再按发送时追加入队（上限 _MAX_QUEUED），本轮结束逐条自动发送 ----
+  type QueuedMessage = {
+    content: string;
+    attachments: AgentUploadFile[];
+    skills: string[];
+    files: string[];
+  };
+  const [queuedMsgs, setQueuedMsgs] = useState<QueuedMessage[]>([]);
+  // ref 镜像：收尾分流在 finally 之后读队列，避免闭包拿不到最新 state
+  const queuedMsgsRef = useRef<QueuedMessage[]>([]);
   const [wsEntries, setWsEntries] = useState<WorkspaceEntry[]>([]);
   const [wsLoading, setWsLoading] = useState(false);
   const [wsError, setWsError] = useState("");
@@ -3732,21 +3743,70 @@ export function AgentDetailPage() {
     if (uploaded.length) setAttachments((cur) => [...cur, ...uploaded]);
   }
 
+  // 把队列快照写回输入区：输入非空时末尾加换行追加，恢复附件/技能/文件后聚焦编辑器
+  function restoreQueued(q: QueuedMessage) {
+    setInput((cur) => (cur ? `${cur}\n${q.content}` : q.content));
+    if (q.attachments.length) setAttachments((cur) => [...cur, ...q.attachments]);
+    if (q.skills.length) setPickedSkillIds((cur) => new Set([...cur, ...q.skills]));
+    if (q.files.length) setPickedFiles((cur) => [...new Set([...cur, ...q.files])]);
+    inputRef.current?.focus();
+  }
+
+  // 用户入口层：运行中按发送走入队（不发 RPC），空闲时交给 doSend 执行层
   async function send() {
     const content = input.trim();
     // 允许纯附件（如只发图片）：有文本或有附件即可发送
-    if ((!content && attachments.length === 0) || sending || uploading || !doc) return;
+    if ((!content && attachments.length === 0) || uploading || !doc) return;
+    if (sending || stopping) {
+      if (content || attachments.length) {
+        const q: QueuedMessage = {
+          content,
+          attachments: [...attachments],
+          skills: [...pickedSkillIds],
+          files: [...pickedFiles],
+        };
+        const next = [...queuedMsgsRef.current, q];
+        if (next.length > _MAX_QUEUED) {
+          // 队列已满：本条不入队并提示，内容保留在输入区不丢失
+          toast.info(`队列已满（最多 ${_MAX_QUEUED} 条），这条未入队`);
+          return;
+        }
+        queuedMsgsRef.current = next;
+        setQueuedMsgs(next);
+        // 清空输入区（RichComposer 以 value 变化重写 DOM）
+        setInput("");
+        setAttachments([]);
+        setPickedFiles([]);
+        setPickedSkillIds(new Set());
+        setMention(null);
+        setMentionIndex(0);
+      }
+      return;
+    }
+    void doSend(content, {
+      attachments,
+      skills: [...pickedSkillIds],
+      files: pickedFiles,
+    });
+  }
+
+  // 执行层（无条件发 RPC，不走入队分支）：快照直接传参，避免闭包读到过期 state
+  async function doSend(
+    content: string,
+    ctx: { attachments: AgentUploadFile[]; skills: string[]; files: string[] },
+  ) {
+    if (!doc) return;
     // 同步互斥：防止同一渲染周期内二次调用（Enter 双击 / IME 确认等）
     if (sendingLockRef.current) return;
     sendingLockRef.current = true;
     setApprovals([]);
     setQuestions([]);
     setQuestionsExpanded(false);
-    const sentAttachments = attachments;
+    const sentAttachments = ctx.attachments;
     // 技能胶囊已在输入框里，发送时把其 id 走请求级 skills 通道（后端仅本轮并入挂载集）；
     // 正文里的「【技能：名称】」由 RichComposer 序列化而来，随消息进入对话
-    const sentSkills = [...pickedSkillIds];
-    const sentFiles = pickedFiles;
+    const sentSkills = ctx.skills;
+    const sentFiles = ctx.files;
     const requestId = genId();
     stopRidRef.current = requestId;
     // 登记到应用级 in-flight：切走再回来时可据此接回（features/agent/liveAgentRun）
@@ -4079,6 +4139,9 @@ export function AgentDetailPage() {
       }),
     ];
 
+    // 队列分流标志：收尾时区分「成功 / 取消 / RPC 抛错」三条路径
+    let wasCancelled = false;
+    let rpcFailed = false;
     try {
       const r = await sendCommand("agent.chat", {
         id,
@@ -4102,7 +4165,7 @@ export function AgentDetailPage() {
           : undefined,
       }, rpcTimeoutMs);
       const reply = String(r.reply ?? "").trim() || "（模型没有返回内容，请重试）";
-      const wasCancelled = Boolean((r as { cancelled?: unknown }).cancelled);
+      wasCancelled = Boolean((r as { cancelled?: unknown }).cancelled);
       const work = (r.work && typeof r.work === "object" ? r.work : {}) as WorkMeta;
       const workMeta: WorkMeta = {
         tools: work.tools && work.tools.length ? work.tools : undefined,
@@ -4141,6 +4204,7 @@ export function AgentDetailPage() {
         });
       }
     } catch (e) {
+      rpcFailed = true;
       timelineRef.current.forEach((item) => {
         if (item.kind === "tool" && (item.tool.status === "running" || item.tool.status === "waiting")) {
           item.tool.status = "error";
@@ -4189,6 +4253,21 @@ export function AgentDetailPage() {
       // 仍在页面时结束：本地已收尾，移除应用级快照；若已离开（卸载）则保留，
       // 供下次回到页面时读取完整快照并重载正式会话
       if (mountedRef.current) useLiveRun.getState().remove(requestId);
+    }
+    // 一轮 run 只在收尾处理一次队列：先清 ref 与 state 再分流，防止递归 doSend 里重复取到
+    const list = queuedMsgsRef.current;
+    if (list.length) {
+      const head = list[0];
+      const rest = list.slice(1);
+      queuedMsgsRef.current = rest;
+      setQueuedMsgs(rest);
+      if (rpcFailed || wasCancelled) {
+        // 出错 / 取消：不自动发，全部按序写回输入区把控制权交还用户（报错沿用 catch 里的 setChatError）
+        for (const q of [head, ...rest]) restoreQueued(q);
+      } else {
+        // 成功结束：自动发队首，rest 留待下一轮收尾再发（doSend 是无条件执行层，不会再走入队分支）
+        void doSend(head.content, head);
+      }
     }
   }
 
@@ -5565,6 +5644,31 @@ export function AgentDetailPage() {
           </div>
 
           <div className="agents-chat__composer">
+            {queuedMsgs.length > 0 ? (
+              <div className="agents-chat__queue">
+                {queuedMsgs.map((q, i) => (
+                  <div className="agents-chat__queue-chip" key={`${i}-${q.content.slice(0, 20)}`}>
+                    <span className="agents-chat__queue-chip-text">
+                      ⏳ {i + 1}. 已排队：「{q.content.slice(0, 40)}
+                      {q.content.length > 40 ? "…" : ""}」（{q.attachments.length} 个附件）· {queuedMsgs.length > 1 ? "本轮结束后按顺序自动发送" : "本轮结束后自动发送"}
+                    </span>
+                    <button
+                      type="button"
+                      className="agents-chat__queue-chip-x"
+                      title="取消排队并写回输入框"
+                      onClick={() => {
+                        restoreQueued(q);
+                        const next = queuedMsgsRef.current.filter((_, idx) => idx !== i);
+                        queuedMsgsRef.current = next;
+                        setQueuedMsgs(next);
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {attachments.length > 0 ? (
               <div className="agents-chat__attachments">
                 {attachments.map((a) => (
@@ -6427,7 +6531,7 @@ export function AgentDetailPage() {
                   className={"agents-chat__send" + (sending && stopping ? " is-stopping" : "")}
                   onClick={() => (sending ? void stopRun() : void send())}
                   disabled={sending ? stopping : (uploading || !input.trim())}
-                  title={sending ? (stopping ? "正在停止…" : "停止") : "发送"}
+                  title={sending ? (stopping ? "正在停止…" : "停止（Enter 可排队）") : "发送"}
                 >
                   {sending
                     ? (stopping
