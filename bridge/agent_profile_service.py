@@ -172,11 +172,11 @@ def _optional_int(value):
         return None
 
 
-_VALID_MODES = ("manual", "auto")
+_VALID_MODES = ("manual", "auto", "full")
 
 
 def _mode(value) -> str:
-    """执行策略：manual（手动审批，默认）/ auto（自动执行）；非法值回退 manual。"""
+    """执行策略：manual（手动审批，默认）/ auto（自动审批）/ full（自动执行）；非法值回退 manual。"""
     text = _str(value).lower()
     return text if text in _VALID_MODES else "manual"
 

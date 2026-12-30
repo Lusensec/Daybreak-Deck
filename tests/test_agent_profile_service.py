@@ -205,6 +205,12 @@ def test_mode_default_and_validation(iso_root):
         {**doc, "mode": "yolo"}, expected_revision=2)
     assert invalid["mode"] == "manual"
 
+    # 保存 full（自动执行）保留，重读仍是 full
+    full = agent_profile_service.save_agent(
+        {**doc, "mode": "full"}, expected_revision=3)
+    assert full["mode"] == "full"
+    assert agent_profile_service.resolve(doc["id"])["mode"] == "full"
+
 
 def test_reorder_groups_persists(iso_root):
     a = agent_profile_service.create_group("A")

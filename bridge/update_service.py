@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.92"
+APP_VERSION = "3.2.93"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.93":
+"""
+Agent 档案持久化支持 full 执行档：
+1、agent_profile_service._VALID_MODES 新增 full：Agent 档案保存的 mode 现接受 manual / auto / full（与 agent_chat 运行时档一致），非法值仍回退 manual；此前档案层只放行 manual / auto，full（完全自主）无法落盘
+2、补 test_agent_profile_service 用例：保存 mode=full 后 resolve 重读仍为 full
+""",
     "v3.2.92":
 """
 知识库 Markdown 大纲导轨 + Agent 状态全量版：
