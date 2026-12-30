@@ -32,7 +32,7 @@ import { useMcpStore, type McpServer } from "../features/workflow/mcp";
 import { useSubagentStore } from "../features/workflow/subagents";
 import { usePluginStore, savedDefaultsOf } from "../features/workflow/plugins";
 import { useSettingsModal } from "../store/settingsModal";
-import { useAgentStatus } from "../store/agentStatus";
+import { useAgentStatusAll } from "../store/agentStatus";
 import { createPortal } from "react-dom";
 import {
   AgentMcpPicker, AgentPluginToolPicker, AgentSubagentPicker,
@@ -864,7 +864,7 @@ export function AgentListPage() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [loading, setLoading] = useState(true);
   /** 三色状态点：黄=运行中 / 绿=完成未查看(成功) / 红=失败未查看 */
-  const { running, unviewed } = useAgentStatus();
+  const { running, unviewed } = useAgentStatusAll();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
@@ -1750,6 +1750,15 @@ export function AgentDetailPage() {
     return acc;
   }, []), [messages]);
   const [chatMode, setChatMode] = useState<ChatMode>("manual");
+  // 审批模式按 Agent 持久化在档案 JSON（changeChatMode 里 patch({mode})）；
+  // 进入/切换 Agent 时用档案保存值初始化一次（每个 Agent 只种子一次，
+  // 之后本会话内的用户切换不会被档案旧值覆盖）
+  const modeSeedAgentRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!doc || modeSeedAgentRef.current === doc.id) return;
+    modeSeedAgentRef.current = doc.id;
+    setChatMode(doc.mode || "manual");
+  }, [doc]);
   // 首次切到自动审批/自动执行时的轻确认气泡（确认标记存 localStorage，之后直接生效）
   const [modeConfirmOpen, setModeConfirmOpen] = useState(false);
   // 正在走轻确认的目标模式（manual 不确认）
@@ -4990,7 +4999,9 @@ export function AgentDetailPage() {
             <div className="wf-agent-tools">
               {doc.skills.length === 0 ? (
                 <div className="wf-agent-tools__empty">尚未挂载 Skill</div>
-              ) : doc.skills.map((sid) => {
+              ) : (
+                <div className="wf-agent-tools__group">
+                {doc.skills.map((sid) => {
                   const meta = skills.find((s) => s.id === sid);
                   const missing = !meta;
                   return (
@@ -5016,6 +5027,8 @@ export function AgentDetailPage() {
                     </div>
                   );
                 })}
+                </div>
+              )}
             </div>
           </section>
 
@@ -5049,7 +5062,9 @@ export function AgentDetailPage() {
                 <div className="wf-agent-tools__empty">暂无 MCP 服务，点击「管理」添加</div>
               ) : mcpTokens.length === 0 ? (
                 <div className="wf-agent-tools__empty">尚未添加 MCP 服务</div>
-              ) : [...selectedMcpServerIds].map((sid) => {
+              ) : (
+                <div className="wf-agent-tools__group">
+                {[...selectedMcpServerIds].map((sid) => {
                   const server = mcpServers.find((s) => s.id === sid);
                   const list = mcpTools[sid];
                   const err = mcpToolErrors[sid];
@@ -5125,6 +5140,8 @@ export function AgentDetailPage() {
                     </div>
                   );
                 })}
+                </div>
+              )}
             </div>
           </section>
 
@@ -5157,7 +5174,9 @@ export function AgentDetailPage() {
             <div className="wf-agent-tools">
               {doc.knowledge_bases.length === 0 ? (
                 <div className="wf-agent-tools__empty">尚未挂载知识库</div>
-              ) : doc.knowledge_bases.map((bid) => {
+              ) : (
+                <div className="wf-agent-tools__group">
+                {doc.knowledge_bases.map((bid) => {
                   const base = kbBases.find((k) => k.id === bid);
                   const missing = !base;
                   return (
@@ -5183,53 +5202,8 @@ export function AgentDetailPage() {
                     </div>
                   );
                 })}
-            </div>
-          </section>
-
-          {/* 浏览器 Profile：单选（默认 shared），管理走 ProfileManager 弹窗 */}
-          <section className="wf-ai-section">
-            <div className="wf-agent-tools__head">
-              <div className="wf-ai-section__head">浏览器 Profile · 已选 1</div>
-              <div className="wf-agent-tools__headactions">
-                <button
-                  type="button"
-                  className="wf-btn wf-btn--sm"
-                  title="管理浏览器 Profile（新增 / 改名 / 删除）"
-                  onClick={() => setProfileMgrOpen(true)}
-                >
-                  <Settings size={13} /> 管理
-                </button>
-              </div>
-            </div>
-            <div className="wf-field__hint">
-              每个 Profile 有独立的 cookie / 登录态，用于多账号场景；留空（共享）时所有 Agent 使用同一登录态。管理 Profile 请点「管理」。
-            </div>
-            <div className="wf-agent-tools">
-              {/* 共享 profile（默认）选项：id = "" */}
-              <label className="wf-agent-tool" key="__shared__">
-                <input
-                  type="radio"
-                  name="browser-profile"
-                  checked={browserProfile === ""}
-                  onChange={() => { setBrowserProfile(""); patch({ browser_profile_id: "" }); }}
-                />
-                <span className="wf-agent-tool__name">共享 profile（默认）</span>
-                <span className="wf-agent-tool__desc">所有 Agent 共用登录态</span>
-              </label>
-              {profiles.filter((p) => !p.is_shared).map((p) => (
-                <label className="wf-agent-tool" key={p.id}>
-                  <input
-                    type="radio"
-                    name="browser-profile"
-                    checked={browserProfile === p.id}
-                    onChange={() => { setBrowserProfile(p.id); patch({ browser_profile_id: p.id }); }}
-                  />
-                  <span className="wf-agent-tool__name">{p.name}</span>
-                  <span className="wf-agent-tool__desc">
-                    {p.user_agent.trim() !== "" ? "UA 已自定义" : ""}
-                  </span>
-                </label>
-              ))}
+                </div>
+              )}
             </div>
           </section>
 
@@ -5266,7 +5240,7 @@ export function AgentDetailPage() {
               {selectedSubagentIds.size + selectedAgentRefIds.size === 0 ? (
                 <div className="wf-agent-tools__empty">尚未添加子 Agent</div>
               ) : (
-                <>
+                <div className="wf-agent-tools__group">
                   {[...selectedSubagentIds].map((id) => {
                     const config = subagents.find((s) => s.id === id);
                     const missing = subagentsLoaded && !config;
@@ -5323,8 +5297,55 @@ export function AgentDetailPage() {
                       </div>
                     );
                   })}
-                </>
+                </div>
               )}
+            </div>
+          </section>
+
+          {/* 浏览器 Profile：单选（默认 shared），管理走 ProfileManager 弹窗 */}
+          <section className="wf-ai-section">
+            <div className="wf-agent-tools__head">
+              <div className="wf-ai-section__head">浏览器 Profile · 已选 1</div>
+              <div className="wf-agent-tools__headactions">
+                <button
+                  type="button"
+                  className="wf-btn wf-btn--sm"
+                  title="管理浏览器 Profile（新增 / 改名 / 删除）"
+                  onClick={() => setProfileMgrOpen(true)}
+                >
+                  <Settings size={13} /> 管理
+                </button>
+              </div>
+            </div>
+            <div className="wf-field__hint">
+              每个 Profile 有独立的 cookie / 登录态，用于多账号场景；留空（共享）时所有 Agent 使用同一登录态。管理 Profile 请点「管理」。
+            </div>
+            <div className="wf-agent-tools">
+              {/* 共享 profile（默认）选项：id = "" */}
+              <label className="wf-agent-tool" key="__shared__">
+                <input
+                  type="radio"
+                  name="browser-profile"
+                  checked={browserProfile === ""}
+                  onChange={() => { setBrowserProfile(""); patch({ browser_profile_id: "" }); }}
+                />
+                <span className="wf-agent-tool__name">共享 profile（默认）</span>
+                <span className="wf-agent-tool__desc">所有 Agent 共用登录态</span>
+              </label>
+              {profiles.filter((p) => !p.is_shared).map((p) => (
+                <label className="wf-agent-tool" key={p.id}>
+                  <input
+                    type="radio"
+                    name="browser-profile"
+                    checked={browserProfile === p.id}
+                    onChange={() => { setBrowserProfile(p.id); patch({ browser_profile_id: p.id }); }}
+                  />
+                  <span className="wf-agent-tool__name">{p.name}</span>
+                  <span className="wf-agent-tool__desc">
+                    {p.user_agent.trim() !== "" ? "UA 已自定义" : ""}
+                  </span>
+                </label>
+              ))}
             </div>
           </section>
 

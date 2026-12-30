@@ -4314,6 +4314,11 @@ body.kb-resizing {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-offset);
 }
+/* 分栏编辑：源码区焦点改为弱「边框着色」（左栏右分隔线染主题色），替代全局 2px 蓝环在大面板上的突兀感 */
+.wf-kbview__splitedit .wf-kbview__textarea:focus-visible {
+  outline: none;
+  border-right: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+}
 .wf-kbview__textarea[readonly] { color: var(--muted); }
 /* 头栏右侧按钮组（预览切换 + 保存） */
 .wf-kbview__editor-ops { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
@@ -4374,6 +4379,96 @@ body.kb-resizing {
   width: 100%; height: 100%; min-height: 120px;
   border: none; display: block;
 }
+/* md 大纲导轨：预览/分栏预览区右缘竖轨。滚动容器是 .wf-kbview__preview 本身，
+   导轨若放进去会随内容滚走，故包一层 position: relative 的宿主，导轨作为
+   滚动容器的兄弟元素贴在 pane 视口右缘（z 高于正文） */
+.wf-kbview__preview { position: relative; } /* heading offsetTop 相对 pane 计算 */
+.wf-kbview__previewhost {
+  position: relative;
+  display: flex; flex-direction: column;
+  flex: 1 1 auto; min-height: 120px; min-width: 0;
+}
+.wf-kbview__previewhost .wf-kbview__preview {
+  flex: 1 1 auto; min-height: 0;
+}
+.wf-kbview__splitedit .wf-kbview__previewhost {
+  flex: 1 1 50%; min-height: 0;
+}
+.wf-kbview__toc {
+  position: absolute;
+  top: 8px; right: 4px; bottom: 8px;
+  width: 12px;
+  z-index: 3;
+  pointer-events: none; /* 仅 rail / panel 自身响应指针 */
+}
+.wf-kbview__toc-rail {
+  position: absolute;
+  inset: 0;
+  display: flex; flex-direction: column;
+  align-items: flex-end; row-gap: 4px;
+  overflow: visible; /* 深层级圆点向左（内容侧）内缩，允许溢出 12px 竖条 */
+  pointer-events: auto;
+  opacity: 0; /* 默认不常驻圆点；仅鼠标进入预览区右缘触发区（is-open）时显示 */
+  transition: opacity 0.15s ease;
+}
+.wf-kbview__toc.is-open .wf-kbview__toc-rail { opacity: 1; }
+.wf-kbview__toc:not(.is-open) .wf-kbview__toc-rail { pointer-events: none; }
+/* 圆点：4px 常态 / 6px 高亮；--toc-d 为组件内联给出的缩进量（相对最浅层级），
+   右锚定（align-items: flex-end）下靠 margin-right 向左（内容侧）内缩；
+   高亮 6px 时减 1px 保持与 4px 圆点同心 */
+.wf-kbview__toc-dot {
+  position: relative;
+  flex: 0 0 auto;
+  width: 4px; height: 4px;
+  margin: 0 var(--toc-d, 4px) 0 0;
+  border: 0; padding: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 35%, transparent);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.wf-kbview__toc-dot.is-active {
+  width: 6px; height: 6px;
+  margin-right: calc(var(--toc-d, 4px) - 1px);
+  background: var(--accent);
+}
+.wf-kbview__toc-panel {
+  position: absolute;
+  top: 0; right: 16px; bottom: 0;
+  width: 0; opacity: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  pointer-events: none;
+  transition: width 0.15s ease, opacity 0.15s ease;
+}
+.wf-kbview__toc.is-open .wf-kbview__toc-panel {
+  width: 180px; opacity: 1;
+  overflow: hidden auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  pointer-events: auto;
+}
+.wf-kbview__toc-labels {
+  width: 178px; padding: 4px;
+  box-sizing: border-box;
+}
+.wf-kbview__toc-item {
+  display: block; width: 100%;
+  border: 0; background: transparent;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  text-align: left;
+  padding: 2px 8px 2px var(--toc-d, 4px);
+  border-radius: 5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer;
+}
+.wf-kbview__toc-item:hover {
+  background: var(--entry-bg);
+  color: var(--text);
+}
+.wf-kbview__toc-item.is-active { color: var(--accent); }
 .wf-kbview__editor-foot {
   flex: 0 0 auto; padding: 4px 8px;
   border-top: 1px solid var(--border);

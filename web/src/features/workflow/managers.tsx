@@ -7,7 +7,7 @@
  * WorkflowPage、AgentsPage 与设置页均可导入。行为与 JSX 与原先完全一致
  * （纯搬移），本模块自行导入 WorkflowPage.css，单独加载时样式同样生效。
  */
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   Bot, Braces, Check, ChevronDown, ChevronRight, Copy, Download, FileArchive, FileText, Folder, FolderOpen,
@@ -34,6 +34,8 @@ import { useSubagentStore, type SubagentConfig } from "./subagents";
 import { useSettingsModal } from "../../store/settingsModal";
 import { EmptyState, SearchInput } from "../../ui";
 import { Markdown } from "../chat/Markdown";
+import { MarkdownOutline } from "../knowledge/outlineRail";
+import { extractHeadings } from "../knowledge/markdownOutline";
 import { CtxMenu, type CtxItem } from "../../components/DynamicMenuNav";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "./agent/pickers/AgentKnowledgePicker";
@@ -377,6 +379,15 @@ export function KnowledgeFileViewer({
   const splitRightRef = useRef<HTMLDivElement | null>(null);
   const splitSyncLock = useRef(false);
   const [splitScrollSync, setSplitScrollSync] = useState(true);
+  // md 大纲导轨：预览态/分栏态的滚动容器 ref、当前节索引（0 起）、滚动高亮防抖计时器
+  const previewPaneRef = useRef<HTMLDivElement | null>(null);
+  const [activeHeading, setActiveHeading] = useState(0);
+  // 大纲导轨显隐：不常驻（无圆点预览），仅当鼠标进入预览区右缘触发区时展开
+  const [tocOpen, setTocOpen] = useState(false);
+  const tocScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (tocScrollTimer.current) clearTimeout(tocScrollTimer.current);
+  }, []);
 
   function syncSplitScroll(src?: HTMLElement | null, dst?: HTMLElement | null, force = false) {
     // force=true：切换「滚动同步」为开启时立即对齐一次——此时 state 还是旧值（闭包），需绕过检查
@@ -410,6 +421,49 @@ export function KnowledgeFileViewer({
   const isMd = ext === ".md" || ext === ".markdown";
   const isHtml = ext === ".html" || ext === ".htm";
   const canPreview = isMd || isHtml;
+
+  // 大纲仅 md 文件由源文本驱动（编辑时实时跟随；未读取 / 非 md 时 draft 为空 → 空大纲不渲染）
+  const headings = useMemo(
+    () => (isMd ? extractHeadings(draft) : []),
+    [isMd, draft],
+  );
+
+  /** 大纲跳转：取当前模式的预览 pane（预览态 previewPaneRef / 分栏态 splitRightRef），
+   *  平滑滚动到第 i 个渲染标题（源标题序 === DOM 序，pane 内直接取第 i 个） */
+  function jumpToHeading(i: number) {
+    const pane = viewMode === "preview" ? previewPaneRef.current
+      : viewMode === "split" ? splitRightRef.current
+      : null;
+    pane?.querySelectorAll("h1,h2,h3,h4,h5,h6")[i]
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  /** 大纲触发区（宿主 = .wf-kbview__previewhost）：鼠标距预览区右缘 44px 内出现大纲；
+   *  大纲展开后触发区放宽到 200px，保证移入标签面板不会立刻收起；鼠标离开宿主即收起 */
+  function onTocHostMove(e: ReactMouseEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const overToc = (e.target as HTMLElement).closest?.(".wf-kbview__toc") != null;
+    const dist = rect.right - e.clientX;
+    const shouldOpen = overToc || dist <= (tocOpen ? 200 : 44);
+    setTocOpen((v) => (v === shouldOpen ? v : shouldOpen));
+  }
+
+  /** 滚动 → 高亮当前节（100ms 防抖）：取「offsetTop <= pane.scrollTop + 40」的最后一个标题 */
+  function scheduleActiveHeading(pane: HTMLElement | null) {
+    if (tocScrollTimer.current) clearTimeout(tocScrollTimer.current);
+    tocScrollTimer.current = setTimeout(() => {
+      tocScrollTimer.current = null;
+      if (!pane) return;
+      const hs = pane.querySelectorAll("h1,h2,h3,h4,h5,h6");
+      const top = pane.scrollTop + 40;
+      let idx = 0;
+      for (let k = 0; k < hs.length; k++) {
+        const el = hs[k] as HTMLElement;
+        if (el.offsetTop <= top) idx = k; else break;
+      }
+      setActiveHeading(idx);
+    }, 100);
+  }
 
   useEffect(() => {
     let alive = true;
@@ -452,6 +506,7 @@ export function KnowledgeFileViewer({
     setOpenPath(rel);
     setReading(true); setReadError(""); setSaveNote("");
     setDraft(""); setOrig(""); setOverLimit(false);
+    setActiveHeading(0);
     // md 分栏编辑（边看边改）；html 默认预览；其余默认源码编辑
     const extOf = (rel.match(/\.[^.]+$/) ?? [""])[0].toLowerCase();
     setViewMode(extOf === ".md" || extOf === ".markdown" ? "split" : (extOf === ".html" || extOf === ".htm") ? "preview" : "edit");
@@ -616,11 +671,22 @@ export function KnowledgeFileViewer({
                     onScroll={() => syncSplitScroll(splitLeftRef.current, splitRightRef.current)}
                   />
                   <div
-                    ref={splitRightRef}
-                    className="wf-kbview__preview"
-                    onScroll={() => syncSplitScroll(splitRightRef.current, splitLeftRef.current)}
+                    className="wf-kbview__previewhost"
+                    onMouseMove={onTocHostMove}
+                    onMouseLeave={() => setTocOpen(false)}
                   >
-                    <Markdown>{draft}</Markdown>
+                    <div
+                      ref={splitRightRef}
+                      className="wf-kbview__preview"
+                      onScroll={() => {
+                        // 既有滚动同步 + 大纲当前节高亮，合并在同一 onScroll
+                        syncSplitScroll(splitRightRef.current, splitLeftRef.current);
+                        scheduleActiveHeading(splitRightRef.current);
+                      }}
+                    >
+                      <Markdown>{draft}</Markdown>
+                    </div>
+                    <MarkdownOutline items={headings} activeIndex={activeHeading} open={tocOpen} onJump={jumpToHeading} />
                   </div>
                 </div>
               ) : canPreview && viewMode === "preview" ? (
@@ -634,8 +700,19 @@ export function KnowledgeFileViewer({
                     />
                   </div>
                 ) : (
-                  <div className="wf-kbview__preview">
-                    <Markdown>{draft}</Markdown>
+                  <div
+                    className="wf-kbview__previewhost"
+                    onMouseMove={onTocHostMove}
+                    onMouseLeave={() => setTocOpen(false)}
+                  >
+                    <div
+                      ref={previewPaneRef}
+                      className="wf-kbview__preview"
+                      onScroll={() => scheduleActiveHeading(previewPaneRef.current)}
+                    >
+                      <Markdown>{draft}</Markdown>
+                    </div>
+                    <MarkdownOutline items={headings} activeIndex={activeHeading} open={tocOpen} onJump={jumpToHeading} />
                   </div>
                 )
               ) : (

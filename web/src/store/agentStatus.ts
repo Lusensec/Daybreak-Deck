@@ -128,6 +128,38 @@ function collectRunningAgentIds(runs: Record<string, LiveRunSnapshot>): Set<stri
   return out;
 }
 
+/** 全量版（列表页用）：包含工作流触发的 Agent 运行（不过滤 source="workflow"），
+ *  但仍过滤占位 agent_id（"wf-node"）与空 id */
+function collectAllRunningAgentIds(runs: Record<string, LiveRunSnapshot>): Set<string> {
+  const out = new Set<string>();
+  for (const run of Object.values(runs)) {
+    if (!run.active) continue;
+    if (!run.agent_id || run.agent_id === "wf-node") continue;
+    out.add(run.agent_id);
+  }
+  return out;
+}
+
+/**
+ * 全量版组合视图（Agent 列表页用）：running 包含工作流触发的 Agent 运行。
+ * 顶栏 tab 仍用 useAgentStatus()（过滤版），避免工作流驱动的 Agent 在 tab 行重复亮灯。
+ */
+export function useAgentStatusAll() {
+  const runs = useLiveRun((s) => s.runs);
+  const completed = useAgentStatusStore((s) => s.completed);
+  const seededRunning = useAgentStatusStore((s) => s.seededRunning);
+
+  return useMemo(() => {
+    const running = new Set<string>(collectAllRunningAgentIds(runs));
+    for (const id of seededRunning) running.add(id);
+    const unviewed = new Map<string, { at: string; ok: boolean }>();
+    for (const [id, entry] of Object.entries(completed)) {
+      if (!running.has(id)) unviewed.set(id, entry);
+    }
+    return { running, unviewed };
+  }, [runs, completed, seededRunning]);
+}
+
 /**
  * 组合视图：running（liveRun active 去重 ∪ 重载种子）与 unviewed（completed 中
  *  尚未 running 的条目）。useMemo 收窄：runs 引用很频繁地浅替换（delta 流式），

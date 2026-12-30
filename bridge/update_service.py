@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.91"
+APP_VERSION = "3.2.92"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,12 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.92":
+"""
+知识库 Markdown 大纲导轨 + Agent 状态全量版：
+1、知识库 md 预览新增大纲导轨（Outline Rail）：markdownOutline.extractHeadings 提取 ATX 标题（h1-h6，跳过围栏代码块 / HTML 注释，顺序与渲染 DOM 一致）；outlineRail.MarkdownOutline 组件在预览区右缘竖轨按层级内缩圆点 + 章节标签面板，点圆点/标签跳转（jumpToHeading）；KnowledgeFileViewer 接入——右缘 hover 触发显隐、滚动联动 activeHeading，样式在 WorkflowPage.css .wf-kbview__toc* 组
+2、agentStatus 新增 useAgentStatusAll() 全量版：Agent 列表页 running 含工作流触发的 Agent 运行（不过滤 source=workflow，仅剔除占位 wf-node / 空 id）；顶栏 tab 仍用过滤版 useAgentStatus() 避免重复亮灯
+""",
     "v3.2.91":
 """
 Agent 聊天发送队列（多槽 FIFO）：
