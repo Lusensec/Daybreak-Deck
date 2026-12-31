@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.97"
+APP_VERSION = "3.2.98"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.98":
+"""
+知识库 Markdown 大纲支持源码模式：
+1、markdownOutline 为每个标题记录 0 起行号与行首字符偏移；源码态按标题定位 textarea：行号 × 行高滚动到视口上方约 25%，并 setSelectionRange 到对应偏移
+2、源码 textarea 绑定滚动事件：100ms 防抖计算当前起视行，高亮最后一个行号不超过当前行的标题；大纲列在 Markdown 源码 / WYSIWYG 两种模式均显示（txt / html 不显示）
+3、大纲列去掉 drop shadow（AgentsPage.css box-shadow:none）
+""",
     "v3.2.97":
 """
 Agent IDE 工作区 tab 管理重构 + 大纲导轨简化：

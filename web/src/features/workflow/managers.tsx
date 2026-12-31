@@ -375,8 +375,9 @@ export function KnowledgeFileViewer({
     setCtx({ x: e.clientX, y: e.clientY, file: f });
   }
 
-  // md 大纲列：WYSIWYG 态的滚动容器 ref、当前节索引（0 起）、滚动高亮防抖计时器
+  // md 大纲列：WYSIWYG / 源码滚动容器 ref、当前节索引（0 起）、滚动高亮防抖计时器
   const wysiwygPaneRef = useRef<HTMLDivElement | null>(null);
+  const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [activeHeading, setActiveHeading] = useState(0);
   // 大纲列显隐：布局内常驻第三列（收起时整列不渲染，内容区全宽）；embedded（设置弹窗内嵌）首访默认收起；
   // 展开/折叠状态持久化到 localStorage
@@ -438,12 +439,43 @@ export function KnowledgeFileViewer({
   const largeMd = isMd && draft.length > KB_MD_WYSIWYG_MAX;
   const effMode: "wysiwyg" | "source" = largeMd && viewMode === "wysiwyg" ? "source" : viewMode;
 
-  /** 大纲跳转：取当前模式的滚动容器（WYSIWYG 态 wysiwygPaneRef；源码态无渲染标题可跳），
-   *  平滑滚动到第 i 个渲染标题（源标题序 === DOM 序，容器内直接取第 i 个） */
+  /** 大纲跳转：WYSIWYG 态按 DOM 标题索引平滑滚动；源码态按标题行号 / 字符偏移定位 textarea */
   function jumpToHeading(i: number) {
-    const pane = effMode === "wysiwyg" ? wysiwygPaneRef.current : null;
-    pane?.querySelectorAll("h1,h2,h3,h4,h5,h6")[i]
-      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (effMode === "wysiwyg") {
+      const pane = wysiwygPaneRef.current;
+      pane?.querySelectorAll("h1,h2,h3,h4,h5,h6")[i]
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    const ta = sourceTextareaRef.current;
+    const it = headings[i];
+    if (!ta || !it) return;
+    const lh = parseFloat(getComputedStyle(ta).lineHeight);
+    const lineH = Number.isFinite(lh) && lh > 0 ? lh : 19.2;
+    ta.scrollTop = Math.max(0, it.line * lineH - ta.clientHeight * 0.25);
+    try {
+      ta.setSelectionRange(it.offset, it.offset);
+    } catch {
+      // 源码 textarea 尚未挂载或当前模式不支持光标定位时忽略
+    }
+  }
+
+  /** 源码滚动 → 高亮当前节（100ms 防抖）：取最后一条行号不超过当前起视行的标题 */
+  function syncActiveHeadingFromSource() {
+    const ta = sourceTextareaRef.current;
+    if (!ta || headings.length === 0) return;
+    const lh = parseFloat(getComputedStyle(ta).lineHeight);
+    const lineH = Number.isFinite(lh) && lh > 0 ? lh : 19.2;
+    const currentLine = Math.floor(ta.scrollTop / lineH);
+    let idx = 0;
+    for (let k = 0; k < headings.length; k++) {
+      if (headings[k].line <= currentLine) idx = k; else break;
+    }
+    if (tocScrollTimer.current) clearTimeout(tocScrollTimer.current);
+    tocScrollTimer.current = setTimeout(() => {
+      tocScrollTimer.current = null;
+      setActiveHeading(idx);
+    }, 100);
   }
 
   /** 滚动 → 高亮当前节（100ms 防抖）：取「offsetTop <= pane.scrollTop + 40」的最后一个标题 */
@@ -528,8 +560,8 @@ export function KnowledgeFileViewer({
     finally { setSaving(false); }
   }
 
-  // 大纲列可见性（md 的 WYSIWYG 态且有标题）：大纲列、大纲分隔条与底栏「大纲」键共用
-  const tocVisible = isMd && effMode === "wysiwyg" && headings.length > 0;
+  // 大纲列可见性（md 且有标题，不限查看模式）：大纲列、大纲分隔条与底栏「大纲」键共用
+  const tocVisible = isMd && headings.length > 0;
 
   return (
     <div className="wf-kbview">
@@ -595,8 +627,8 @@ export function KnowledgeFileViewer({
         >
           <span className="wf-kb-splitter__grip" />
         </div>
-        {/* 大纲第三列（文件树 | 大纲 | 编辑器）：仅 md 的 WYSIWYG 态且有标题时渲染；
-            源码 / txt / html iframe 态不渲染，内容区恢复全宽。
+        {/* 大纲第三列（文件树 | 大纲 | 编辑器）：仅 md 且有标题时渲染，WYSIWYG / 源码态均保留；
+            txt / html iframe 态不渲染，内容区恢复全宽。
             展开态列宽可拖拽（列与编辑区之间的分隔条，宽度持久化 daybreak.knowledge.tocWidth） */}
         {tocVisible ? (
           <MarkdownOutline
@@ -659,17 +691,19 @@ export function KnowledgeFileViewer({
                 </div>
               ) : (
                 <textarea
+                  ref={sourceTextareaRef}
                   className="wf-kbview__textarea"
                   value={draft}
                   spellCheck={false}
                   readOnly={overLimit}
                   placeholder="（空文件）"
                   onChange={(e) => setDraft(e.target.value)}
+                  onScroll={() => syncActiveHeadingFromSource()}
                 />
               )}
               <div className="wf-kbview__editor-foot">
                 {/* 状态栏左侧图标键组（模式切换统一入口；原头栏「编辑/分栏/源码」三键已并入此处，图标 + tooltip）：
-                    大纲（md WYSIWYG 态，收起时大纲列整列消失）｜ 查看源码/退出源码（md/html，wysiwyg↔source） */}
+                    大纲（md 有标题时显示，不限查看模式，收起时大纲列整列消失）｜ 查看源码/退出源码（md/html，wysiwyg↔source） */}
                 {tocVisible ? (
                   <button
                     type="button"

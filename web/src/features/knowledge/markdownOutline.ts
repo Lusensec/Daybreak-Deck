@@ -10,6 +10,7 @@
  *
  * 提取顺序与渲染 DOM 中 h1-h6 的顺序一致（围栏内的 `#` 行不会渲染出标题），
  * 可直接用索引在预览 pane 内 querySelectorAll("h1..h6") 定位跳转。
+ * 每项同时记录 0 起行号与行首字符偏移，供源码 textarea 定位跳转。
  *
  * 标签文本会剥掉 markdown 转义反斜杠（WYSIWYG 序列化器会把文本中的 `~` 等
  * 写成 `\~` 防删除线误解析；渲染层会自动反转义，但源文本里带反斜杠，
@@ -18,6 +19,8 @@
 export interface OutlineItem {
   level: 1 | 2 | 3 | 4 | 5 | 6;
   text: string;
+  line: number;
+  offset: number;
 }
 
 const FENCE_RE = /^\s*(`{3,}|~{3,})/;
@@ -27,7 +30,12 @@ export function extractHeadings(md: string): OutlineItem[] {
   const items: OutlineItem[] = [];
   let fence: string | null = null; // 当前围栏标记（"```" / "~~~"…），null = 块外
   let inComment = false;
+  let line = 0;
+  let offset = 0;
   for (const raw of md.split("\n")) {
+    const lineOffset = offset;
+    offset += raw.length + 1;
+    line++;
     const t = raw.trimStart();
     if (fence !== null) {
       if (t.startsWith(fence)) fence = null;
@@ -52,7 +60,7 @@ export function extractHeadings(md: string): OutlineItem[] {
     let text = (m[3] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
     // 剥掉 markdown 转义反斜杠（CommonMark 转义字符集），大纲标签展示渲染值
     text = text.replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\^`_{}|~])/g, "$1");
-    items.push({ level: m[1].length as OutlineItem["level"], text });
+    items.push({ level: m[1].length as OutlineItem["level"], text, line: line - 1, offset: lineOffset });
   }
   return items;
 }
