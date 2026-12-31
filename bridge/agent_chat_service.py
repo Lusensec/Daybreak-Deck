@@ -1253,8 +1253,8 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             # 新轮开始：清空正文累积（与前端语义一致，防御性）
             round_text_parts.clear()
         if name in {
-            "round_start", "model_end", "model_error", "tool_start", "tool_end",
-            "agent_end", "agent_error", "cancelled",
+            "round_start", "model_end", "model_error", "model_retry",
+            "tool_start", "tool_end", "agent_end", "agent_error", "cancelled",
         }:
             if name == "tool_start":
                 tool_name = str(record.get("name") or "")
@@ -1346,6 +1346,7 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                         "round", "model", "duration_ms", "content_chars", "tool_calls",
                         "usage", "name", "kind", "args", "error", "code", "message",
                         "result_chars", "result_preview", "denied", "tool_call_id",
+                        "attempt", "wait_s", "reason",
                     }}
             _emit("step", event=name, **safe)
             # 增量落盘：tool_start 强制写盘（running 条目 + 其后可能长时间停在审批等待），
@@ -1529,7 +1530,11 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             detail.pop()  # 保留 tools/duration/usage，仅从 detail 尾部截断
     # user 消息已在轮开始落盘（_persist 段）；此处只补 assistant 完整消息，
     # 若增量落盘留下 incomplete 占位则原地替换，避免重复追加
+    # 报错轮把 error_code 一并落盘，前端据此渲染「继续」恢复入口（断点续接）
     assistant_msg: dict = {"role": "assistant", "content": reply, "work": work_meta, "ts": _now()}
+    if errored:
+        assistant_msg["error_code"] = error_code
+        assistant_msg["error_message"] = error_msg
     msgs = list(session["messages"])
     if msgs and msgs[-1].get("role") == "assistant" and msgs[-1].get("incomplete"):
         msgs[-1] = assistant_msg

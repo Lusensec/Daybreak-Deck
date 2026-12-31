@@ -2575,3 +2575,128 @@ def test_subagent_bound_missing_global_agent_warns(subagent_root, monkeypatch):
     entries = agent_service._build_tools(["subagent:ghostbound"], warnings=warnings)
     assert entries == []
     assert any("ghost" in text for text in warnings)
+
+
+# ---------------------------- 模型调用瞬态重试 ----------------------------
+
+def test_llm_transient_error_retries_then_succeeds(monkeypatch):
+    """LLM_NETWORK_ERROR 瞬态错：自动重试后成功，发出 model_retry 事件。"""
+    monkeypatch.setattr(agent_service, "_LLM_RETRY_WAITS", (0.01, 0.01, 0.01))
+    calls: list = []
+
+    def fake_chat(messages, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise llm_service.LLMError("LLM_NETWORK_ERROR", "无法连接模型接口：connection reset")
+        return {"content": "完成", "tool_calls": [],
+                "message": {"role": "assistant", "content": "完成"},
+                "model": "m", "usage": {}, "finish_reason": "stop"}
+
+    events: list = []
+    out = agent_service.run_agent(
+        {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "k", "timeout": 60.0},
+        chat_fn=fake_chat,
+        event_fn=events.append,
+    )
+    assert out["content"] == "完成"
+    assert len(calls) == 2
+    retries = [e for e in events if e.get("event") == "model_retry"]
+    assert len(retries) == 1
+    assert retries[0]["attempt"] == 1
+    assert "无法连接模型接口" in str(retries[0].get("reason", ""))
+
+
+def test_llm_transient_429_retries_then_fails(monkeypatch):
+    """LLM_HTTP_ERROR(429) 重试耗尽（3 次）后以原错误码冒泡，不留僵尸。"""
+    monkeypatch.setattr(agent_service, "_LLM_RETRY_WAITS", (0.01, 0.01, 0.01))
+    calls: list = []
+
+    def fake_chat(messages, **kwargs):
+        calls.append(1)
+        raise llm_service.LLMError("LLM_HTTP_ERROR", "接口返回 HTTP 429：限流",
+                                   http_status=429)
+
+    events: list = []
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+             "api_key": "k", "timeout": 60.0},
+            chat_fn=fake_chat,
+            event_fn=events.append,
+        )
+    assert exc.value.code == "LLM_HTTP_ERROR"
+    assert len(calls) == 1 + agent_service._LLM_RETRY_MAX
+    assert len([e for e in events if e.get("event") == "model_retry"]) == agent_service._LLM_RETRY_MAX
+    assert [e for e in events if e.get("event") == "model_error"]
+
+
+def test_llm_http_401_fails_immediately(monkeypatch):
+    """LLM_HTTP_ERROR(401) 属鉴权错（非瞬态）：立即失败，不重试。"""
+    monkeypatch.setattr(agent_service, "_LLM_RETRY_WAITS", (0.01, 0.01, 0.01))
+    calls: list = []
+
+    def fake_chat(messages, **kwargs):
+        calls.append(1)
+        raise llm_service.LLMError("LLM_HTTP_ERROR", "接口返回 HTTP 401：未授权",
+                                   http_status=401)
+
+    events: list = []
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+             "api_key": "k", "timeout": 60.0},
+            chat_fn=fake_chat,
+            event_fn=events.append,
+        )
+    assert exc.value.code == "LLM_HTTP_ERROR"
+    assert len(calls) == 1
+    assert not [e for e in events if e.get("event") == "model_retry"]
+
+
+def test_llm_retry_respects_cancel(monkeypatch):
+    """重试退避期间 cancel_event 置位：立即中止为 NODE_CANCELLED（不空等）。"""
+    monkeypatch.setattr(agent_service, "_LLM_RETRY_WAITS", (0.2, 0.2, 0.2))
+    event = threading.Event()
+
+    def fake_chat(messages, **kwargs):
+        # 首次调用后用户点「停止」：置位取消，随后进入退避看护时即应中止
+        event.set()
+        raise llm_service.LLMError("LLM_NETWORK_ERROR", "断连")
+
+    events: list = []
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+             "api_key": "k", "timeout": 60.0},
+            chat_fn=fake_chat,
+            cancel_event=event,
+            event_fn=events.append,
+        )
+    assert exc.value.code == "NODE_CANCELLED"
+    # 走到过重试退避路径（先发了 model_retry，再看护到取消）
+    assert [e for e in events if e.get("event") == "model_retry"]
+    assert [e for e in events if e.get("event") == "cancelled"]
+
+
+def test_llm_retry_skipped_when_stream_already_emitted(monkeypatch):
+    """流式已流出正文增量后不再重试（避免内容重复），直接以原错误冒泡。"""
+    monkeypatch.setattr(agent_service, "_LLM_RETRY_WAITS", (0.01, 0.01, 0.01))
+    calls: list = []
+
+    def fake_stream(messages, **kwargs):
+        calls.append(1)
+        on_delta = kwargs.get("on_delta")
+        if on_delta is not None and len(calls) == 1:
+            on_delta("已流出")
+        raise llm_service.LLMError("LLM_NETWORK_ERROR", "流中断")
+
+    monkeypatch.setattr(llm_service, "chat_completion_stream", fake_stream)
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+             "api_key": "k", "timeout": 60.0},
+            stream=True,
+        )
+    assert exc.value.code == "LLM_NETWORK_ERROR"
+    assert len(calls) == 1  # 已流出增量 → 不重试

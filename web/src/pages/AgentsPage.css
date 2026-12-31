@@ -966,6 +966,27 @@ body.agents-resizing {
   color: var(--muted);
 }
 
+/* 报错轮「继续」恢复入口：贴在该条助手消息下方，空闲且为最后一条时展示 */
+.agents-chat__continue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.agents-chat__continue:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
 .agents-chat__timeline {
   display: flex;
   flex-direction: column;

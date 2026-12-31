@@ -7,7 +7,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
   Activity, ArrowLeft, ArrowUp, Bot, Brain, Check, CheckCircle2, ChevronDown,
   ChevronLeft, ChevronRight, Clock, Code, Copy, ExternalLink, FileText, Folder, FolderOpen,
-  Globe, History, Layers, Loader2, MessageCircle, PanelRight, Paperclip, Pencil, Plus, RefreshCw,
+  Globe, History, Layers, Loader2, MessageCircle, PanelRight, Paperclip, Pencil, Play, Plus, RefreshCw,
   Search, Settings,
   ShieldCheck, Sparkles, Square, Trash2, Wrench, Workflow as WorkflowIcon, X, XCircle, Zap,
 } from "lucide-react";
@@ -168,6 +168,8 @@ interface ChatMessage {
   workMeta?: WorkMeta;
   /** 发送/完成时间戳（ISO 8601，UTC） */
   sentAt?: string;
+  /** 本轮报错的错误码（后端落盘 / RPC 抛错回填），有值时展示「继续」恢复入口 */
+  errorCode?: string;
 }
 
 type ChatMode = "manual" | "auto" | "full";
@@ -3169,6 +3171,9 @@ export function AgentDetailPage() {
     };
     const ts = m.ts ? String(m.ts) : undefined;
     if (ts) base.sentAt = ts;
+    // 报错轮标记：后端把 error_code 落盘在助手消息上，供「继续」恢复入口渲染
+    const ec = m.error_code ? String(m.error_code) : undefined;
+    if (ec && role === "assistant") base.errorCode = ec;
     // 附件路径（图片类渲染缩略图；旧数据无该字段时走 attachmentNames 纯文本）
     const paths = Array.isArray(m.attach_paths)
       ? (m.attach_paths as unknown[]).map((p) => String(p)).filter(Boolean)
@@ -4350,6 +4355,13 @@ export function AgentDetailPage() {
               timelineExpandedRef.current[target.key] = true;
             }
           }
+        } else if (event === "model_retry") {
+          // 模型调用瞬态错误自动重试：把转圈提示换成「正在重试」，让用户知情而非干等
+          const attempt = Number(p.attempt ?? 1);
+          const reason = p.reason ? String(p.reason) : "";
+          streamStatusRef.current = reason
+            ? `连接中断，正在重试（第 ${attempt} 次）：${reason}`
+            : `连接中断，正在重试（第 ${attempt} 次）…`;
         } else if (event === "agent_end") {
           if (p.duration_ms !== undefined) agentEndInfo.duration_ms = Number(p.duration_ms);
           if (p.usage && typeof p.usage === "object") agentEndInfo.usage = p.usage;
@@ -4538,9 +4550,15 @@ export function AgentDetailPage() {
         if (item.kind === "thinking" && !item.finished) item.finished = true;
       });
       flushStream();
-      patchStream({ streaming: false });
       const msg = errText(e);
       const errCode = e instanceof BridgeCommandError ? e.code : "";
+      // 报错回填 errorCode → 该消息渲染「继续」恢复入口；
+      // 纯前端超时（后端状态未知，可能仍在跑）不回填，避免与残留任务并发
+      if (msg === "cmd agent.chat timeout" || errCode === "COMMAND_TIMEOUT") {
+        patchStream({ streaming: false });
+      } else {
+        patchStream({ streaming: false, errorCode: errCode || "AGENT_CHAT_FAILED" });
+      }
       // 任何异常（前端超时 / 桥接兜底超时 / 其他中断）都补发一次取消，
       // 避免"界面已结束、后台仍在跑"的僵尸任务
       void sendCommand("agent.chat.cancel", { id, request_id: requestId }, 8000).catch(() => {});
@@ -4750,25 +4768,45 @@ export function AgentDetailPage() {
       }
     : null;
 
-  /** 单条消息渲染（摘要块置顶与分页批次共用；key 由调用方 map 传入） */
-  const renderMsg = (msg: ChatMessage) => (
-    <div
-      className={`agents-chat__msg agents-chat__msg--${msg.role}`}
-      key={msg.id}
-      data-mid={msg.id}
-      data-role={msg.role}
-    >
-      {msg.role === "assistant" && msg.isHistorySummary ? (
-        <HistorySummaryBlock text={msg.content} />
-      ) : msg.role === "assistant" ? (
-        <>
-          <span className="agents-chat__avatar"><Sparkles size={12} /></span>
-          <AssistantMessageContent
-            msg={msg}
-            onToggle={toggleTimelineItem}
-          />
-        </>
-      ) : (
+  /** 单条消息渲染（摘要块置顶与分页批次共用；key 由调用方 map 传入，index 随 map 传入） */
+  const renderMsg = (msg: ChatMessage, idx?: number) => {
+    // 报错轮且是该会话最后一条、当前空闲 → 展示「继续」断点恢复入口
+    const showContinue = (
+      msg.role === "assistant"
+      && Boolean(msg.errorCode)
+      && !msg.streaming
+      && !sending && !stopping
+      && idx === normalMsgs.length - 1
+    );
+    const resumeNudge = `上一轮因错误（${msg.errorCode}）中断。请从最后一个未完成的步骤继续执行，不要重复已完成的工具操作；如任务已全部完成，请总结结果。`;
+    return (
+      <div
+        className={`agents-chat__msg agents-chat__msg--${msg.role}`}
+        key={msg.id}
+        data-mid={msg.id}
+        data-role={msg.role}
+      >
+        {msg.role === "assistant" && msg.isHistorySummary ? (
+          <HistorySummaryBlock text={msg.content} />
+        ) : msg.role === "assistant" ? (
+          <>
+            <span className="agents-chat__avatar"><Sparkles size={12} /></span>
+            <AssistantMessageContent
+              msg={msg}
+              onToggle={toggleTimelineItem}
+            />
+            {showContinue ? (
+              <button
+                type="button"
+                className="agents-chat__continue"
+                title="从断点继续执行本轮任务"
+                onClick={() => void doSend(resumeNudge, { attachments: [], skills: [], files: [] })}
+              >
+                <Play size={12} /> 继续
+              </button>
+            ) : null}
+          </>
+        ) : (
         <div className="agents-chat__content">
           <div className="agents-chat__bubble">
             <Markdown skillChips className="chat-md">{msg.content}</Markdown>
@@ -4805,7 +4843,8 @@ export function AgentDetailPage() {
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   return (
     <div className="wf-page agents-detail">

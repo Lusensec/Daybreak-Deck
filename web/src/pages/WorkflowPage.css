@@ -4283,13 +4283,14 @@ body.kb-resizing {
 .wf-kbtree__file em {
   flex: 0 0 auto; font-style: normal; font-size: 11px; color: var(--muted);
 }
-/* 知识库文件编辑器（右栏：查看 / 修改 / 保存） */
+/* 知识库文件编辑器（右栏：查看 / 修改 / 保存）。
+   平面列样式（与文件树 / 大纲列同构）：无卡片边框与圆角，背景并入 panel；
+   与相邻列的分隔竖线由大纲列 border-right（在时）或 splitter（无大纲列时）承担 */
 .wf-kbview__editor {
   display: flex; flex-direction: column;
   flex: 1 1 auto;
   min-width: 0; min-height: 0; overflow: hidden;
-  border: 1px solid var(--border); border-radius: 8px;
-  background: var(--entry-bg);
+  background: var(--panel);
 }
 .wf-kbview__editor-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -4320,31 +4321,26 @@ body.kb-resizing {
   border-right: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
 }
 .wf-kbview__textarea[readonly] { color: var(--muted); }
-/* 头栏右侧按钮组（预览切换 + 保存） */
+/* 头栏右侧按钮组（保存） */
 .wf-kbview__editor-ops { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
-/* md 头栏显示模式切换（预览 / 分栏编辑 / 源码） */
-.wf-kbview__modes { display: inline-flex; gap: 2px; flex: 0 0 auto; }
-.wf-kbview__mode {
-  padding: 2px 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  font-family: var(--font-ui);
-  cursor: pointer;
-}
-.wf-kbview__mode:hover { color: var(--text); }
-.wf-kbview__mode.is-active {
-  background: var(--accent-lo);
+/* 状态栏「滚动同步」开关亮态（wf-btn--sm + is-active） */
+.wf-kbview__editor-foot .wf-btn--sm.is-active {
   color: var(--accent);
-  font-weight: 600;
+  background: var(--accent-lo);
 }
-/* 「滚动同步」开关：与模式按钮同排但视觉分组（左侧分隔线），亮起=同步开 */
-.wf-kbview__mode--sync {
-  margin-left: 6px;
-  padding-left: 8px;
-  border-left: 1px solid var(--border);
+/* 状态栏图标键（大纲 / 分栏 / 滚动同步 / 源码）：无边框融入底栏背景，hover 轻浮起 + tooltip（title） */
+.wf-kbview__editor-foot .wf-btn--icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 5px;
+  line-height: 1;
+  border: none;
+  background: transparent;
+}
+.wf-kbview__editor-foot .wf-btn--icon:hover {
+  background: var(--panel);
+  color: var(--text);
 }
 /* md 分栏编辑：左源码（可编辑）+ 右实时渲染，边看边改（Typora 式） */
 .wf-kbview__splitedit {

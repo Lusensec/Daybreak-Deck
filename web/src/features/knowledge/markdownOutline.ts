@@ -10,6 +10,10 @@
  *
  * 提取顺序与渲染 DOM 中 h1-h6 的顺序一致（围栏内的 `#` 行不会渲染出标题），
  * 可直接用索引在预览 pane 内 querySelectorAll("h1..h6") 定位跳转。
+ *
+ * 标签文本会剥掉 markdown 转义反斜杠（WYSIWYG 序列化器会把文本中的 `~` 等
+ * 写成 `\~` 防删除线误解析；渲染层会自动反转义，但源文本里带反斜杠，
+ * 大纲标签直接取源文本会显示 `9\~10 月`）：`\X`（X 为 markdown 转义字符）→ X。
  */
 export interface OutlineItem {
   level: 1 | 2 | 3 | 4 | 5 | 6;
@@ -45,7 +49,9 @@ export function extractHeadings(md: string): OutlineItem[] {
     const m = ATX_RE.exec(raw);
     if (m === null) continue;
     // 行尾 `#` 闭合（`## T ##` → "T"）：去掉标题后的空白 + # 序列
-    const text = (m[3] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
+    let text = (m[3] ?? "").replace(/[ \t]+#+[ \t]*$/, "").trim();
+    // 剥掉 markdown 转义反斜杠（CommonMark 转义字符集），大纲标签展示渲染值
+    text = text.replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\^`_{}|~])/g, "$1");
     items.push({ level: m[1].length as OutlineItem["level"], text });
   }
   return items;

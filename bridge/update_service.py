@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.95"
+APP_VERSION = "3.2.96"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.96":
+"""
+LLM 瞬态重试 + 断点续接 + 大纲导轨增强：
+1、agent_service / llm_service：LLM 瞬态错误（网络断连 / 流挂起 / 限流 429 / 上游 5xx）指数退避自动重试（最多 3 次，等待 1/2/4s，剩余预算 < 30s 直接失败）；非瞬态（401 / 400 / 404 / 配置错）立即失败避免空转；本轮已流出正文增量后不再重试，避免内容重复
+2、agent_chat 新增 model_retry 事件（attempt / wait_s / reason）+ 报错轮把 error_code / error_message 落盘：前端把转圈换成「连接中断，正在重试（第 N 次）」，报错轮显示「继续」恢复入口（断点续接）
+3、知识库大纲导轨：新增折叠态（16px 竖条 + 竖排「大纲」，点击展开）+ 展开列宽拖拽持久化；大纲标签剥 markdown 转义反斜杠（避免 9\~10 月 之类误显）
+""",
     "v3.2.95":
 """
 画布 Agent 退役，全局 Agent 工作区接管画布操作（绑定方向反转）：

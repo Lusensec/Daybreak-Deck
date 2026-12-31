@@ -119,6 +119,32 @@ class AgentError(Exception):
         super().__init__(f"{code}: {message}")
 
 
+# ============================ 模型调用瞬态重试 ============================
+
+# 瞬态 LLM 错误（网络断连 / 流挂起 / 限流 / 上游 5xx）自动指数退避重试；
+# 非瞬态（鉴权 401 / 参数 400 / 模型不存在 404 / 配置错）立即失败，避免空转。
+_LLM_TRANSIENT_CODES = {"LLM_NETWORK_ERROR", "LLM_STREAM_IDLE_TIMEOUT"}
+_LLM_TRANSIENT_STATUS = {408, 429}
+_LLM_RETRY_MAX = 3
+_LLM_RETRY_WAITS = (1.0, 2.0, 4.0)
+# 重试前剩余预算不足「等待 + 一次模型调用」的下限（秒），不足则直接失败
+_LLM_RETRY_MIN_REMAINING = 30.0
+
+
+def _is_transient_llm_error(e) -> bool:
+    """判定 LLMError 是否属于可重试的瞬态错误（瞬态代码，或 HTTP 408/429/5xx）。"""
+    code = str(getattr(e, "code", "") or "")
+    if code in _LLM_TRANSIENT_CODES:
+        return True
+    if code == "LLM_HTTP_ERROR":
+        status = getattr(e, "http_status", None)
+        if status in _LLM_TRANSIENT_STATUS:
+            return True
+        if isinstance(status, int) and 500 <= status <= 599:
+            return True
+    return False
+
+
 # ============================ 工具 schema ============================
 
 _PLUGIN_TYPE_SCHEMA = {
@@ -3007,56 +3033,85 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
             step_timeout = _remaining()
             started = time.monotonic()
             _emit("round_start", round=round_no, model=model)
-            try:
-                if stream and chat_fn is None:
-                    response = llm_service.chat_completion_stream(
-                        messages,
-                        model=model,
-                        base_url=base_url,
-                        api_key=api_key,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        max_input_tokens=max_input_tokens,
-                        reasoning_effort=reasoning_effort,
-                        protocol=protocol,
-                        timeout=step_timeout,
-                        tools=schemas,
-                        tool_choice="auto",
-                        cancel_event=cancel_event,
-                        on_delta=lambda text: _emit(
-                            "model_delta", round=round_no, text=text),
-                        on_reasoning=lambda text: _emit(
-                            "reasoning_delta", round=round_no, text=text),
-                    )
-                else:
-                    response = call_chat(
-                        messages,
-                        model=model,
-                        base_url=base_url,
-                        api_key=api_key,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        max_input_tokens=max_input_tokens,
-                        reasoning_effort=reasoning_effort,
-                        protocol=protocol,
-                        timeout=step_timeout,
-                        tools=schemas,
-                        tool_choice="auto",
-                    )
-            except llm_service.LLMError as e:
-                if e.code == "LLM_CANCELLED":
-                    _emit("cancelled", round=round_no, reason="cancel_event")
-                    raise AgentError("NODE_CANCELLED", "Agent node has been cancelled") from None
-                _emit("model_error", round=round_no, code=e.code or "NODE_AGENT_FAILED",
-                      message=e.message or str(e))
-                raise AgentError(e.code or "NODE_AGENT_FAILED",
-                                 e.message or str(e)) from None
-            except AgentError:
-                raise
-            except Exception as e:  # noqa: BLE001 —— 模型调用异常统一收敛
-                _emit("model_error", round=round_no, code="NODE_AGENT_FAILED",
-                      message=str(e))
-                raise AgentError("NODE_AGENT_FAILED", f"模型调用失败：{e}") from None
+            # 本轮是否已流出过正文增量（流出后不再重试，避免内容重复）
+            round_emitted = {"v": False}
+
+            def _on_delta_stream(text):
+                round_emitted["v"] = True
+                _emit("model_delta", round=round_no, text=text)
+
+            response = None
+            for attempt in range(1, _LLM_RETRY_MAX + 2):
+                try:
+                    if stream and chat_fn is None:
+                        response = llm_service.chat_completion_stream(
+                            messages,
+                            model=model,
+                            base_url=base_url,
+                            api_key=api_key,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            max_input_tokens=max_input_tokens,
+                            reasoning_effort=reasoning_effort,
+                            protocol=protocol,
+                            timeout=step_timeout,
+                            tools=schemas,
+                            tool_choice="auto",
+                            cancel_event=cancel_event,
+                            on_delta=_on_delta_stream,
+                            on_reasoning=lambda text: _emit(
+                                "reasoning_delta", round=round_no, text=text),
+                        )
+                    else:
+                        response = call_chat(
+                            messages,
+                            model=model,
+                            base_url=base_url,
+                            api_key=api_key,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            max_input_tokens=max_input_tokens,
+                            reasoning_effort=reasoning_effort,
+                            protocol=protocol,
+                            timeout=step_timeout,
+                            tools=schemas,
+                            tool_choice="auto",
+                        )
+                    break
+                except llm_service.LLMError as e:
+                    if e.code == "LLM_CANCELLED":
+                        _emit("cancelled", round=round_no, reason="cancel_event")
+                        raise AgentError("NODE_CANCELLED", "Agent node has been cancelled") from None
+                    # 可重试：瞬态错 + 本轮未流出正文增量 + 还有重试次数
+                    can_retry = (_is_transient_llm_error(e)
+                                  and not round_emitted["v"]
+                                  and attempt <= _LLM_RETRY_MAX)
+                    if can_retry:
+                        wait_s = _LLM_RETRY_WAITS[attempt - 1]
+                        if _remaining() > wait_s:
+                            _emit("model_retry", round=round_no, attempt=attempt,
+                                  wait_s=wait_s,
+                                  reason=e.message or e.code or "LLM_ERROR")
+                            # 退避等待期间看护 cancel_event：用户点停止则立即中止，不空等
+                            backoff_deadline = time.monotonic() + wait_s
+                            while time.monotonic() < backoff_deadline:
+                                if cancel_event is not None and cancel_event.is_set():
+                                    _emit("cancelled", round=round_no, reason="cancel_event")
+                                    raise AgentError("NODE_CANCELLED",
+                                                     "Agent 节点已取消") from None
+                                time.sleep(min(0.1,
+                                              max(0.0, backoff_deadline - time.monotonic())))
+                            continue
+                    _emit("model_error", round=round_no, code=e.code or "NODE_AGENT_FAILED",
+                          message=e.message or str(e))
+                    raise AgentError(e.code or "NODE_AGENT_FAILED",
+                                     e.message or str(e)) from None
+                except AgentError:
+                    raise
+                except Exception as e:  # noqa: BLE001 —— 模型调用异常统一收敛
+                    _emit("model_error", round=round_no, code="NODE_AGENT_FAILED",
+                          message=str(e))
+                    raise AgentError("NODE_AGENT_FAILED", f"模型调用失败：{e}") from None
             duration_ms = int((time.monotonic() - started) * 1000)
             if not isinstance(response, dict):
                 raise AgentError("NODE_AGENT_FAILED", "模型返回格式异常")

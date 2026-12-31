@@ -130,9 +130,12 @@ _WRITE_GUARD = threading.Lock()
 
 
 class LLMError(Exception):
-    def __init__(self, code: str, message: str = ""):
+    def __init__(self, code: str, message: str = "",
+                 http_status: int | None = None):
         self.code = code
         self.message = message
+        # HTTP 状态码（LLM_HTTP_ERROR 时携带，供上层区分 4xx 配置错与 429/5xx 瞬态错）
+        self.http_status = http_status
         super().__init__(f"{code}: {message}")
 
 
@@ -1308,7 +1311,8 @@ def _responses_call(root: str, key: str, model_name: str, messages: list[dict], 
             detail = e.read().decode("utf-8", errors="replace")[:500]
         except Exception:  # noqa: BLE001
             pass
-        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
+        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}",
+                       http_status=e.code) from None
     except urllib.error.URLError as e:
         raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
     except (OSError, ValueError) as e:
@@ -1654,7 +1658,8 @@ def chat_completion_stream(
             detail = e.read().decode("utf-8", errors="replace")[:500]
         except Exception:  # noqa: BLE001
             pass
-        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
+        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}",
+                       http_status=e.code) from None
     except urllib.error.URLError as e:
         raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
     except (OSError, ValueError) as e:
@@ -1726,7 +1731,8 @@ def _request(
             detail = e.read().decode("utf-8", errors="replace")[:500]
         except Exception:  # noqa: BLE001
             pass
-        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}") from None
+        raise LLMError("LLM_HTTP_ERROR", f"接口返回 HTTP {e.code}：{detail}",
+                       http_status=e.code) from None
     except urllib.error.URLError as e:
         raise LLMError("LLM_NETWORK_ERROR", f"无法连接模型接口：{e.reason}") from None
     except (OSError, ValueError) as e:
