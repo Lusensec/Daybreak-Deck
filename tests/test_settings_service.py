@@ -37,6 +37,7 @@ def test_missing_file_defaults(iso_root):
         "network_share": False,
         "command_env_paths": [],
         "computer_use_enabled": False,
+        "window_fullscreen": True,
         "proxy": {
             "protocol": "http", "host": "",
             "port": 0, "username": "", "password": "",
@@ -113,6 +114,7 @@ def test_corrupt_file_falls_back_to_defaults(iso_root):
         "network_share": False,
         "command_env_paths": [],
         "computer_use_enabled": False,
+        "window_fullscreen": True,
         "proxy": {
             "protocol": "http", "host": "",
             "port": 0, "username": "", "password": "",

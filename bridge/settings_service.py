@@ -17,6 +17,9 @@
   command_env_paths 「命令搜索路径」——用户自定义的命令搜索目录列表（如 Node.js / Python 安装目录）。
                  MCP stdio 启动命令与 Agent 内置 run_command 工具查找命令时，
                  会将这些目录追加到 PATH 中搜索。默认空列表（仅用系统环境变量）。
+  window_fullscreen 「窗口铺满屏幕」——开启时窗口铺满显示器全屏矩形（rcMonitor，含任务栏区域）
+                 并通过 DwmSetWindowAttribute 关闭 Win11 自动圆角；关闭时沿用「工作区 80% 居中 +
+                 系统圆角」。默认 True（用户要求默认铺满屏幕）。仅 Windows 窗口模式生效。
 
 设计对齐 shortcut_service / menu_service：
   - 相对项目根（frozen → exe 旁；开发 → 仓库根），set_root 供测试隔离
@@ -50,6 +53,8 @@ _DEFAULTS: Dict[str, Any] = {
     "agent_collapse_process": True,
     "network_share": False,
     "command_env_paths": [],
+    # 窗口铺满屏幕（默认开启；关闭回退工作区 80% + 系统圆角）
+    "window_fullscreen": True,
     # 桌面操作（Computer Use）总开关：默认关闭；开启后 Agent 勾选的 computer:* 工具才会暴露给模型
     "computer_use_enabled": False,
     # 代理（访问国外站点 / 境外 LLM API / Agent 浏览器）：仅存代理服务器地址，无 enabled 开关；

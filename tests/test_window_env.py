@@ -35,7 +35,7 @@ def test_app_env_includes_version():
     from bridge.update_service import APP_VERSION
     env = bmain.get_app_env()
     assert env["version"] == APP_VERSION
-    assert APP_VERSION == "3.2.98"  # 锚定单一来源常量值（随当前发行版本更新）
+    assert APP_VERSION == "3.2.99"  # 锚定单一来源常量值（随当前发行版本更新）
 
 
 def test_window_rect_no_window_returns_none():
@@ -328,23 +328,98 @@ def test_set_window_background_no_window():
 # 原 v2.0.18 的 _edge_geometry 镜像对拍用例一并退役（公式已不存在，保留会误导）。
 
 def test_fixed_window_geometry_ratio_and_center(monkeypatch):
-    """固定几何 = 主屏工作区 80% 且居中（逻辑像素；1080p + 40px 任务栏 → 1536×832）。"""
+    """关闭铺满（window_fullscreen=False）：固定几何 = 主屏工作区 80% 且居中
+    （逻辑像素；1080p + 40px 任务栏 → 1536×832）。"""
+    monkeypatch.setattr(bmain, "_window_fullscreen_enabled", lambda: False)
     mons = [{"mon": (0, 0, 1920, 1080), "work": (0, 0, 1920, 1040), "primary": True, "scale": 1.0}]
     monkeypatch.setattr(bmain, "_monitor_info_safe", lambda: mons)
     assert bmain._fixed_window_geometry() == (192, 104, 1536, 832)
 
 
 def test_fixed_window_geometry_hi_dpi(monkeypatch):
-    """150% 缩放：工作区物理 2880×1560 ÷1.5 → 逻辑 1920×1040，80% 仍为 1536×832（DPI 不放大窗口）。"""
+    """150% 缩放 + 关闭铺满：工作区物理 2880×1560 ÷1.5 → 逻辑 1920×1040，
+    80% 仍为 1536×832（DPI 不放大窗口）。"""
+    monkeypatch.setattr(bmain, "_window_fullscreen_enabled", lambda: False)
     mons = [{"mon": (0, 0, 2880, 1620), "work": (0, 0, 2880, 1560), "primary": True, "scale": 1.5}]
     monkeypatch.setattr(bmain, "_monitor_info_safe", lambda: mons)
     assert bmain._fixed_window_geometry() == (192, 104, 1536, 832)
+
+
+def test_fixed_window_geometry_fullscreen_default(monkeypatch):
+    """v3.2.9 默认铺满：window_fullscreen=True → 主屏全屏矩形（rcMonitor，含任务栏区域），
+    不做 80% 缩放。"""
+    monkeypatch.setattr(bmain, "_window_fullscreen_enabled", lambda: True)
+    mons = [{"mon": (0, 0, 1920, 1080), "work": (0, 0, 1920, 1040), "primary": True, "scale": 1.0}]
+    monkeypatch.setattr(bmain, "_monitor_info_safe", lambda: mons)
+    assert bmain._fixed_window_geometry() == (0, 0, 1920, 1080)
+
+
+def test_fixed_window_geometry_fullscreen_hi_dpi(monkeypatch):
+    """150% 缩放 + 铺满：物理 2880×1620 ÷1.5 → 逻辑全屏 1920×1080（仍是整屏，不被 DPI 缩小）。"""
+    monkeypatch.setattr(bmain, "_window_fullscreen_enabled", lambda: True)
+    mons = [{"mon": (0, 0, 2880, 1620), "work": (0, 0, 2880, 1560), "primary": True, "scale": 1.5}]
+    monkeypatch.setattr(bmain, "_monitor_info_safe", lambda: mons)
+    assert bmain._fixed_window_geometry() == (0, 0, 1920, 1080)
 
 
 def test_fixed_window_geometry_fallback(monkeypatch):
     """显示器枚举失败：回退 1280×800（≈1600×1000 屏的 80%），不留 0 尺寸。"""
     monkeypatch.setattr(bmain, "_monitor_info_safe", lambda: [])
     assert bmain._fixed_window_geometry() == (0, 0, 1280, 800)
+
+
+# ---- v3.2.9 窗口铺满屏幕：最大化几何判定 / toggle 目标 ----
+
+def test_is_window_maximized_fullscreen_uses_monitor_rect(monkeypatch):
+    """铺满模式：几何判定对齐全屏矩形（rcMonitor），而非工作区。"""
+    monkeypatch.setattr(bmain, "_window_fullscreen_enabled", lambda: True)
+    monkeypatch.setattr(bmain, "_window_work_area", lambda w: (0, 0, 1920, 1040))
+    # 铺满全屏矩形 → 已最大化
+    monkeypatch.setattr(bmain, "_get_window_phys", lambda w: (0, 0, 1920, 1080))
+    monkeypatch.setattr(bmain, "_window_screen_rect", lambda w: (0, 0, 1920, 1080))
+    assert bmain._is_window_maximized(object()) is True
+    # 工作区 80% 居中 → 非最大化
+    monkeypatch.setattr(bmain, "_get_window_phys", lambda w: (192, 104, 1536, 832))
+    assert bmain._is_window_maximized(object()) is False
+
+
+def test_is_window_maximized_fullscreen_rect_missing_falls_back_to_work(monkeypatch):
+    """铺满模式但全屏矩形读失败 → 退回工作区判定（宁可少算一个最大化态，不卡死）。"""
+    monkeypatch.setattr(bmain, "_window_fullscreen_enabled", lambda: True)
+    monkeypatch.setattr(bmain, "_get_window_phys", lambda w: (0, 0, 1920, 1040))
+    monkeypatch.setattr(bmain, "_window_screen_rect", lambda w: None)
+    monkeypatch.setattr(bmain, "_window_work_area", lambda w: (0, 0, 1920, 1040))
+    assert bmain._is_window_maximized(object()) is True
+
+
+def test_is_window_maximized_off_mode_uses_work_area(monkeypatch):
+    """关闭铺满：几何判定仍对工作区（rcWork），不读全屏矩形。"""
+    monkeypatch.setattr(bmain, "_window_fullscreen_enabled", lambda: False)
+    monkeypatch.setattr(bmain, "_window_work_area", lambda w: (0, 0, 1920, 1040))
+    monkeypatch.setattr(bmain, "_get_window_phys", lambda w: (0, 0, 1920, 1040))
+    assert bmain._is_window_maximized(object()) is True
+    monkeypatch.setattr(bmain, "_get_window_phys", lambda w: (192, 104, 1536, 832))
+    assert bmain._is_window_maximized(object()) is False
+
+
+def test_toggle_maximize_fullscreen_targets_screen_rect(monkeypatch):
+    """铺满模式：最大化目标 = 全屏矩形（含任务栏），还原回到最大化前的几何。"""
+    monkeypatch.setattr(bmain, "_window_fullscreen_enabled", lambda: True)
+    monkeypatch.setattr(bmain, "_active_window", lambda: object())
+    monkeypatch.setattr(bmain, "_MAX_STATE", {"saved": None})
+    monkeypatch.setattr(bmain, "_get_window_phys", lambda w: (192, 104, 1536, 832))
+    monkeypatch.setattr(bmain, "_window_screen_rect", lambda w: (0, 0, 1920, 1080))
+    applied: list = []
+    monkeypatch.setattr(bmain, "_set_window_geometry_phys",
+                        lambda w, x, y, ww, hh, **kw: applied.append((x, y, ww, hh)))
+    r = bmain.toggle_maximize()
+    assert r == {"ok": True, "maximized": True}
+    assert applied == [(0, 0, 1920, 1080)]
+    # 再次点击 → 还原到此前缓存的几何（而非全屏矩形的 80%）
+    monkeypatch.setattr(bmain, "_get_window_phys", lambda w: (0, 0, 1920, 1080))
+    r2 = bmain.toggle_maximize()
+    assert r2 == {"ok": True, "maximized": False}
+    assert applied[-1] == (192, 104, 1536, 832)
 
 
 def test_clamp_window_size_keeps_min_floor(monkeypatch):

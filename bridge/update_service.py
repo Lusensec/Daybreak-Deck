@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.98"
+APP_VERSION = "3.2.99"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.99":
+"""
+Windows 窗口铺满屏幕（默认开启）：
+1、初始窗口默认使用主屏全屏矩形（rcMonitor，含任务栏区域），不再固定为工作区 80% 居中；设置页新增「窗口铺满屏幕」开关，切换即时生效并广播 settings.changed
+2、开启时通过 DwmSetWindowAttribute 关闭 Win11 窗口圆角（DWMWA_WINDOW_CORNER_PREFERENCE=33，直角）；关闭时恢复系统圆角，窗口回退为主屏工作区 80% 居中
+3、最大化判定与 toggle_maximize 目标随模式切换：铺满模式使用当前显示器全屏矩形，副屏读取失败回退工作区；还原回到最大化前缓存几何；补充默认值、高 DPI、副屏目标、还原行为等单测
+""",
     "v3.2.98":
 """
 知识库 Markdown 大纲支持源码模式：

@@ -297,6 +297,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [computerUseEnabled, setComputerUseEnabled] = useState<boolean | null>(null);
   // 「默认浏览器首页」：内置浏览器固定「首页」标签打开的网址（browser_home_url）
   const [browserHomeUrl, setBrowserHomeUrl] = useState(BROWSER_HOME_URL);
+  // 「窗口铺满屏幕」：开启时窗口铺满显示器全屏矩形 + 关闭 Win11 窗口圆角（window_fullscreen，默认开）
+  const [windowFullscreen, setWindowFullscreen] = useState<boolean | null>(null);
   // v3.1.28「允许局域网设备访问」：开关 + 可访问地址（network.info）
   const [networkShare, setNetworkShare] = useState<boolean | null>(null);
   const [networkInfo, setNetworkInfo] = useState<{
@@ -866,11 +868,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     if (!open) return;
     sendCommand("settings.get", {})
       .then((r) => {
-        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; computer_use_enabled?: boolean; network_share?: boolean; command_env_paths?: string[]; proxy?: { protocol?: string; host?: string; port?: number; username?: string; password?: string; domains?: string[] } };
+        const cfg = r as { close_to_tray?: boolean; browser_devtools?: boolean; browser_home_url?: string; agent_collapse_process?: boolean; computer_use_enabled?: boolean; network_share?: boolean; command_env_paths?: string[]; window_fullscreen?: boolean; proxy?: { protocol?: string; host?: string; port?: number; username?: string; password?: string; domains?: string[] } };
         setCloseToTray(Boolean(cfg.close_to_tray));
         setBrowserDevtools(Boolean(cfg.browser_devtools));
         setAgentCollapseProcessState(Boolean(cfg.agent_collapse_process ?? true));
         setComputerUseEnabled(Boolean(cfg.computer_use_enabled));
+        setWindowFullscreen(Boolean(cfg.window_fullscreen ?? true));
         setBrowserHomeUrl(
           typeof cfg.browser_home_url === "string" && cfg.browser_home_url.trim()
             ? cfg.browser_home_url
@@ -893,6 +896,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
         setBrowserDevtools(false);
         setAgentCollapseProcessState(true);
         setComputerUseEnabled(false);
+        setWindowFullscreen(true);
         setBrowserHomeUrl(BROWSER_HOME_URL);
         setNetworkShare(false);
         setCommandEnvPaths([]);
@@ -980,6 +984,19 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }, next
       ? "已允许调试内置浏览器（网页右键菜单将出现「调试页面…」）"
       : "已关闭内置浏览器调试");
+  }
+
+  /** 窗口铺满屏幕（window_fullscreen 存桥接侧 config/settings.json，即时生效）：
+   *  开启 → 窗口铺满显示器全屏矩形（含任务栏区域）并关闭 Win11 窗口圆角；
+   *  关闭 → 回退「工作区 80% 居中 + 系统圆角」。仅 Windows 窗口模式生效。 */
+  async function saveWindowFullscreen(next: boolean) {
+    if (windowFullscreen === next) return;
+    await run(async () => {
+      await sendCommand("settings.set", { window_fullscreen: next });
+      setWindowFullscreen(next);
+    }, next
+      ? "已开启：窗口立即铺满屏幕（含任务栏区域），并关闭系统窗口圆角"
+      : "已关闭：窗口立即回退为工作区居中（保留任务栏与系统圆角）");
   }
 
   /** 运行结束后折叠 Agent 思考与运行过程（agent_collapse_process 存桥接侧 config/settings.json，即时生效） */
@@ -1765,6 +1782,23 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                       <Minimize2 size={13} /> <span>关闭时最小化到托盘</span>
                     </label>
                   </div>
+                </div>
+                <div className="settings-row">
+                  <div className="settings-row__main">
+                    <div className="settings-row__label">窗口铺满屏幕</div>
+                    <div className="settings-row__desc">
+                      开启时窗口铺满显示器全屏矩形（含任务栏区域）并关闭 Win11 窗口圆角（直角）；关闭时窗口居中于工作区并保留系统圆角。切换即时生效，仅 Windows 窗口模式生效。
+                    </div>
+                  </div>
+                  <label className={"settings-switch" + (windowFullscreen === true ? " is-on" : "")} title="窗口铺满屏幕">
+                    <input
+                      type="checkbox"
+                      checked={windowFullscreen === true}
+                      disabled={busy || windowFullscreen === null}
+                      onChange={(e) => void saveWindowFullscreen(e.target.checked)}
+                    />
+                    <span className="settings-switch__track"><span className="settings-switch__thumb" /></span>
+                  </label>
                 </div>
               </section>
 

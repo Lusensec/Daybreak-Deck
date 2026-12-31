@@ -1581,6 +1581,32 @@ def _register_builtin_commands() -> None:
                 await asyncio.to_thread(_nb_mod.apply_settings)
             except Exception:
                 pass
+        # 「窗口铺满屏幕」切换后即时生效：同步 Win11 窗口圆角（开→直角 / 关→系统圆角），
+        # 并重设窗口几何（开→全屏矩形 / 关→工作区 80% 居中）。
+        if "window_fullscreen" in (p or {}):
+            def _apply_window_mode():
+                w = _active_window()
+                if w is None:
+                    return
+                try:
+                    _apply_dwm_corner_preference(_handle_int(w), rounded=not bool(r.get("window_fullscreen")))
+                except Exception:
+                    pass
+                if sys.platform != "win32":
+                    return
+                try:
+                    if r.get("window_fullscreen"):
+                        rect = _window_screen_rect(w)
+                        if rect:
+                            _set_window_geometry_phys(w, rect[0], rect[1], rect[2], rect[3])
+                    else:
+                        work = _window_work_area(w)
+                        if work:
+                            x, y, ww, hh = _restore_geometry_for_work(work)
+                            _set_window_geometry_phys(w, x, y, ww, hh)
+                except Exception:
+                    pass
+            await asyncio.to_thread(_apply_window_mode)
         await _bus.broadcast("settings.changed", r)  # 多客户端同步（第二 webview/浏览器端同显）
         return {"ok": True, **r}
 
@@ -2459,12 +2485,22 @@ def _monitor_info_safe() -> "list[dict]":
 
 
 def _fixed_window_geometry() -> "tuple[int, int, int, int]":
-    """v2.0.20：固定窗口几何（逻辑像素，x, y, w, h）——主屏工作区的 80%，水平/垂直居中。
+    """初始窗口几何（逻辑像素，x, y, w, h）。
+    - 窗口铺满屏幕（settings.window_fullscreen，默认 True）：主屏全屏矩形（rcMonitor，含任务栏区域）
+      → 返回 (0, 0, 主屏全屏宽高)；
+    - 关闭时：主屏工作区（rcWork）的 80% 居中（旧行为）。
     不依赖窗口已创建（create_window 前置调用）；枚举失败回退 1280×800（≈1600×1000 屏的 80%）。
     纯计算、无副作用（可单测）。"""
     mons = _monitor_info_safe()
     if mons:
         pick = next((m for m in mons if m.get("primary")), mons[0])
+        if _window_fullscreen_enabled():
+            try:
+                lx, ly, lw, lh = _physical_to_logical(*pick["mon"], mons)
+                return (int(lx), int(ly), int(lw), int(lh))
+            except Exception:  # 换算异常：按物理值直接用（单屏 100% 缩放下二者等价）
+                wl, wt, ww, wh = pick["mon"]
+                return (int(wl), int(wt), int(ww), int(wh))
         wl, wt, ww, wh = pick["work"]
         try:
             lx, ly, lw, lh = _physical_to_logical(wl, wt, ww, wh, mons)
@@ -2474,6 +2510,32 @@ def _fixed_window_geometry() -> "tuple[int, int, int, int]":
         fh = max(1, int(round(lh * _WINDOW_SIZE_RATIO)))
         return (int(lx) + (int(lw) - fw) // 2, int(ly) + (int(lh) - fh) // 2, fw, fh)
     return (0, 0, 1280, 800)
+
+
+def _window_fullscreen_enabled() -> bool:
+    """窗口铺满屏幕开关（settings.window_fullscreen）；读取失败 → True（默认开启）。"""
+    try:
+        from . import settings_service
+        return bool(settings_service.get_all().get("window_fullscreen", True))
+    except Exception:
+        return True
+
+
+def _apply_dwm_corner_preference(hwnd: int, rounded: bool) -> None:
+    """Win11 窗口圆角偏好（DWMWA_WINDOW_CORNER_PREFERENCE=33）：0=默认（系统圆角）/ 1=关（直角）。
+    仅 Windows 10 20H1+ / Win11 支持；老系统调用返回 FALSE 时静默忽略（保持系统默认）。
+    rounded=True 时不主动写（默认即圆角）。"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+        val = ctypes.c_int(0 if rounded else 1)
+        dwm.DwmSetWindowAttribute(ctypes.c_void_p(int(hwnd)), 33,
+                                   ctypes.byref(val), ctypes.sizeof(val))
+    except Exception as ex:  # 旧系统/权限异常：不阻断窗口
+        print(f"[bridge] DWM 圆角偏好设置跳过（{ex}）")
 
 
 
@@ -2775,13 +2837,50 @@ def _window_work_area(w=None) -> "tuple[int, int, int, int] | None":
         return None
 
 
+def _window_screen_rect(w=None) -> "tuple[int, int, int, int] | None":
+    """窗口当前所在显示器的**全屏矩形**（rcMonitor，物理像素，与 GetWindowRect 同一坐标空间）。
+    窗口铺满屏幕模式下的「最大化」目标：含任务栏区域（与 rcWork 的区别）。"""
+    try:
+        import ctypes
+        handle = _handle_int(w if w is not None else _active_window())
+        if not handle:
+            return None
+
+        class _R(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        class _MI(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_uint32), ("rcMonitor", _R),
+                        ("rcWork", _R), ("dwFlags", ctypes.c_uint32)]
+
+        user32 = ctypes.windll.user32
+        hmon = user32.MonitorFromWindow(handle, 2)  # MONITOR_DEFAULTTONEAREST
+        if not hmon:
+            return None
+        mi = _MI()
+        mi.cbSize = ctypes.sizeof(_MI)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            return None
+        return (mi.rcMonitor.left, mi.rcMonitor.top,
+                mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top)
+    except Exception:
+        return None
+
+
 def _is_window_maximized(w=None) -> bool:
-    """当前窗口几何是否铺满所在显示器工作区（±8px；与 flag 无关，页面重载后依然准）。"""
+    """当前窗口几何是否「铺满」所在显示器（±8px；与 flag 无关，页面重载后依然准）。
+    窗口铺满屏幕模式 → 全屏矩形（rcMonitor）；否则 → 工作区（rcWork）。"""
     if w is None:
         w = _active_window()
     cur = _get_window_phys(w)
     if not cur:
         return False
+    if _window_fullscreen_enabled():
+        scr = _window_screen_rect(w)
+        if scr is not None and _rects_near(cur, scr):
+            return True
+        # 全屏矩形读不到时退回工作区判定（宁可少算一个最大化态，不卡死）
     work = _window_work_area(w)
     if work is None:
         work = _pick_work_area_for_rect(cur, _monitor_info_safe())
@@ -2814,21 +2913,26 @@ def toggle_maximize() -> dict:
         if sys.platform == "win32":
             # v2.2.3：目标显示器由 Win32 MonitorFromWindow 直接给出（副屏不再误判为主屏），
             # 全程用 GetWindowRect/GetMonitorInfoW 的同一坐标空间提交，不再做逻辑↔物理回推。
+            # v3.2.9：窗口铺满屏幕模式 → 最大化目标 = 全屏矩形（rcMonitor）；否则工作区（rcWork）。
             cur = _get_window_phys(w)
-            work = _window_work_area(w)
-            if work is None:
-                work = _pick_work_area_for_rect(cur, _monitor_info_safe())
-            if cur is None or work is None:
+            fullscreen = _window_fullscreen_enabled()
+            target = _window_screen_rect(w) if fullscreen else _window_work_area(w)
+            if target is None and fullscreen:
+                # 副屏全屏矩形读失败 → 退回工作区（与旧逻辑一致）
+                target = _window_work_area(w)
+            if target is None:
+                target = _pick_work_area_for_rect(cur, _monitor_info_safe())
+            if cur is None or target is None:
                 return {"ok": False, "error": "window unavailable"}
-            if _rects_near(cur, work):
+            if _rects_near(cur, target):
                 # 处于最大化 → 还原到此前几何（saved 缺失：当前屏工作区 80% 居中）
-                x, y, ww, hh = _MAX_STATE.get("saved") or _restore_geometry_for_work(work)
+                x, y, ww, hh = _MAX_STATE.get("saved") or _restore_geometry_for_work(target)
                 _set_window_geometry_phys(w, x, y, ww, hh)
                 _MAX_STATE = {"saved": None}
                 return {"ok": True, "maximized": False}
             # 非最大化 → 最大化（先缓存当前几何供还原）
             _MAX_STATE = {"saved": cur}
-            _set_window_geometry_phys(w, work[0], work[1], work[2], work[3])
+            _set_window_geometry_phys(w, target[0], target[1], target[2], target[3])
             return {"ok": True, "maximized": True}
         # macOS / Linux：原生最大化/还原（标志位配对；无边框在 cocoa/gtk 下行为正常）
         if _MAX_STATE.get("maximized"):
@@ -3424,6 +3528,13 @@ def _install_window_hooks_once() -> None:
             if w is not None and getattr(w, "native", None) is not None:
                 _install_closing_hook()
                 _post_winforms_normalize(w)  # 钩子成功才投递；失败则保持现状（不劣于无归一化）
+                # v3.2.9：窗口铺满屏幕模式 → Win11 窗口圆角关闭（DWM 直角）
+                if _window_fullscreen_enabled():
+                    try:
+                        _apply_dwm_corner_preference(_handle_int(w), rounded=False)
+                        print("[bridge] 窗口铺满屏幕模式：已关闭 Win11 窗口圆角（直角）")
+                    except Exception as ex:
+                        print(f"[bridge] 窗口圆角关闭失败（保持系统默认圆角）：{ex}")
                 return
             time.sleep(0.5)
         print("[bridge] 窗体 native 未就绪（放弃 关闭钩子/WinForms 归一化，行为退回旧语义）")
@@ -3609,7 +3720,8 @@ def run_windowed(port: Optional[int] = None) -> None:
         #   并通过 window.set_rect 流驱动 SetWindowPos；后端 min_size 只作最后一道防线。
         fx, fy, fw, fh = _fixed_window_geometry()
         _FIXED_WINDOW_SIZE = (fw, fh)
-        print(f"[bridge] 初始窗口 {fw}×{fh} @({fx},{fy})（主屏工作区 80%；可拖边/拖角拉伸，最小 {_WINDOW_MIN_W}×{_WINDOW_MIN_H}）")
+        _mode_desc = "主屏全屏矩形（铺满屏幕）" if _window_fullscreen_enabled() else "主屏工作区 80% 居中"
+        print(f"[bridge] 初始窗口 {fw}×{fh} @({fx},{fy})（{_mode_desc}；可拖边/拖角拉伸，最小 {_WINDOW_MIN_W}×{_WINDOW_MIN_H}）")
         # v2.1.4 关键修复（用户反馈「点界面空白处滑动就把整个窗口带走」）：
         #   pywebview 在 edgechromium + frameless 下 easy_drag 默认 True，会往页面注入
         #   `window.addEventListener('mousedown', onMouseDown)`（见 webview/js/customize.js）——
