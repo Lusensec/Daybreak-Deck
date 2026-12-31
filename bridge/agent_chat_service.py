@@ -32,7 +32,8 @@ from pathlib import Path
 
 from . import (agent_profile_service, agent_service, browser_profile_service,
                history_service, llm_service,
-               memory_service, upload_service, workflow_service)
+               memory_service, upload_service, workflow_agent_service,
+               workflow_chat_service, workflow_service)
 
 _MAX_HISTORY = 40
 _MAX_SESSION_ID = 96
@@ -495,7 +496,7 @@ def auto_title_session(agent_id: str, session_id: str = "") -> dict:
 def _normalize_options(raw) -> dict:
     if raw is None:
         return {"mode": "manual", "readonly": False, "reasoning_effort": "",
-                "model": "", "unattended": False}
+                "model": "", "unattended": False, "canvas_mode": "manual"}
     if not isinstance(raw, dict):
         raise AgentChatError("AGENT_CHAT_OPTION_INVALID", "options 必须是对象")
     # 旧客户端只传 readonly：False 时保持旧的直接执行语义；新客户端显式传 mode。
@@ -513,6 +514,11 @@ def _normalize_options(raw) -> dict:
             "AGENT_CHAT_OPTION_INVALID",
             "reasoning_effort 必须是 " + " / ".join(llm_service._REASONING_EFFORTS) + " 之一",
         )
+    # 画布执行模式（与 mode 互不覆盖）：read 剥画布写工具 / manual 建议卡 / auto 自动应用；
+    # 缺省 manual，非法值静默回退 manual（画布模式是增强通道，不阻断主对话）
+    canvas_mode = str(raw.get("canvas_mode") or "").strip().lower()
+    if canvas_mode not in {"read", "manual", "auto"}:
+        canvas_mode = "manual"
     # 请求级模型切换：传模型条目 ID（llm.list 的 id），空串表示沿用全局激活模型
     raw_model = raw.get("model")
     if raw_model is not None and raw_model != "" and not isinstance(raw_model, str):
@@ -523,6 +529,7 @@ def _normalize_options(raw) -> dict:
         "mode": mode, "readonly": readonly,
         "reasoning_effort": effort, "model": model_override,
         "unattended": bool(raw.get("unattended")),
+        "canvas_mode": canvas_mode,
     }
 
 
@@ -577,6 +584,94 @@ def _filter_tools(tools: list, readonly: bool) -> list:
         if token not in _READONLY_BLOCKED_TOOLS
         and not token.strip().startswith("agentref:")
     ]
+
+
+def _filter_canvas_readonly_tools(tools: list) -> list:
+    """画布只读模式：从工具清单里剥掉 canvas 写工具条目，保留 CANVAS_READONLY_TOOLS。
+
+    通配条目 canvas:* 展开为只读子集（通配展开在 run_agent._build_tools 做全量，
+    这里先按白名单收敛，避免只读档漏掉写工具）。"""
+    readonly = workflow_agent_service.CANVAS_READONLY_TOOLS
+    out: list = []
+    for token in tools:
+        text = str(token or "").strip()
+        if not text.startswith("canvas:"):
+            out.append(token)
+            continue
+        name = text.split(":", 1)[1].strip()
+        if name == "*":
+            out.extend(f"canvas:{n}" for n in sorted(readonly))
+        elif name in readonly:
+            out.append(token)
+    return out
+
+
+def _finalize_canvas_turn(canvas_ctx: dict, mode: str) -> dict:
+    """画布语境轮末收尾（draft 会话状态机在 workflow_agent_service）：
+
+    - read：不生成、不返回建议单，草稿不动；
+    - manual：未 finish 但草稿有 diff 时自动 _finish_proposal，建议卡经 payload 回传；
+    - auto：建议单校验通过时自动 apply（revision CAS + 快照，可撤销），
+      成功保留 workflow 文档供前端刷新画布；冲突/过期标 stale 并回传原因。
+    返回 payload 的 canvas 段；auto_applied / auto_apply_error / workflow / revision
+    按实际情况选择性带上。"""
+    wid = str(canvas_ctx.get("workflow_id") or "")
+    sid = str(canvas_ctx.get("session_id") or "")
+    session = canvas_ctx.get("session") or {}
+    workflow = canvas_ctx.get("workflow") or {}
+    proposal = session.get("proposal") if isinstance(session, dict) else None
+    auto_applied = False
+    auto_apply_error = ""
+    saved_workflow = None
+    if mode == "read":
+        # 只读模式：清掉旧建议，不生成、不应用
+        proposal = None
+        session["proposal"] = None
+    else:
+        # 已应用/已撤销的旧建议不再回传，避免建议卡重复展示
+        if proposal and (proposal.get("applied") or proposal.get("undone")):
+            proposal = None
+        if not proposal:
+            diff = workflow_agent_service._diff(session["base"], session["draft"])
+            if diff["changes"]:
+                # 模型没有显式 finish_proposal，但草稿已有变化：仍生成建议，避免修改丢失
+                workflow_agent_service._finish_proposal(
+                    session, {"summary": "根据对话生成的画布修改"})
+                proposal = session.get("proposal")
+        if proposal and int(session.get("base_revision") or 0) != int(workflow.get("revision") or 1):
+            # 磁盘版本变化：建议单过期，不可直接应用
+            proposal["stale"] = True
+            proposal["can_apply"] = False
+    if (mode == "auto" and proposal and bool(proposal.get("can_apply"))
+            and not proposal.get("stale")):
+        try:
+            applied = workflow_agent_service.apply_proposal(
+                wid, sid, str(proposal.get("id") or ""),
+                int(proposal.get("base_revision") or 0))
+        except workflow_agent_service.WorkflowChatError as e:
+            # 自动应用失败不写盘：把原因写进 canvas 段回传；冲突/过期提示重新生成
+            auto_apply_error = e.message or e.code
+            if e.code in ("WORKFLOW_CONFLICT", "PROPOSAL_STALE"):
+                proposal["stale"] = True
+                proposal["can_apply"] = False
+        else:
+            proposal["auto_applied"] = True
+            auto_applied = True
+            saved_workflow = applied.get("workflow")
+    payload = {
+        "workflow_id": wid,
+        "session_id": sid,
+        "proposal": workflow_agent_service._public_proposal(proposal) if proposal else None,
+        "auto_applied": auto_applied,
+    }
+    if auto_apply_error:
+        payload["auto_apply_error"] = auto_apply_error
+    if auto_applied and saved_workflow is not None:
+        # 只有自动应用成功才回传完整文档，前端据此刷新画布
+        payload["workflow"] = saved_workflow
+        payload["revision"] = int(saved_workflow.get("revision") or 1)
+    return payload
+
 
 
 # ---------------------------------------------------------------- 调试上下文
@@ -797,6 +892,37 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             "在最终答复中说明所做出的假设与尚未验证的项。")
         system_prompt = (f"{system_prompt}\n\n{full_block}".strip()
                          if system_prompt else full_block)
+    # 画布语境：档案 tools 含 canvas: 条目 且 档案 workflow_id 非空 同时满足才授予
+    # （无 canvas 条目不回退全量，画布能力不进 shell/桌面危险工具面）；
+    # draft 会话跟 Agent 走（会话键 agent_<aid>，不跟每轮消息走），画布实时上下文每轮现读
+    canvas_ctx = None
+    canvas_mode = opts["canvas_mode"]
+    bound_wid = str(profile.get("workflow_id") or "").strip()
+    if bound_wid and any(str(t or "").startswith("canvas:")
+                         for t in (profile.get("tools") or [])):
+        try:
+            ctx = workflow_agent_service._open_chat_session(
+                bound_wid, f"agent_{aid}", {"mode": canvas_mode})
+            canvas_ctx = {
+                "workflow_id": bound_wid,
+                "session_id": f"agent_{aid}",
+                "session": ctx["session"],
+                "workflow": ctx["workflow"],
+                "draft_reset": bool(ctx.get("draft_reset")),
+            }
+        except workflow_agent_service.WorkflowChatError:
+            # 绑定的工作流已删除/不存在：按未绑定处理（失效即空），本轮不注入画布语境
+            canvas_ctx = None
+    if canvas_ctx is not None:
+        # 画布纪律 preamble + 画布实时上下文（节点 schema / 画布快照 / 最近运行）+ 浏览器状态行
+        canvas_block = "\n\n".join([
+            workflow_agent_service.canvas_preamble(canvas_mode),
+            workflow_chat_service.build_context(
+                canvas_ctx["session"]["draft"], canvas_ctx["workflow_id"]),
+            workflow_agent_service._canvas_browser_status_line(
+                canvas_ctx["workflow_id"]),
+        ])
+        system_prompt = f"{system_prompt}\n\n{canvas_block}".strip() if system_prompt else canvas_block
     # 请求级技能并入 profile 技能（仅本轮生效，不落盘）
     merged_skills = _merge_skills(profile.get("skills"), skills)
     # 请求级模型切换：优先用请求指定模型，其次档案 model_override，最后跟随 profile（= resolve 后的激活模型）
@@ -855,6 +981,17 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         if not opts["unattended"] and opts["mode"] != "full":
             data["tools"].append("builtin:ask_user")
         data["memory_agent_id"] = aid
+    # 画布语境：canvas: 工具条目标定位到绑定工作流的 draft 会话；
+    # read 档剥掉 canvas 写工具条目（保留 CANVAS_READONLY_TOOLS 读工具）
+    if canvas_ctx is not None:
+        data["canvas_session"] = {
+            "workflow_id": canvas_ctx["workflow_id"],
+            "session_id": canvas_ctx["session_id"],
+            "agent_id": aid,
+        }
+        data["canvas_mode"] = canvas_mode
+        if canvas_mode == "read":
+            data["tools"] = _filter_canvas_readonly_tools(data["tools"])
     timeout = float(profile.get("timeout") or _DEFAULT_TIMEOUT)
     rid = str(request_id or uuid.uuid4().hex)
     # 取消通道：登记进行中请求，前端「停止」按钮经 cancel() 置位事件；
@@ -1370,6 +1507,15 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         reply = f"{partial}\n\n（已停止）" if partial else "（已停止）"
         _emit("cancelled", reason="user")
 
+    # 画布语境收尾：建议单检查 / 自动 apply（在会话落盘前执行，自动应用提示并入
+    # 助手消息）；取消 / 报错轮不触发自动应用
+    canvas_payload: dict | None = None
+    if canvas_ctx is not None and not cancelled and not errored:
+        canvas_payload = _finalize_canvas_turn(canvas_ctx, canvas_mode)
+        if canvas_payload.get("auto_applied"):
+            note = "已自动应用本次修改，可在下方撤销。"
+            reply = f"{reply}\n\n{note}" if reply else note
+
     # 工作记录（工具清单 / 总耗时 / 用量）随助手消息落盘，历史回看时渲染折叠摘要
     work_meta: dict = {
         "tools": tool_names,
@@ -1427,9 +1573,14 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         "user_message": text,
         "cancelled": cancelled,
     }
-    _emit("done", cancelled=cancelled, **{k: final[k] for k in (
-        "session_id", "model", "usage", "truncated", "warnings", "work",
-        "user_message")})
+    # 画布语境段：仅在画布语境启用时携带（草稿会话 / 建议单 / 自动应用结果）
+    if canvas_payload is not None:
+        final["canvas"] = canvas_payload
+    done_keys = ("session_id", "model", "usage", "truncated", "warnings",
+                 "work", "user_message")
+    if canvas_payload is not None:
+        done_keys = done_keys + ("canvas",)
+    _emit("done", cancelled=cancelled, **{k: final[k] for k in done_keys})
     return final
 
 

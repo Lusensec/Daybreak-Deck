@@ -107,6 +107,12 @@ def start_tray(port: int, root: Path | None = None,
                 return MenuItem(label, action)
 
             def _exit(icon, item):
+                # 先释放原生浏览器宿主（销毁 WebView2 控件，避免残留 msedgewebview2 进程）
+                try:
+                    from . import native_browser
+                    native_browser.close_all(timeout=3.0)
+                except Exception as e:
+                    log.warning("tray exit: native_browser.close_all failed: %s", e)
                 os._exit(0)  # 托盘/桥全进程退出（daemon 线程随进程消失，状态已落盘）
 
             items = [_make_page(l, p) for l, p in _TRAY_PAGES]

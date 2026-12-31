@@ -1177,6 +1177,193 @@ def test_chat_error_persists_round(profile, monkeypatch):
         assert "r-err" not in agent_chat_service._inflight
 
 
+# ============================ 画布语境（Agent 工作流绑定） ============================
+
+def _bind_canvas_agent(profile: dict, wf_id: str) -> dict:
+    """档案保存：勾选全部 canvas: 工具族 + 绑定 workflow_id（授予条件两侧）。"""
+    from bridge import workflow_agent_service
+    doc = agent_profile_service.get_agent(profile["id"])
+    return agent_profile_service.save_agent({
+        **doc,
+        "workflow_id": wf_id,
+        "tools": [f"canvas:{name}" for name in workflow_agent_service.CANVAS_TOOL_NAMES],
+    })
+
+
+def _no_auto_extract(monkeypatch, calls: list) -> None:
+    import bridge.memory_service as mem
+    monkeypatch.setattr(
+        mem, "auto_extract",
+        lambda aid, u, a, cfg: (calls.append(aid),
+                                {"saved": False, "chars": 0})[1])
+
+
+def test_canvas_context_injected_when_bound(profile, iso_root, monkeypatch):
+    """勾选 canvas: 工具 且 绑定工作流：注入画布语境 + canvas_session + canvas 段。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    _no_auto_extract(monkeypatch, [])
+    wf = workflow_service.create_workflow("画布语境")
+    aid = profile["id"]
+    _bind_canvas_agent(profile, wf["id"])
+
+    result = agent_chat_service.chat(aid, "看看画布", options={"canvas_mode": "manual"})
+
+    data = calls[0]["data"]
+    # 画布 draft 会话跟 Agent 走（确定性派生键 agent_<aid>）
+    assert data["canvas_session"] == {
+        "workflow_id": wf["id"], "session_id": f"agent_{aid}", "agent_id": aid}
+    assert data["canvas_mode"] == "manual"
+    sp = data["system_prompt"]
+    assert "工作流画布" in sp  # 画布纪律 preamble
+    assert "【当前工作流】" in sp  # 画布实时上下文（每轮现读）
+    # canvas 段：未产生建议单时 proposal 为 None、未自动应用
+    canvas = result["canvas"]
+    assert canvas["workflow_id"] == wf["id"]
+    assert canvas["session_id"] == f"agent_{aid}"
+    assert canvas["proposal"] is None
+    assert canvas["auto_applied"] is False
+
+
+def test_canvas_grant_requires_workflow_binding(profile, iso_root, monkeypatch):
+    """勾选 canvas: 条目但未绑工作流：不授予画布语境（无兜底全量）。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    _no_auto_extract(monkeypatch, [])
+    aid = profile["id"]
+    _bind_canvas_agent(profile, "")  # workflow_id 置空
+
+    result = agent_chat_service.chat(aid, "看看画布")
+
+    data = calls[0]["data"]
+    assert "canvas_session" not in data
+    assert "canvas" not in result
+
+
+def test_canvas_read_mode_trims_write_tools(profile, iso_root, monkeypatch):
+    """canvas_mode=read：剥 canvas 写工具条目，保留 CANVAS_READONLY_TOOLS 读工具。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    _no_auto_extract(monkeypatch, [])
+    wf = workflow_service.create_workflow("只读裁剪")
+    aid = profile["id"]
+    _bind_canvas_agent(profile, wf["id"])
+
+    result = agent_chat_service.chat(
+        aid, "看看画布", options={"canvas_mode": "read"})
+
+    tools = calls[0]["data"]["tools"]
+    assert "canvas:get_workflow" in tools
+    assert "canvas:get_canvas_page" in tools
+    for write in ("canvas:add_node", "canvas:update_node", "canvas:delete_node",
+                  "canvas:connect_nodes", "canvas:disconnect_nodes",
+                  "canvas:set_variables", "canvas:auto_layout",
+                  "canvas:finish_proposal"):
+        assert write not in tools
+    canvas = result["canvas"]
+    assert canvas["auto_applied"] is False
+    assert canvas["proposal"] is None
+
+
+def test_canvas_mode_defaults_and_invalid_fallback(profile, iso_root, monkeypatch):
+    """canvas_mode 缺省 manual，非法值回退 manual（不抛 AGENT_CHAT_OPTION_INVALID）。"""
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    _no_auto_extract(monkeypatch, [])
+    wf = workflow_service.create_workflow("模式归一化")
+    aid = profile["id"]
+    _bind_canvas_agent(profile, wf["id"])
+
+    agent_chat_service.chat(aid, "hi")
+    assert calls[0]["data"]["canvas_mode"] == "manual"
+    agent_chat_service.chat(aid, "hi", options={"canvas_mode": "bogus"})
+    assert calls[1]["data"]["canvas_mode"] == "manual"
+    agent_chat_service.chat(aid, "hi", options={"canvas_mode": "AUTO"})
+    assert calls[2]["data"]["canvas_mode"] == "auto"
+
+
+def test_canvas_auto_mode_applies_and_snapshots(profile, iso_root, monkeypatch):
+    """auto：draft 有通过校验的修改时自动 apply（revision CAS + 快照可撤销）。"""
+    from bridge import workflow_agent_service
+
+    calls: list = []
+
+    def fake(data, **kwargs):
+        calls.append({"data": data, **kwargs})
+        # 模拟通用循环里的画布写工具调用：直接改该 Agent 的 draft 会话
+        cs = data["canvas_session"]
+        session = workflow_agent_service._get_session(
+            cs["workflow_id"], cs["session_id"])
+        workflow_agent_service._op_add_node(
+            session["draft"], {"type": "delay", "data": {"seconds": 2}})
+        return {"content": "已加延时节点", "steps": [], "usage": {},
+                "model": "test-model", "truncated": False, "warnings": []}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake)
+    _no_auto_extract(monkeypatch, [])
+    wf = workflow_service.create_workflow("自动应用")
+    aid = profile["id"]
+    _bind_canvas_agent(profile, wf["id"])
+
+    result = agent_chat_service.chat(
+        aid, "加个延时", options={"canvas_mode": "auto"})
+
+    canvas = result["canvas"]
+    assert canvas["auto_applied"] is True
+    assert canvas["proposal"]["applied"] is True
+    assert canvas["workflow"]["revision"] == wf["revision"] + 1
+    saved = workflow_service.get_workflow(wf["id"])
+    assert saved["revision"] == wf["revision"] + 1
+    assert any(n["type"] == "delay" for n in saved["nodes"])
+    assert "已自动应用" in result["reply"]
+    # 自动应用前已写快照（undo 可用）
+    assert workflow_service.latest_snapshot_id(wf["id"])
+
+
+def test_canvas_manual_mode_returns_proposal_card(profile, iso_root, monkeypatch):
+    """manual：草稿有修改但未 finish 时自动补建议单，建议卡经 canvas 段回传。"""
+    from bridge import workflow_agent_service
+
+    calls: list = []
+
+    def fake(data, **kwargs):
+        calls.append({"data": data, **kwargs})
+        cs = data["canvas_session"]
+        session = workflow_agent_service._get_session(
+            cs["workflow_id"], cs["session_id"])
+        workflow_agent_service._op_add_node(
+            session["draft"], {"type": "delay", "data": {"seconds": 2}})
+        return {"content": "我整理了一份修改建议", "steps": [], "usage": {},
+                "model": "test-model", "truncated": False, "warnings": []}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake)
+    _no_auto_extract(monkeypatch, [])
+    wf = workflow_service.create_workflow("手动建议卡")
+    aid = profile["id"]
+    _bind_canvas_agent(profile, wf["id"])
+
+    result = agent_chat_service.chat(
+        aid, "加个延时", options={"canvas_mode": "manual"})
+
+    canvas = result["canvas"]
+    assert canvas["auto_applied"] is False
+    proposal = canvas["proposal"]
+    assert proposal is not None
+    assert proposal["can_apply"] is True
+    assert proposal["applied"] is False
+    # manual 不写盘：工作流 revision 不变，快照不存在
+    assert workflow_service.get_workflow(wf["id"])["revision"] == wf["revision"]
+
+
+def test_canvas_unbound_agent_execute_returns_structured_error(iso_root):
+    """execute_canvas_tool：会话带 agent 绑定但缺 workflow_id → 结构化错误。"""
+    from bridge import workflow_agent_service
+    out = workflow_agent_service.execute_canvas_tool(
+        "get_workflow", {"agent_id": "a1"}, {})
+    assert out["ok"] is False
+    assert "未绑定工作流" in out["error"]
+
+
 # ============================ 排队发送 / 插入发送 ============================
 
 def _fake_turn(monkeypatch, calls: list, replies=None):

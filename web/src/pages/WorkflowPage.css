@@ -4370,6 +4370,27 @@ body.kb-resizing {
   font-size: 13px; line-height: 1.65;
   color: var(--text);
 }
+/* md WYSIWYG 编辑态（Milkdown Crepe）：wrapper 即滚动容器（Crepe 注入的 .milkdown 自身不滚动，
+   大纲跳转/高亮以它为参照）；排版对齐 .wf-kbview__preview，并覆盖 Crepe 默认宽边距/白底贴合面板主题 */
+.wf-kbview__mdedit {
+  position: relative; /* heading offsetTop 相对本容器计算（同 .wf-kbview__preview 的做法） */
+  flex: 1 1 auto; min-height: 120px;
+  padding: 10px 12px; overflow: auto;
+  font-size: 13px; line-height: 1.65;
+  color: var(--text);
+}
+.wf-kbview__mdedit .milkdown {
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+/* Crepe 默认 .ProseMirror 留 60/120px 页边距（桌面排版），面板内收紧为 0 */
+.wf-kbview__mdedit .milkdown .ProseMirror {
+  padding: 0;
+  font-size: inherit;
+  line-height: 1.65;
+}
 .wf-kbview__preview .chat-md:empty::after {
   content: "（空文件）";
   color: var(--muted); font-size: 12px;
@@ -4379,79 +4400,85 @@ body.kb-resizing {
   width: 100%; height: 100%; min-height: 120px;
   border: none; display: block;
 }
-/* md 大纲导轨：预览/分栏预览区右缘竖轨。滚动容器是 .wf-kbview__preview 本身，
-   导轨若放进去会随内容滚走，故包一层 position: relative 的宿主，导轨作为
-   滚动容器的兄弟元素贴在 pane 视口右缘（z 高于正文） */
+/* md 大纲列：布局内常驻第三列（文件树 | 大纲 | 编辑器），折叠为 16px 竖条；
+   滚动容器是 .wf-kbview__preview 本身（分栏编辑时源码/预览为兄弟节点） */
 .wf-kbview__preview { position: relative; } /* heading offsetTop 相对 pane 计算 */
-.wf-kbview__previewhost {
-  position: relative;
-  display: flex; flex-direction: column;
-  flex: 1 1 auto; min-height: 120px; min-width: 0;
+.wf-kbview__splitedit .wf-kbview__preview {
+  flex: 1 1 50%;
+  min-height: 0;
 }
-.wf-kbview__previewhost .wf-kbview__preview {
-  flex: 1 1 auto; min-height: 0;
+/* 展开态：180px 大纲列（顶栏「大纲」+ 折叠按钮 + 层级内缩标签列表） */
+.wf-kbview__toc-col {
+  flex: 0 0 180px;
+  min-width: 0; /* 标签 nowrap 长文会把 min-content 撑宽（实测 295px），min-width:0 钳回 180px，标签靠 ellipsis 截断 */
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
 }
-.wf-kbview__splitedit .wf-kbview__previewhost {
-  flex: 1 1 50%; min-height: 0;
-}
-.wf-kbview__toc {
-  position: absolute;
-  top: 8px; right: 4px; bottom: 8px;
-  width: 12px;
-  z-index: 3;
-  pointer-events: none; /* 仅 rail / panel 自身响应指针 */
-}
-.wf-kbview__toc-rail {
-  position: absolute;
-  inset: 0;
-  display: flex; flex-direction: column;
-  align-items: flex-end; row-gap: 4px;
-  overflow: visible; /* 深层级圆点向左（内容侧）内缩，允许溢出 12px 竖条 */
-  pointer-events: auto;
-  opacity: 0; /* 默认不常驻圆点；仅鼠标进入预览区右缘触发区（is-open）时显示 */
-  transition: opacity 0.15s ease;
-}
-.wf-kbview__toc.is-open .wf-kbview__toc-rail { opacity: 1; }
-.wf-kbview__toc:not(.is-open) .wf-kbview__toc-rail { pointer-events: none; }
-/* 圆点：4px 常态 / 6px 高亮；--toc-d 为组件内联给出的缩进量（相对最浅层级），
-   右锚定（align-items: flex-end）下靠 margin-right 向左（内容侧）内缩；
-   高亮 6px 时减 1px 保持与 4px 圆点同心 */
-.wf-kbview__toc-dot {
-  position: relative;
+.wf-kbview__toc-col-head {
   flex: 0 0 auto;
-  width: 4px; height: 4px;
-  margin: 0 var(--toc-d, 4px) 0 0;
-  border: 0; padding: 0;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--text) 35%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  padding: 0 6px;
+  box-sizing: border-box;
+}
+.wf-kbview__toc-col-title {
+  font-size: 11px;
+  color: var(--muted);
+}
+.wf-kbview__toc-col-toggle {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  border: 0;
+  padding: 2px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.wf-kbview__toc-col-toggle:hover {
+  color: var(--text);
+  background: var(--entry-bg);
+}
+.wf-kbview__toc-col-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px;
+}
+/* 折叠态：16px 竖条（chevron 展开按钮 + 竖排「大纲」文字提示，点击展开） */
+.wf-kbview__toc-col-rail {
+  flex: 0 0 16px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  row-gap: 8px;
+  padding: 6px 0;
+  box-sizing: border-box;
   cursor: pointer;
   transition: background 0.15s ease;
 }
-.wf-kbview__toc-dot.is-active {
-  width: 6px; height: 6px;
-  margin-right: calc(var(--toc-d, 4px) - 1px);
-  background: var(--accent);
+.wf-kbview__toc-col-rail:hover {
+  background: var(--entry-bg);
 }
-.wf-kbview__toc-panel {
-  position: absolute;
-  top: 0; right: 16px; bottom: 0;
-  width: 0; opacity: 0;
-  overflow: hidden;
-  border-radius: 8px;
-  pointer-events: none;
-  transition: width 0.15s ease, opacity 0.15s ease;
+.wf-kbview__toc-col-rail-icon {
+  color: var(--muted);
 }
-.wf-kbview__toc.is-open .wf-kbview__toc-panel {
-  width: 180px; opacity: 1;
-  overflow: hidden auto;
-  background: var(--panel);
-  border: 1px solid var(--border);
-  pointer-events: auto;
+.wf-kbview__toc-col-rail-label {
+  writing-mode: vertical-rl;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  color: var(--muted);
 }
-.wf-kbview__toc-labels {
-  width: 178px; padding: 4px;
-  box-sizing: border-box;
-}
+/* 大纲标签项：--toc-d 为组件内联给出的缩进量（相对最浅层级，4/14/24/34 阶梯） */
 .wf-kbview__toc-item {
   display: block; width: 100%;
   border: 0; background: transparent;
@@ -4469,11 +4496,15 @@ body.kb-resizing {
   color: var(--text);
 }
 .wf-kbview__toc-item.is-active { color: var(--accent); }
+/* 状态栏：左侧操作键（展开大纲 / 查看源码，.wf-btn--sm）+ 右侧保存状态提示 */
 .wf-kbview__editor-foot {
   flex: 0 0 auto; padding: 4px 8px;
+  display: flex; align-items: center; gap: 8px;
   border-top: 1px solid var(--border);
   font-size: 11px; color: var(--muted);
 }
+.wf-kbview__editor-foot .wf-btn--sm { flex: 0 0 auto; }
+.wf-kbview__editor-foot > span { margin-left: auto; }
 .wf-kbview__editor-foot .is-ok { color: var(--color-accent); }
 .wf-kbview__editor-foot .is-dirty { color: var(--warn, #d29922); }
 .wf-kbview__editor-foot .is-err { color: var(--color-danger); }

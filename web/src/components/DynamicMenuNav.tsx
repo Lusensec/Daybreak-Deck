@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useLocation } from "react-router";
 import { Pencil, Plus, Trash2, Eye, PanelLeft, Star, FolderOpen, Info, Copy, X, RefreshCw } from "lucide-react";
 import { useMenuStore } from "../features/menu/store";
@@ -631,6 +632,8 @@ function BrowserTabsRow({ rowRef, tabs }: {
   const navigate = useNavigate();
   const loc = useLocation();
   const route = parseBrowserRoute(loc.pathname);
+  /** 标签右键菜单（关闭/关闭左侧/关闭其他/关闭右侧/全部关闭）：记录坐标 + 目标标签 id */
+  const [tabCtx, setTabCtx] = useState<CtxState | null>(null);
 
   function openTab(tab: BrowserTab) {
     useBrowserStore.getState().setActive(tab.id);
@@ -646,6 +649,10 @@ function BrowserTabsRow({ rowRef, tabs }: {
     const wasActive = tab.menu === route.menu && tab.name === route.name;
     const st = useBrowserStore.getState();
     const r = st.closeTab(tab.id);
+    // 直接释放原生宿主：关闭最后一个标签时会同步 navigate 离开浏览器页，
+    // BrowserPage 随即卸载、其卸载前 effect 来不及对已移除的 tab 发 browser.close，
+    // 宿主会留在后端隐藏存活（页面继续后台运行并占用内存）。这里显式关闭，幂等。
+    void sendCommand("browser.close", { tab_id: tab.id }).catch(() => {});
     // 关闭后已无非首页标签 → 返回打开浏览器前的来源页（首页标签保留）
     const remainingToolTabs = useBrowserStore.getState().tabs.filter((t) => t.id !== BROWSER_HOME_ID).length;
     if (remainingToolTabs === 0 && wasActive) {
@@ -657,6 +664,60 @@ function BrowserTabsRow({ rowRef, tabs }: {
     // closeTab 已把激活态切到 nextId（后一个优先，否则前一个）→ 路由跟过去
     const next = useBrowserStore.getState().tabs.find((t) => t.id === r.nextId);
     if (next) navigate(browserTabPath(next));
+  }
+
+  /** 批量关闭（右键菜单）：逐标签释放子窗口/原生宿主后一次性关；路由兜底沿用 closeTab 规则——
+   *  仅当当前路由标签在关闭集合内才跳转：非首页标签全关光 → 回来源页，否则跟到新激活标签 */
+  function closeManyTabs(closingIds: string[]) {
+    for (const id of closingIds) {
+      closeFloat(`browser::${id}`);
+      void sendCommand("browser.close", { tab_id: id }).catch(() => {});
+    }
+    const st = useBrowserStore.getState();
+    st.closeMany(closingIds);
+    const after = useBrowserStore.getState();
+    // 当前路由标签（按 menu/name 比对；「关闭左侧/其他」可能连它一起关 → 必须兜底）
+    const routeTab = st.tabs.find((t) => t.menu === route.menu && t.name === route.name);
+    // 路由标签没被关（如「关闭右侧」且右键标签在激活标签右边）→ 当前路由仍然有效，不跳
+    if (!routeTab || !closingIds.includes(routeTab.id)) return;
+    const remainingToolTabs = after.tabs.filter((t) => t.id !== BROWSER_HOME_ID);
+    if (remainingToolTabs.length === 0) {
+      restoreToolCanvasState(after.returnTo);
+      navigate(after.returnTo || "/");
+      return;
+    }
+    // closeMany 已把激活态切到新标签 → 路由跟过去（路由标签刚被关，必然失配，必须跳）
+    const next = after.tabs.find((t) => t.id === after.activeId);
+    if (next) navigate(browserTabPath(next));
+  }
+
+  /** 标签右键菜单项：可关对象 = 非首页标签；各项按目标标签位置实时计算，无可关对象时置灰 */
+  function browserTabCtxItems(id: string): CtxItem[] {
+    const isHome = id === BROWSER_HOME_ID;
+    const toolTabs = tabs.filter((t) => t.id !== BROWSER_HOME_ID);
+    const idx = tabs.findIndex((t) => t.id === id);
+    const leftClosable = idx > 0 ? tabs.slice(0, idx).filter((t) => t.id !== BROWSER_HOME_ID).length : 0;
+    const rightClosable = idx >= 0 ? tabs.slice(idx + 1).filter((t) => t.id !== BROWSER_HOME_ID).length : 0;
+    // 「关闭其他」关除目标外的全部非首页标签（目标本身是首页 → 关全部非首页标签）
+    const othersClosable = isHome ? toolTabs.length : toolTabs.length - 1;
+    function closingFor(action: "left" | "right" | "others" | "all"): string[] {
+      if (action === "all") return toolTabs.map((t) => t.id);
+      if (action === "others") {
+        return tabs.filter((t) => t.id !== BROWSER_HOME_ID && t.id !== id).map((t) => t.id);
+      }
+      // left = 目标之前（不含目标），right = 目标之后；首页恒定在首位，跳过即可
+      const lo = action === "left" ? 0 : idx + 1;
+      const hi = action === "left" ? idx : tabs.length;
+      return tabs.slice(lo, hi).filter((t) => t.id !== BROWSER_HOME_ID).map((t) => t.id);
+    }
+    return [
+      { label: "关闭", icon: "trash", disabled: isHome, run: () => { const t = tabs.find((x) => x.id === id); if (t) closeTab(t); } },
+      { label: "", sep: true },
+      { label: "关闭左侧", icon: "panel-left", disabled: leftClosable === 0, run: () => { const c = closingFor("left"); if (c.length) closeManyTabs(c); } },
+      { label: "关闭其他", icon: "trash", disabled: othersClosable === 0, run: () => { const c = closingFor("others"); if (c.length) closeManyTabs(c); } },
+      { label: "关闭右侧", icon: "panel-left", disabled: rightClosable === 0, run: () => { const c = closingFor("right"); if (c.length) closeManyTabs(c); } },
+      { label: "全部关闭", icon: "trash", disabled: toolTabs.length === 0, run: () => { const c = closingFor("all"); if (c.length) closeManyTabs(c); } },
+    ];
   }
 
   return (
@@ -680,22 +741,33 @@ function BrowserTabsRow({ rowRef, tabs }: {
             barRef={rowRef}
             onOpen={() => openTab(tab)}
             onClose={() => closeTab(tab)}
+            onCtx={(x, y) => setTabCtx({ x, y, target: { kind: "tab", name: tab.id } })}
           />
         );
       })}
+      {tabCtx ? createPortal(
+        <CtxMenu
+          state={tabCtx}
+          items={browserTabCtxItems(tabCtx.target.name)}
+          onClose={() => setTabCtx(null)}
+        />,
+        document.body,
+      ) : null}
     </div>
   );
 }
 
 /** 浏览器标签（v2.3.2）：点击切换；拖出标签栏 → 独立子窗口（窗口内嵌原生 WebView2 显示该网页）。
- *  pinned：固定在首位的首页标签 —— 不可拖动脱离、不可关闭。 */
-function BrowserTabButton({ tab, active, pinned, barRef, onOpen, onClose }: {
+ *  pinned：固定在首位的首页标签 —— 不可拖动脱离、不可关闭（右键菜单项置灰）。
+ *  onCtx：标签右键 → 「关闭/关闭左侧/关闭其他/关闭右侧/全部关闭」批量菜单 */
+function BrowserTabButton({ tab, active, pinned, barRef, onOpen, onClose, onCtx }: {
   tab: BrowserTab;
   active: boolean;
   pinned?: boolean;
   barRef: React.RefObject<HTMLElement | null>;
   onOpen: () => void;
   onClose: () => void;
+  onCtx: (x: number, y: number) => void;
 }) {
   const key = `browser::${tab.id}`;
   // Hook 必须无条件调用；pinned 标签恒为非脱离态
@@ -729,6 +801,11 @@ function BrowserTabButton({ tab, active, pinned, barRef, onOpen, onClose }: {
         (detached ? " browser-tab--detached" : "") +
         (pinned ? " browser-tab--pinned" : "")
       }
+      onContextMenu={(e) => {
+        // 标签右键（pinned 也允许弹菜单，仅菜单项置灰）
+        e.preventDefault();
+        onCtx(e.clientX, e.clientY);
+      }}
     >
       <button
         className={"nav-bar-row__btn" + (active ? " active" : "") + (hoverMe ? " drop-target" : "")}

@@ -148,17 +148,25 @@ def _float_tab_id(key: str) -> str:
     return f"float::{key}"
 
 
-def _dispose_browser(key: str) -> None:
+def _dispose_browser(key: str, destroy: bool = False) -> None:
     """浮动窗口关闭/重建时处理其中的原生浏览器宿主。
 
-    浏览器标签：把同一个 WebView2 控件重挂回主窗口并隐藏（不销毁页面）；
+    浏览器标签：
+      - destroy=False（程序化收回/还原到主窗口）：把同一个 WebView2 控件重挂回主窗口并隐藏，
+        保留页面状态（主窗口点击「已脱离」占位还原时页面不丢）；
+      - destroy=True（用户点浮窗标题栏 × / OS 关闭窗口）：直接销毁宿主，页面停止运行并释放
+        渲染进程内存，不再后台存活。
     其它 kind 本就没有宿主，按旧逻辑兜底释放。
     """
     try:
         from . import native_browser as _nb
 
         if str(key).startswith("browser::"):
-            _nb.reattach_to_main(_float_tab_id(key))
+            tab_id = _float_tab_id(key)
+            if destroy:
+                _nb.close(tab_id)
+            else:
+                _nb.reattach_to_main(tab_id)
         else:
             _nb.close(_float_tab_id(key))
     except Exception as e:
@@ -214,7 +222,7 @@ def _closed_cb(key: str, win) -> None:
             _HANDOFFS.pop(key, None)
         else:
             return
-    _dispose_browser(key)
+    _dispose_browser(key, destroy=True)
     _emit("float.closed", {"key": key})
 
 
@@ -346,18 +354,20 @@ def get_rect(key: str) -> dict:
 
 def _destroy_and_notify(key: str, rec: dict) -> None:
     """销毁窗口并确保主窗口收到 float.closed（closed 回调异步，这里做幂等兜底）。"""
-    _dispose_browser(key)
-    try:
-        rec["window"].destroy()
-    except Exception as e:
-        print(f"[bridge] 浮动窗口关闭失败（忽略）：{e}")
-    # window.events.closed 的回调通常在 destroy 期间/之后另起线程执行；若它没赶上，
-    # 这里补一次「移除 + 广播」，回调随后再跑时会因记录已不存在而自动跳过（不重复广播）。
+    # 程序化收回：浏览器宿主重挂回主窗口保留页面（destroy=False），
+    # 与用户点标题栏 × 走 _closed_cb 的销毁语义（destroy=True）区分开。
+    _dispose_browser(key, destroy=False)
+    # 先移除记录再 destroy：destroy 期间触发的 events.closed 回调会因记录已不存在而跳过，
+    # 避免它把程序化收回误判为「用户关窗」而销毁刚重挂回主窗口的宿主。
     with _LOCK:
         still = _FLOATS.get(key)
         if still is rec:
             _FLOATS.pop(key, None)
             _HANDOFFS.pop(key, None)
+    try:
+        rec["window"].destroy()
+    except Exception as e:
+        print(f"[bridge] 浮动窗口关闭失败（忽略）：{e}")
     if still is rec:
         _emit("float.closed", {"key": key})
 

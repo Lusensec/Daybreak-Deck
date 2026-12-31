@@ -1,8 +1,9 @@
-"""画布 Agent：可生成结构化修改建议，由用户确认后应用。
+"""画布执行语义层：草稿会话状态机 + 画布工具执行器 + 建议单应用/撤销。
 
-设计原则：
+画布 LLM 聊天已退役（统一到 agent_chat_service 全局 Agent 对话，canvas: 工具族
+经 agent_service.run_agent 通用循环驱动），本模块只保留执行语义：
   - Agent 只修改会话内的草稿，不直接写磁盘；
-  - finish_proposal 生成建议单，前端展示差异并由用户点击应用；
+  - finish_proposal 生成建议单，用户确认（或 auto 模式自动）应用；
   - 应用时带 revision 乐观并发校验，写入前自动保存快照，支持撤销；
   - 所有工具只暴露画布结构操作，不允许读写任意文件或执行命令。
 """
@@ -11,62 +12,25 @@ from __future__ import annotations
 import copy
 import json
 import re
-import threading
 import time
 import uuid
 
 from . import (knowledge_service, llm_service, node_schema, skill_service,
-               upload_service, workflow_chat_service, workflow_service)
+               workflow_chat_service, workflow_service)
 # 画布浏览器页面只读：browser_automation 依赖 native_browser（pythonnet/WebView2），
 # 仅在实际调用时延迟导入，避免非 Windows 环境或无 UI 线程时影响服务导入
 
-_MAX_STEPS = 12
 _MAX_NODES = 200
 _MAX_EDGES = 400
 _MAX_VARIABLES = 100
-_MAX_HISTORY = 16
-_SESSION_TTL = 2 * 60 * 60
-_MAX_SESSIONS = 200
-_TOTAL_TIMEOUT = 180.0
-_CALL_TIMEOUT = 90.0
-_MAX_ATTACHMENTS = 4
 _MAX_SKILL_CONTENT = 12000
 # get_canvas_page 各视图的截断上限（html 视图默认更宽，便于定位整段源码）
 _CANVAS_PAGE_MAX_CHARS = 4000
 _CANVAS_PAGE_HTML_MAX_CHARS = 8000
 
-# 画布 Agent 附件白名单：图片 / 文本 / PDF / Office；音频、视频、可执行文件一律拒绝
-_ATTACHMENT_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
-_ATTACHMENT_TEXT_EXTS = frozenset({".txt", ".md", ".json", ".csv", ".yaml", ".yml", ".log"})
-_ATTACHMENT_DOC_EXTS = frozenset({
-    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-})
-_ATTACHMENT_EXTS = _ATTACHMENT_IMAGE_EXTS | _ATTACHMENT_TEXT_EXTS | _ATTACHMENT_DOC_EXTS
-
 WorkflowChatError = workflow_chat_service.WorkflowChatError
 
 _SESSIONS: dict[str, dict] = {}
-
-# in-flight conversation registry: request_id -> {"cancel_event", "workflow_id"};
-# the frontend Stop button triggers cancellation via workflow.agent.cancel,
-# and the canvas Agent terminates between rounds / during model stream reads
-_inflight_lock = threading.Lock()
-_inflight: dict[str, dict] = {}
-
-
-def cancel(request_id: str, workflow_id: str = "") -> dict:
-    # stop an in-flight canvas Agent conversation; return CHAT_CANCEL_NOT_FOUND if it does not exist or has already ended
-    rid = str(request_id or "").strip()
-    if not rid:
-        raise WorkflowChatError("CHAT_CANCEL_NOT_FOUND", "request does not exist or has already ended")
-    with _inflight_lock:
-        item = _inflight.get(rid)
-        if item is None:
-            raise WorkflowChatError("CHAT_CANCEL_NOT_FOUND", "request does not exist or has already ended")
-        if workflow_id and item.get("workflow_id") != workflow_id:
-            raise WorkflowChatError("CHAT_CANCEL_MISMATCH", "request does not match the current conversation")
-        item["cancel_event"].set()
-    return {"ok": True, "request_id": rid}
 
 
 _VARIABLE_NAME_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]*$")
@@ -76,17 +40,6 @@ _VALID_VAR_TYPES = {"string", "number", "boolean", "array", "object"}
 # ---------------------------------------------------------------- 会话管理
 def _now() -> float:
     return time.time()
-
-
-def _prune_sessions() -> None:
-    cutoff = _now() - _SESSION_TTL
-    for key, session in list(_SESSIONS.items()):
-        if float(session.get("updated_at") or 0) < cutoff:
-            _SESSIONS.pop(key, None)
-    if len(_SESSIONS) > _MAX_SESSIONS:
-        oldest = sorted(_SESSIONS.items(), key=lambda kv: float(kv[1].get("updated_at") or 0))
-        for key, _ in oldest[: len(_SESSIONS) - _MAX_SESSIONS]:
-            _SESSIONS.pop(key, None)
 
 
 def _session_key(workflow_id: str, session_id: str) -> str:
@@ -231,48 +184,6 @@ def _load_knowledge_items(ids: list) -> tuple[list, list]:
         "description": str(known[base_id].get("description") or ""),
     } for base_id in ids]
     return items, paths
-
-
-# ---------------------------------------------------------------- 附件校验
-def _attachment_type(path) -> str:
-    suffix = path.suffix.lower()
-    if suffix in _ATTACHMENT_IMAGE_EXTS:
-        return "image"
-    if suffix in _ATTACHMENT_TEXT_EXTS:
-        return "text"
-    return "file"
-
-
-def _prepare_attachments(raw) -> list:
-    """校验本轮附件：最多 4 个，必须位于 data/uploads/agent 且类型在白名单内。"""
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise WorkflowChatError("CHAT_ATTACHMENT_INVALID", "attachments 必须是数组")
-    if not raw:
-        return []
-    if len(raw) > _MAX_ATTACHMENTS:
-        raise WorkflowChatError("CHAT_ATTACHMENT_INVALID", f"附件最多 {_MAX_ATTACHMENTS} 个")
-    safe: list = []
-    for item in raw:
-        if not isinstance(item, dict):
-            raise WorkflowChatError("CHAT_ATTACHMENT_INVALID", "附件格式无效")
-        value = str(item.get("value") or "").strip()
-        if not value:
-            raise WorkflowChatError("CHAT_ATTACHMENT_INVALID", "附件缺少文件路径")
-        try:
-            path = upload_service.resolve_upload_path(value)
-        except upload_service.UploadError as e:
-            raise WorkflowChatError(
-                "CHAT_ATTACHMENT_INVALID", e.message or "附件路径无效") from None
-        if path.suffix.lower() not in _ATTACHMENT_EXTS:
-            raise WorkflowChatError("CHAT_ATTACHMENT_INVALID", f"不支持的附件类型：{path.name}")
-        safe.append({
-            "name": str(item.get("name") or "").strip() or path.name,
-            "type": str(item.get("type") or "").strip() or _attachment_type(path),
-            "value": str(path),
-        })
-    return safe
 
 
 # ---------------------------------------------------------------- 草稿操作
@@ -1019,20 +930,6 @@ TOOLS = [
 ]
 
 
-_SKILL_LOAD_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "skill_load",
-        "description": "读取已启用技能的完整指令正文，并返回随技能附带的文件列表。",
-        "parameters": {
-            "type": "object",
-            "properties": {"id": {"type": "string", "description": "技能 ID"}},
-            "required": ["id"],
-        },
-    },
-}
-
-
 # 只读模式保留的基础工具；写工具与 finish_proposal 一律不暴露、也不允许执行
 _READ_ONLY_TOOL_NAMES = frozenset({
     "get_workflow", "get_node_schema", "validate_draft", "get_canvas_page",
@@ -1043,23 +940,122 @@ _WRITE_TOOL_NAMES = frozenset({
 })
 _READ_ONLY_FORBIDDEN_NAMES = _WRITE_TOOL_NAMES | {"finish_proposal"}
 
+# 画布工具族：供全局 Agent 绑定路径（agent_service.run_agent 通用循环）使用。
+# CANVAS_TOOL_NAMES 与 TOOLS 一一对应；只读模式保留的读工具对齐旧裁剪语义。
+CANVAS_TOOL_NAMES = [
+    "get_workflow", "get_node_schema", "add_node", "update_node", "delete_node",
+    "connect_nodes", "disconnect_nodes", "set_variables", "auto_layout",
+    "validate_draft", "finish_proposal", "get_canvas_page",
+]
+CANVAS_READONLY_TOOLS = frozenset(_READ_ONLY_TOOL_NAMES)
 
-def _build_tools(options: dict, knowledge_tool: dict | None) -> list:
-    """基础画布工具 + 按会话选项追加技能/知识库工具。"""
-    mode = str((options or {}).get("mode") or "manual")
+
+def canvas_tool_entry(name: str) -> dict:
+    """画布工具在通用 Agent 循环中的条目：{name, schema, kind, canvas}。
+
+    schema 直接复用 TOOLS 里的 OpenAI function 定义（深拷贝，避免外部改动）。"""
+    key = str(name or "").strip()
+    if key not in CANVAS_TOOL_NAMES:
+        raise WorkflowChatError("CANVAS_TOOL_UNKNOWN", f"未知画布工具：{key}")
+    schema = next(item for item in TOOLS
+                  if str((item.get("function") or {}).get("name") or "") == key)
+    return {
+        "name": key,
+        "schema": copy.deepcopy(schema),
+        "kind": "canvas",
+        "canvas": key,
+    }
+
+
+def execute_canvas_tool(tool_name: str, canvas_session: dict, args: dict) -> dict:
+    """通用 Agent 循环执行一次画布工具：定位画布会话后复用执行器 _execute_tool。
+
+    异常收敛方式为结构化结果（作为 observation 回给模型，不中断会话，不抛异常）。"""
+    session_id = str((canvas_session or {}).get("session_id") or "").strip()
+    workflow_id = str((canvas_session or {}).get("workflow_id") or "").strip()
+    agent_id = str((canvas_session or {}).get("agent_id") or "").strip()
+    if not workflow_id or not session_id:
+        # 会话带 agent 绑定信息但缺工作流：该 Agent 未绑定工作流（绑定被解绑或已删除）
+        if agent_id:
+            return {"ok": False, "error": "该 Agent 未绑定工作流，请先在 Agent 设置中绑定工作流"}
+        return {"ok": False, "error": "画布会话未初始化"}
+    session = _SESSIONS.get(_session_key(workflow_id, session_id))
+    if session is None:
+        return {"ok": False, "error": "画布会话不存在，请重新开始对话"}
+    name = str(tool_name or "").strip()
+    mode = str((session.get("options") or {}).get("mode") or "manual")
+    # 双保险：只读模式拒绝写工具（与工具清单裁剪互补，模型绕过清单也改不了画布）
+    if mode == "read" and name in _READ_ONLY_FORBIDDEN_NAMES:
+        return {"ok": False, "error": "只读模式不可修改画布"}
+    if not isinstance(args, dict):
+        args = {}
+    try:
+        return _execute_tool(name, args, session)
+    except WorkflowChatError as e:
+        return {"ok": False, "error": e.message or e.code, "code": e.code}
+    except workflow_service.WorkflowError as e:
+        return {"ok": False, "error": e.message or e.code, "code": e.code}
+    except Exception as e:  # noqa: BLE001 —— 工具失败反馈给模型，不中断整个会话
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+
+def draft_view(workflow_id: str) -> dict:
+    """当前工作流 draft 会话的建议单与撤销可用性（workflow.agent.draft RPC）。
+
+    反查绑定该工作流的 Agent（list_agents 顺序：更新时间倒序，多绑定时取第一个），
+    画布 draft 会话键 = agent_<aid>；未绑定 Agent 时返回空 proposal。"""
+    wid = str(workflow_id or "").strip()
+    if not wid:
+        raise WorkflowChatError("CHAT_WORKFLOW_REQUIRED", "缺少工作流 ID")
+    try:
+        workflow_service.get_workflow(wid)
+    except workflow_service.WorkflowError as e:
+        raise WorkflowChatError(e.code or "WORKFLOW_NOT_FOUND", e.message) from None
+
+    from . import agent_profile_service
+    agent_id = ""
+    for item in agent_profile_service.list_agents():
+        if str(item.get("workflow_id") or "") == wid:
+            agent_id = str(item.get("id") or "")
+            break
+
+    out = {"ok": True, "workflow_id": wid, "agent_id": agent_id,
+           "session_id": "", "proposal": None, "can_undo": False}
+    if agent_id:
+        out["session_id"] = f"agent_{agent_id}"
+        session = _get_session(wid, out["session_id"])
+        proposal = (session or {}).get("proposal")
+        # 已应用 / 已撤销的旧建议不再回传，前端据此展示建议卡与撤销按钮
+        if isinstance(proposal, dict) and not (proposal.get("applied") or proposal.get("undone")):
+            out["proposal"] = _public_proposal(proposal)
+    try:
+        out["can_undo"] = bool(workflow_service.latest_snapshot_id(wid))
+    except workflow_service.WorkflowError:
+        out["can_undo"] = False
+    return out
+
+
+def canvas_preamble(mode: str) -> str:
+    """绑定全局 Agent 时的强制画布纪律（3 行以内，不进技能，安全保险丝）。"""
+    mode = str(mode or "manual")
     if mode == "read":
-        # 只读模式：仅保留读取/校验类基础工具，技能与知识库本身只读，继续保留
-        tools = [
-            item for item in TOOLS
-            if str((item.get("function") or {}).get("name") or "") in _READ_ONLY_TOOL_NAMES
-        ]
-    else:
-        tools = list(TOOLS)
-    if options.get("skills"):
-        tools.append(_SKILL_LOAD_TOOL)
-    if knowledge_tool:
-        tools.append(knowledge_tool)
-    return tools
+        return "\n".join([
+            "你在 Daybreak Deck 工作流画布中，当前为只读模式：只读分析，不得调用写工具。",
+            "节点类型与字段只能使用 get_node_schema 中真实存在的，不要虚构。",
+            "需要修改时只用文字给出具体建议，不要声称已修改画布。",
+        ])
+    if mode == "auto":
+        return "\n".join([
+            "你在 Daybreak Deck 工作流画布中：所有修改只落在会话草稿上。",
+            "调用 finish_proposal 校验通过前不要声称已完成修改；"
+            "auto 模式校验通过后系统自动应用并创建快照。",
+            "节点类型与字段只能使用 get_node_schema 中真实存在的，不要虚构。",
+        ])
+    return "\n".join([
+        "你在 Daybreak Deck 工作流画布中：所有修改只落在会话草稿上。",
+        "调用 finish_proposal 校验通过前不要声称已完成修改；manual 模式由用户点击应用生效。",
+        "节点类型与字段只能使用 get_node_schema 中真实存在的，不要虚构。",
+    ])
 
 
 def _execute_tool(name: str, args: dict, session: dict) -> dict:
@@ -1167,117 +1163,20 @@ def _finish_proposal(session: dict, args: dict) -> dict:
     }
 
 
-def _options_prompt(skill_items: list, knowledge_items: list) -> str:
-    """把本会话启用的技能/知识库写进系统提示，并提示按需加载。"""
-    blocks: list = []
-    if skill_items:
-        lines = ["已启用技能（需要完整指令时调用 skill_load，参数 id）："]
-        for item in skill_items:
-            desc = str(item.get("description") or "").strip()
-            lines.append(f"- {item.get('name')}（{item.get('id')}）" + (f"：{desc}" if desc else ""))
-        blocks.append("\n".join(lines))
-    if knowledge_items:
-        lines = ["已启用知识库（需要资料时调用 knowledge_search，只检索这些知识库）："]
-        for item in knowledge_items:
-            desc = str(item.get("description") or "").strip()
-            lines.append(f"- {item.get('name')}" + (f"：{desc}" if desc else ""))
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks)
+def _open_chat_session(workflow_id: str, session_id: str,
+                       incoming_options: dict) -> dict:
+    """画布 draft 会话建立（全局 Agent 对话的画布语境路径使用）：
 
-
-def _system_prompt(draft: dict, workflow_name: str, options: dict | None = None,
-                   skill_items: list | None = None,
-                   knowledge_items: list | None = None,
-                   workflow_id: str = "") -> str:
-    context = workflow_chat_service.build_context(draft, str(draft.get("id") or ""))
-    extra = _options_prompt(skill_items or [], knowledge_items or [])
-    mode = str((options or {}).get("mode") or "manual")
-    # 画布浏览器状态每轮现读（不缓存进 session）；读取失败降级为「未打开」文案
-    canvas_line = _canvas_browser_status_line(str(workflow_id or ""))
-    if mode == "read":
-        head = (
-            "你是 Daybreak Deck 的画布 Agent，当前处于【只读模式】。"
-            "你只能读取和分析画布，不能增删改节点、连线或变量，也不能生成修改建议单。\n\n"
-            f"当前工作流：{workflow_name}\n\n"
-            "工作规则：\n"
-            "1. 先理解用户目标；需求不明确时只问一个最小澄清问题，不要编造业务信息。\n"
-            "2. 只能调用 get_workflow、get_node_schema、validate_draft 读取画布现状。\n"
-            "3. 如果需要修改，用文字给出具体的修改思路（节点类型、参数、连线方式），由用户自行操作。\n"
-            "4. 不要调用任何写工具，也不要声称已经修改画布或提交了建议。\n"
-            "5. 只能使用 schema 中真实存在的节点类型和字段，不要虚构插件、MCP、知识库或工具。\n"
-            "6. 回复用中文，保持简洁。\n\n"
-        )
-    elif mode == "auto":
-        head = (
-            "你是 Daybreak Deck 的画布 Agent，当前处于【自动执行模式】。"
-            "你可以直接在会话内的「草稿」上增删节点、修改参数、连线、设置变量和自动布局；"
-            "完成并校验通过后，系统会自动应用修改并创建快照，无需用户点击应用。\n\n"
-            f"当前工作流：{workflow_name}\n\n"
-            "工作规则：\n"
-            "1. 先理解用户目标；需求不明确时只问一个最小澄清问题，不要编造业务信息。\n"
-            "2. 需要修改时直接调用工具操作草稿；完成后再调用 finish_proposal 提交本次修改。\n"
-            "3. 只能使用 schema 中真实存在的节点类型和字段，不要虚构插件、MCP、知识库或工具。\n"
-            "4. 提交前尽量调用 validate_draft，把错误修到可以通过；校验失败时说明原因并建议用户确认后手动处理。\n"
-            "5. 校验通过后系统会自动应用修改并创建快照，可以直接说明已完成，不要声称必须用户点击应用。\n"
-            "6. 回复用中文，先说明改了什么，再说明结果或需要用户补充什么，保持简洁。\n\n"
-        )
-    else:
-        head = (
-            "你是 Daybreak Deck 的画布 Agent。你可以在会话内的「草稿」上增删节点、修改参数、"
-            "连线、设置变量和自动布局，但所有修改都只是建议，最终必须由用户点击应用才会写入工作流。\n\n"
-            f"当前工作流：{workflow_name}\n\n"
-            "工作规则：\n"
-            "1. 先理解用户目标；需求不明确时只问一个最小澄清问题，不要编造业务信息。\n"
-            "2. 需要修改时直接调用工具操作草稿；完成后再调用 finish_proposal 提交建议。\n"
-            "3. 只能使用 schema 中真实存在的节点类型和字段，不要虚构插件、MCP、知识库或工具。\n"
-            "4. 提交前尽量调用 validate_draft，把错误修到可以通过；确实无法补齐的配置要在回复里说明。\n"
-            "5. 不要声称已经修改画布；正确说法是「我整理了一份修改建议，请确认后应用」。\n"
-            "6. 回复用中文，先说明改了什么，再说明需要用户确认或补充什么，保持简洁。\n\n"
-        )
-    prompt = head + context
-    if extra:
-        prompt = f"{prompt}\n\n{extra}"
-    # 画布浏览器状态提示行：放在最末尾，不影响工作规则编号
-    return f"{prompt}\n{canvas_line}"
-
-
-def _merge_usage(total: dict, usage: dict) -> dict:
-    if not isinstance(usage, dict):
-        return total
-    for key, value in usage.items():
-        if isinstance(value, (int, float)):
-            total[key] = total.get(key, 0) + value
-    return total
-
-
-def agent_chat(workflow_id: str, message: str, session_id: str = "",
-               options: dict | None = None, attachments: list | None = None,
-               event_sink=None, request_id: str = "") -> dict:
+    画布读取、会话建立/草稿重建（磁盘 revision 变化时以最新画布为草稿）、
+    选项合并（含模式切换重置草稿语义）、技能与知识库加载。
+    返回 dict：workflow / session / merged / skill_items / knowledge_items /
+    knowledge_tool / draft_reset / session_id。"""
     wid = str(workflow_id or "").strip()
-    if not wid:
-        raise WorkflowChatError("CHAT_WORKFLOW_REQUIRED", "缺少工作流 ID")
-    text = str(message or "").strip()
-    if not text:
-        raise WorkflowChatError("CHAT_MESSAGE_EMPTY", "请输入消息")
-    # 单条消息字符上限按激活模型 max_input_tokens 动态推导（未配置时回退 8000），
-    # 避免写死 8000 与模型上下文能力（如 456704 tokens）脱钩
-    try:
-        _limit = llm_service.message_char_limit(llm_service.get_config().get("max_input_tokens"))
-    except Exception:  # noqa: BLE001 —— 配置读取失败按保守上限
-        _limit = 8000
-    if len(text) > _limit:
-        raise WorkflowChatError("CHAT_MESSAGE_TOO_LONG", f"消息过长（上限 {_limit} 字符）")
-
-    # 先校验用户输入，避免无效选项/附件在校验模型配置之后才暴露
-    incoming_options = _normalize_incoming_options(options)
-    safe_attachments = _prepare_attachments(attachments)
-
     try:
         workflow = workflow_service.get_workflow(wid)
     except workflow_service.WorkflowError as e:
         raise WorkflowChatError(e.code or "WORKFLOW_NOT_FOUND", e.message) from None
 
-    _prune_sessions()
     sid = str(session_id or "").strip() or uuid.uuid4().hex[:12]
     key = _session_key(wid, sid)
     session = _SESSIONS.get(key)
@@ -1290,7 +1189,6 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
             "base": copy.deepcopy(workflow),
             "draft": copy.deepcopy(workflow),
             "base_revision": int(workflow.get("revision") or 1),
-            "messages": session.get("messages", []) if session else [],
             "options": copy.deepcopy((session or {}).get("options") or _default_options()),
             "knowledge_paths": [],
             "proposal": None,
@@ -1321,222 +1219,17 @@ def agent_chat(workflow_id: str, message: str, session_id: str = "",
     session["knowledge_tool_name"] = str(
         ((knowledge_tool or {}).get("function") or {}).get("name") or "")
 
-    cfg = llm_service.get_config()
-    model = str(cfg.get("model") or "").strip()
-    base_url = str(cfg.get("base_url") or "").strip()
-    api_key = str(cfg.get("api_key") or "").strip()
-    if not model or not base_url or not api_key:
-        raise WorkflowChatError(
-            "CHAT_NO_MODEL",
-            "请先在设置 → AI 模型配置中填写模型、接口地址和 API Key",
-        )
-
-    system_prompt = _system_prompt(
-        session["draft"], session["workflow_name"], merged, skill_items,
-        knowledge_items, workflow_id=wid)
-    messages = [{"role": "system", "content": system_prompt}]
-    messages.extend(session.get("messages") or [])
-    user_content = llm_service.build_user_content(text, safe_attachments)
-    messages.append({"role": "user", "content": user_content})
-    tools = _build_tools(merged, knowledge_tool)
-
-    deadline = time.monotonic() + _TOTAL_TIMEOUT
-    steps = 0
-    usage: dict = {}
-    reply = ""
-    last_model = model
-    cancelled = False
-    all_text: list[str] = []   # full text increments of the whole body (not cleared; on cancellation, saved to disk as "stopped" based on this)
-    # cancel channel: register the in-flight request; the frontend Stop button sets the event via cancel()
-    rid = str(request_id or "").strip() or uuid.uuid4().hex
-    cancel_event = threading.Event()
-    with _inflight_lock:
-        _inflight[rid] = {"cancel_event": cancel_event, "workflow_id": wid}
-
-    def _emit(kind: str, **fields) -> None:
-        """把执行进度转发给前端（event_sink 在桥接侧做线程安全的 SSE 广播）。"""
-        if event_sink is None:
-            return
-        try:
-            event_sink(kind, fields)
-        except Exception:  # noqa: BLE001 —— 事件广播绝不影响 Agent 主流程
-            pass
-
-    def _preview(value, limit: int = 700) -> str:
-        """工具参数/结果摘要：JSON 化并截断，避免整份画布塞进 SSE 帧。"""
-        try:
-            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        except Exception:  # noqa: BLE001
-            text = str(value)
-        text = text or ""
-        return text if len(text) <= limit else text[:limit] + "…"
-
-    try:
-        while steps < _MAX_STEPS:
-            remaining = deadline - time.monotonic()
-            if remaining <= 1:
-                raise WorkflowChatError("CHAT_TIMEOUT", "画布 Agent 处理超时，请重试或缩小需求范围")
-            if cancel_event.is_set():
-                raise WorkflowChatError("CHAT_CANCELLED", "画布 Agent 已停止")
-            steps += 1
-            _emit("step", event="round_start", round=steps)
-            round_no = steps
-            response = llm_service.chat_completion_stream(
-                messages,
-                model=model,
-                base_url=base_url,
-                api_key=api_key,
-                temperature=0.2,
-                max_tokens=int(cfg.get("max_tokens") or 4096),
-                max_input_tokens=int(cfg.get("max_input_tokens") or 0),
-                reasoning_effort=merged["reasoning_effort"] or str(cfg.get("reasoning_effort") or ""),
-                protocol=str(cfg.get("protocol") or "chat_completions"),
-                tools=tools,
-                tool_choice="auto",
-                timeout=min(_CALL_TIMEOUT, remaining),
-                cancel_event=cancel_event,
-                on_delta=lambda chunk: (all_text.append(chunk), _emit("delta", round=round_no, text=chunk)),
-                on_reasoning=lambda chunk: _emit("reasoning", round=round_no, text=chunk),
-            )
-            usage = _merge_usage(usage, response.get("usage") or {})
-            last_model = str(response.get("model") or last_model)
-            content = str(response.get("content") or "")
-            calls = response.get("tool_calls") or []
-            if not calls:
-                reply = content.strip()
-                break
-
-            messages.append(response.get("message") or {"role": "assistant", "content": content})
-            for call in calls:
-                if not isinstance(call, dict):
-                    continue
-                fn = call.get("function") if isinstance(call.get("function"), dict) else {}
-                name = str(fn.get("name") or "")
-                raw_args = fn.get("arguments")
-                if isinstance(raw_args, str):
-                    try:
-                        args = json.loads(raw_args or "{}")
-                    except json.JSONDecodeError:
-                        args = {}
-                elif isinstance(raw_args, dict):
-                    args = raw_args
-                else:
-                    args = {}
-                if not isinstance(args, dict):
-                    args = {}
-                _emit("step", event="tool_start", round=round_no, name=name,
-                      args=_preview(args, 600))
-                try:
-                    result = _execute_tool(name, args, session)
-                except WorkflowChatError as e:
-                    result = {"ok": False, "error": e.message or e.code, "code": e.code}
-                except workflow_service.WorkflowError as e:
-                    result = {"ok": False, "error": e.message or e.code, "code": e.code}
-                except Exception as e:  # noqa: BLE001 —— 工具失败反馈给模型，不中断整个会话
-                    result = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-                tool_ok = bool(result.get("ok")) if isinstance(result, dict) else False
-                _emit("step", event="tool_end", round=round_no, name=name,
-                      error="" if tool_ok else str((result or {}).get("error") or ""),
-                      result=_preview(result, 600))
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": str(call.get("id") or ""),
-                    "name": name,
-                    "content": json.dumps(result, ensure_ascii=False),
-                })
-
-    except WorkflowChatError as e:
-        if e.code != "CHAT_CANCELLED":
-            raise
-        cancelled = True
-        response = {"content": "", "tool_calls": [], "model": model, "usage": {}}
-    except llm_service.LLMError as e:
-        if getattr(e, "code", "") != "LLM_CANCELLED":
-            raise
-        cancelled = True
-        response = {"content": "", "tool_calls": [], "model": model, "usage": {}}
-    finally:
-        with _inflight_lock:
-            _inflight.pop(rid, None)
-
-    if cancelled:
-        _emit("cancelled", reason="user")
-        partial = "".join(all_text).strip()
-        reply = f"{partial}\n\n（已停止）" if partial else "（已停止）"
-        proposal = None
-
-    proposal = session.get("proposal")
-    if merged["mode"] == "read":
-        # 只读模式：不生成、不返回任何建议单，也不触发自动 finish / 写盘
-        proposal = None
-        session["proposal"] = None
-    else:
-        # 已应用/已撤销的旧建议不再回传给前端，避免重复展示
-        if proposal and (proposal.get("applied") or proposal.get("undone")):
-            proposal = None
-        if not cancelled and not proposal:
-            diff = _diff(session["base"], session["draft"])
-            if diff["changes"]:
-                # 模型没有显式 finish_proposal，但草稿已有变化：仍然生成建议，避免修改丢失
-                _finish_proposal(session, {"summary": "根据对话生成的画布修改"})
-                proposal = session.get("proposal")
-        if proposal and int(session["base_revision"]) != int(workflow.get("revision") or 1):
-            proposal["stale"] = True
-            proposal["can_apply"] = False
-
-    # 自动执行：建议单可应用且未过期时直接复用 apply_proposal（快照 + 校验 + revision CAS）
-    auto_applied = False
-    saved_workflow = None
-    if (not cancelled and merged["mode"] == "auto" and proposal
-            and bool(proposal.get("can_apply")) and not proposal.get("stale")):
-        try:
-            applied = apply_proposal(
-                wid, sid, proposal["id"], int(proposal["base_revision"]))
-        except WorkflowChatError as e:
-            # 自动应用失败不写盘：把错误回传前端；冲突/过期时提示重新生成
-            proposal["auto_apply_error"] = e.message or e.code
-            if e.code in ("WORKFLOW_CONFLICT", "PROPOSAL_STALE"):
-                proposal["stale"] = True
-                proposal["can_apply"] = False
-        else:
-            proposal["auto_applied"] = True
-            auto_applied = True
-            saved_workflow = applied["workflow"]
-            note = "已自动应用本次修改，可在下方撤销。"
-            reply = f"{reply}\n\n{note}" if reply else note
-
-    if not reply:
-        reply = ("我整理了一份修改建议，请确认后应用。" if proposal
-                 else str(response.get("content") or "").strip() or "这次没有产生修改。")
-
-    session["updated_at"] = _now()
-    # 历史只存文本与附件名，不落 base64/完整附件内容
-    history_text = text
-    if safe_attachments:
-        names = ", ".join(item["name"] for item in safe_attachments)
-        history_text = f"{text}\n\n[附件：{names}]"
-    session["messages"] = (session.get("messages") or []) + [
-        {"role": "user", "content": history_text},
-        {"role": "assistant", "content": reply},
-    ]
-    session["messages"] = session["messages"][-_MAX_HISTORY:]
-
-    payload = {
-        "reply": reply,
+    return {
+        "workflow_id": wid,
+        "workflow": workflow,
         "session_id": sid,
-        "proposal": _public_proposal(proposal) if proposal else None,
-        "steps": steps,
-        "model": last_model,
-        "usage": usage,
-        "auto_applied": auto_applied,
+        "session": session,
+        "merged": merged,
+        "skill_items": skill_items,
+        "knowledge_items": knowledge_items,
+        "knowledge_tool": knowledge_tool,
         "draft_reset": draft_reset,
-        "cancelled": cancelled,
     }
-    if auto_applied and saved_workflow is not None:
-        # 只有自动应用成功才回传完整文档，前端据此刷新画布
-        payload["workflow"] = saved_workflow
-        payload["revision"] = int(saved_workflow.get("revision") or 1)
-    return payload
 
 
 def apply_proposal(workflow_id: str, session_id: str, proposal_id: str,

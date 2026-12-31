@@ -42,7 +42,6 @@ CALL_TIMEOUT_S = 600.0            # 单条命令兜底超时（前端另有自�
 # 否则桥接会先于前端切断，表现为对话跑到一半被中断
 COMMAND_TIMEOUTS = {
     "agent.chat": 3600.0,
-    "workflow.agent.chat": 3600.0,
 }
 SSE_HEARTBEAT_S = 15.0            # SSE 心跳（防中间层/浏览器判定空闲断连）
 
@@ -105,18 +104,20 @@ _FLOAT_DRAG_BOOTSTRAP = b"""<script>
       var started = false, inFlight = 0, pending = null;
       try { strip.setPointerCapture(e.pointerId); } catch (_) { /* legacy */ }
       function flush() {
-        if (!started || inFlight > 0) return;
+        if (!started || inFlight > 0 || !token) return;
         var p = pending; pending = null;
         if (!p) return;
         inFlight += 1;
         rpc("float.move", { key: key, x: Math.round(p.x - offX), y: Math.round(p.y - offY) })
           .then(function () { inFlight -= 1; if (pending) flush(); });
       }
+      ensureToken(function () { /* warm up token before drag starts */ });
       var onMove = function (ev) {
         latest = { x: ev.screenX, y: ev.screenY };
         if (!started) {
           if (Math.hypot(latest.x - sx, latest.y - sy) < 3) return;
           started = true;
+          pending = { x: latest.x, y: latest.y };
           ensureToken(function () {
             rpc("float.drag_begin", { key: key, sx: sx, sy: sy, ratio: cx / Math.max(1, window.innerWidth), title_h: cy })
               .then(function (m) {
@@ -148,8 +149,10 @@ _FLOAT_DRAG_BOOTSTRAP = b"""<script>
       window.addEventListener("pointercancel", onUp);
     }
     function mount() {
-      // React head rendered -> hand back to FloatShell's drag logic, drop the temp strip
-      if (document.querySelector(".float-shell__head")) {
+      // React head rendered AND FloatShell drag ready (fast RPC path wired) -> hand back
+      // and drop the temp strip. Waiting for the ready flag avoids a dead zone where the
+      // head exists but bridge SSE is not online yet (sendCommand would block on it).
+      if (document.querySelector(".float-shell__head") && window.__floatDragReady) {
         if (strip) { strip.remove(); strip = null; }
         return;
       }
@@ -176,9 +179,8 @@ UNTETHERED_COMMANDS = frozenset({
     "browser.attach_float", "browser.set_float_rect",
     # 工作流运行只启动后台线程并立即返回，不能占住串行锁
     "workflow.run", "workflow.cancel", "workflow.status",
-    # 画布 Agent 对话可能持续数十秒，不能阻塞菜单/工作流保存
-    "workflow.agent.chat",
-    # 全局 Agent 对话同理：长耗时模型调用不占全局串行锁
+    # 工作流画布 Agent 对话可能持续数十秒，不能阻塞菜单/工作流保存
+    # （画布语境现由 agent.chat 承载，见下行）
     "agent.chat",
     # 审批 RPC 必须能在 agent.chat 等待用户确认时立即执行
     "agent.chat.approve",

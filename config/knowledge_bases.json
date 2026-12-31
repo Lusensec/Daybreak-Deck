@@ -8,6 +8,15 @@
             "description": "11",
             "local": true,
             "folder_id": ""
+        },
+        {
+            "id": "canvas_knowledge",
+            "name": "画布节点选型导读",
+            "path": "D:/Tools/Python_Program/Daybreak-Deck/data/knowledge/canvas_knowledge",
+            "type": "folder",
+            "description": "按分类的 29 种节点选型导读（字段以 get_node_schema 为准）",
+            "folder_id": "",
+            "local": true
         }
     ]
 }

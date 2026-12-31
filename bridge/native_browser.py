@@ -182,14 +182,27 @@ def _devtools_enabled() -> bool:
         return False
 
 
-# 隐藏会话（工作流）后台运行：Chromium 默认会对隐藏/被遮挡页面降频，定时器与渲染
-# 回调被节流后，等待元素、轮询页面状态很容易误超时。这里统一关闭相关节流开关。
+# 隐藏会话（工作流 / Agent）后台运行：Chromium 默认会对隐藏/被遮挡页面降频，定时器与
+# 渲染回调被节流后，等待元素、轮询页面状态很容易误超时。这里关闭相关节流开关。
+#
+# 注意：WebView2 要求同一 user data folder 下的环境参数一致（见 _acquire_env），
+# 无法按标签分别传参；因此交互标签改用「隐藏即挂起」（hide() → _Host.suspend）停止
+# 后台执行，实际只有 wf:: / ag:: 后台会话在隐藏态保持免节流运行。
 _EXTRA_BROWSER_ARGS = (
     "--disable-features=ElasticOverscroll "
     "--disable-background-timer-throttling "
     "--disable-renderer-backgrounding "
     "--disable-backgrounding-occluded-windows"
 )
+
+
+def _is_automation_tab(tab_id: str) -> bool:
+    """工作流/Agent 后台会话（隐藏态也要保持页面活跃，不参与交互标签的挂起策略）。
+
+    wf::<workflow_id> 为工作流浏览器会话；浏览器::Agent-<aid8> 为全局 Agent 专属标签；
+    ag:: 为历史/兼容前缀。
+    """
+    return str(tab_id).startswith(("wf::", "ag::", "浏览器::Agent-"))
 
 
 def _pac_url() -> str:
@@ -333,6 +346,8 @@ class _Host:
         self.url = ""
         self.ready = False
         self.visible = False
+        self._suspended = False
+        self._suspend_task = None
         self._pending_url = ""
         self._zoom = 1.0
         self._menu_refs = ()  # 右键菜单自定义项引用（防 pythonnet 提前回收）
@@ -542,6 +557,8 @@ class _Host:
     def navigate(self, url: str) -> None:
         self.url = url
         if self.ready:
+            # 挂起态下导航前先恢复（挂起页面不处理导航；恢复后 set_visible(True) 幂等）
+            self.resume()
             self.view.CoreWebView2.Navigate(url)
         else:
             self._pending_url = url
@@ -597,6 +614,8 @@ class _Host:
         was_visible = self.visible
         self.visible = bool(visible)
         if visible:
+            # 隐藏期间被挂起的页面在重新显示前恢复执行（未挂起时为空操作）
+            self.resume()
             self.container.Show()
         self.container.Visible = bool(visible)
         if visible:
@@ -606,6 +625,40 @@ class _Host:
                     self.view.Focus()
                 except Exception:
                     pass
+        elif not _is_automation_tab(self.tab_id):
+            # 交互标签隐藏即挂起（切标签 / 离开浏览器页 / 弹层遮挡）：
+            # 停止后台 JS、定时器与渲染，重新显示时 resume；页面状态保持不变。
+            self.suspend()
+
+    def suspend(self) -> None:
+        """挂起隐藏态 WebView2：停止页面 JS/定时器/渲染，保留文档与页面状态。
+
+        WebView2 要求控件不可见时才能挂起；TrySuspendAsync 异步完成，不阻塞 UI 线程。
+        """
+        if self._suspended:
+            return
+        try:
+            core = self.view.CoreWebView2
+            if core is None:
+                return
+            self._suspend_task = core.TrySuspendAsync()
+            self._suspended = True
+        except Exception as e:
+            print(f"[bridge] 挂起浏览器页面失败 tab={self.tab_id}（忽略）：{e}")
+
+    def resume(self) -> None:
+        """恢复被挂起的 WebView2（重新显示前调用；未挂起时为空操作）。"""
+        if not self._suspended:
+            return
+        try:
+            core = self.view.CoreWebView2
+            if core is not None and core.IsSuspended:
+                core.Resume()
+        except Exception as e:
+            print(f"[bridge] 恢复浏览器页面失败 tab={self.tab_id}（忽略）：{e}")
+        finally:
+            self._suspended = False
+            self._suspend_task = None
 
     def dispose(self) -> None:
         try:
@@ -796,7 +849,7 @@ def hide() -> dict:
             global _SUSPENDED
             _SUSPENDED = True
             for host in _form_hosts(form):
-                host.set_visible(False)
+                host.set_visible(False)  # 交互标签在 set_visible(False) 内自动挂起
 
         _ui(form, _do)
     return {"ok": True}
@@ -915,14 +968,17 @@ def close(tab_id: str) -> dict:
     return {"ok": True}
 
 
-def close_all() -> None:
-    """应用退出时释放全部原生控件（best-effort）。"""
+def close_all(timeout: float = _UI_TIMEOUT) -> None:
+    """应用退出时释放全部原生控件（best-effort）。
+
+    timeout：每个宿主等待 UI 线程的上限；退出路径传短值，避免窗体已销毁时拖慢退出。
+    """
     with _LOCK:
         hosts = list(_HOSTS.values())
         _HOSTS.clear()
     for host in hosts:
         try:
-            _ui(host.form, host.dispose)
+            _ui(host.form, host.dispose, timeout=timeout)
         except Exception:
             pass
 

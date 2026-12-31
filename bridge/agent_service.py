@@ -16,6 +16,8 @@
   - browser:<browser_name>
   - mcp:<server_id>:<tool>
   - subagent:<subagent_id>
+  - canvas:<name>（画布工具族，需 data.canvas_session 提供画布会话上下文；
+    仅画布 Agent 语境使用，通配 canvas:* 展开为全部画布工具）
   knowledge 为本地知识来源路径数组；非空时自动暴露 knowledge_search 工具。
   knowledge_bases 为知识库 ID 数组；非空时同样挂载为知识来源，且其中本地
   可写知识库会自动暴露 knowledge_write 工具（外部引用知识库只读）。
@@ -1034,12 +1036,29 @@ def _build_tools(specs, *, knowledge_paths=None, knowledge_bases=None, skills=No
                 "kind": "computer",
                 "computer": computer_name,
             })
+        elif text.startswith("canvas:"):
+            # 画布工具族：工作流画布 Agent 的草稿操作工具，定义与执行器
+            # 由 workflow_agent_service 持有（画布语境自动授予，不进 profile 危险工具面）
+            from . import workflow_agent_service
+            canvas_name = text.split(":", 1)[1].strip()
+            if canvas_name == "*":
+                # 通配：展开为全部画布工具
+                canvas_names = list(workflow_agent_service.CANVAS_TOOL_NAMES)
+            elif canvas_name in workflow_agent_service.CANVAS_TOOL_NAMES:
+                canvas_names = [canvas_name]
+            else:
+                raise AgentError(
+                    "NODE_AGENT_TOOL_INVALID", f"未知画布工具：{canvas_name}")
+            for canvas_tool in canvas_names:
+                entry = workflow_agent_service.canvas_tool_entry(canvas_tool)
+                entry["name"] = _unique_tool_name(entry["name"], used)
+                entries.append(entry)
         else:
             raise AgentError(
                 "NODE_AGENT_TOOL_INVALID",
                 f"工具格式错误：{text}（应为 builtin:<name>、plugin:<id>:<tool>、"
                 f"browser:<name>、mcp:<server>:<tool>、computer:<name>、"
-                f"subagent:<id> 或 agentref:<id>）")
+                f"subagent:<id>、agentref:<id> 或 canvas:<name>）")
     sources = _knowledge_paths(knowledge_paths)
     if sources:
         name = _unique_tool_name("knowledge_search", used)
@@ -3168,6 +3187,18 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
                         result = _run_skill_tool(entry, args)
                     elif entry["kind"] == "computer":
                         result = _run_computer_tool(entry, args, cancel_event)
+                    elif entry["kind"] == "canvas":
+                        # 画布工具族：经画布 Agent 服务的草稿工具表执行（定义与
+                        # 执行器在 workflow_agent_service，惰性导入避免循环依赖）
+                        from . import workflow_agent_service
+                        canvas_session = data.get("canvas_session") or {}
+                        if not str(canvas_session.get("workflow_id") or "").strip() \
+                                or not str(canvas_session.get("session_id") or "").strip():
+                            # 会话上下文缺失时不抛异常，作为 observation 回给模型
+                            result = {"ok": False, "error": "画布会话未初始化"}
+                        else:
+                            result = workflow_agent_service.execute_canvas_tool(
+                                entry.get("canvas"), canvas_session, args)
                     else:
                         result = _run_browser_tool(
                             entry["browser"], args, tool_timeout, cancel_event,

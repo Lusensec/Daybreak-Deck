@@ -82,6 +82,7 @@ from . import memory_service
 from . import skill_market
 from . import mcp_market
 from . import backup_service
+from . import canvas_assets_service
 from .tray import start_tray
 
 # ---- 端口探测（48765..48770）：五端口段避开常见的 8xxx 服务段，降低与本机/局域网程序的冲突概率 ----
@@ -415,49 +416,6 @@ def _register_builtin_commands() -> None:
         # 节点定义单一来源：前端节点面板与画布 Agent 都从这里读取。
         return await asyncio.to_thread(node_schema.as_api)
 
-    async def _workflow_agent_chat(p, _ws) -> dict:
-        # 模型调用可能持续数十秒：不占全局写锁（见 server.UNTETHERED_COMMANDS）
-        request_id = str(p.get("request_id") or uuid.uuid4().hex)
-        workflow_id = str(p.get("id", ""))
-
-        def _sink(event: str, payload: dict) -> None:
-            # 在工作线程中调用；_bus.emit 已做线程安全投递
-            _bus.emit(f"workflow.agent.{event}", {
-                "request_id": request_id,
-                "workflow_id": workflow_id,
-                **payload,
-            })
-
-        try:
-            result = await asyncio.to_thread(
-                workflow_agent_service.agent_chat,
-                workflow_id,
-                str(p.get("message", "")),
-                str(p.get("session_id", "")),
-                p.get("options"),
-                p.get("attachments"),
-                _sink,
-                request_id=request_id,
-            )
-        except workflow_chat_service.WorkflowChatError as e:
-            raise BridgeError(e.code, e.message) from None
-        # 自动执行模式下 Agent 已写盘：广播画布变更，让其他窗口同步刷新
-        if result.get("auto_applied"):
-            await _bus.broadcast("workflow.changed", {
-                "id": str(p.get("id", "")),
-                "revision": int(result.get("revision") or 1),
-                "source": "agent",
-            })
-        return result
-
-    async def _workflow_agent_config(_p, _ws) -> dict:
-        # 只回传模型名，api_key / base_url 属于本机敏感配置，不下发前端
-        cfg = await asyncio.to_thread(_llm_service.get_config)
-        return {
-            "model": str(cfg.get("model") or ""),
-            "model_display": str(cfg.get("model_display") or cfg.get("model") or ""),
-        }
-
     async def _workflow_agent_apply(p, _ws) -> dict:
         try:
             result = await asyncio.to_thread(
@@ -544,29 +502,16 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.group.reorder", _workflow_group_reorder)
     _bus.register("workflow.group.delete", _workflow_group_delete)
     _bus.register("workflow.node_schema", _workflow_node_schema)
-    async def _workflow_agent_cancel(p, _ws) -> dict:
-        # 停止进行中的画布 Agent 对话：置位取消事件（轮间 / 模型流式读取中退出）
+
+    async def _workflow_agent_draft(p, _ws) -> dict:
+        # 该工作流当前 draft 的建议单与撤销可用性（Agent 详情页「工作流」视图）
         try:
             return await asyncio.to_thread(
-                workflow_agent_service.cancel,
-                str(p.get("request_id", "")), str(p.get("id", "")),
-            )
+                workflow_agent_service.draft_view, str(p.get("id", "")))
         except workflow_chat_service.WorkflowChatError as e:
             raise BridgeError(e.code, e.message) from None
 
-    _bus.register("workflow.agent.cancel", _workflow_agent_cancel)
-    _bus.register("workflow.agent.chat", _workflow_agent_chat)
-
-    def _workflow_agent_chat_timeout(p: dict) -> None:
-        # 桥接层兜底超时：真正置位取消事件，避免界面已结束、后台仍在操作浏览器
-        try:
-            workflow_agent_service.cancel(
-                str(p.get("request_id", "")), str(p.get("id", "")))
-        except Exception:  # noqa: BLE001 —— 超时收尾失败不影响错误返回
-            pass
-
-    _bus.set_timeout_hook("workflow.agent.chat", _workflow_agent_chat_timeout)
-    _bus.register("workflow.agent.config", _workflow_agent_config)
+    _bus.register("workflow.agent.draft", _workflow_agent_draft)
     _bus.register("workflow.agent.apply", _workflow_agent_apply)
     _bus.register("workflow.agent.undo", _workflow_agent_undo)
     _bus.register("workflow.run", _workflow_run)
@@ -2284,6 +2229,7 @@ def start_bridge(port: int, host: str = "127.0.0.1"):
     global _ACTIVE_PORT, _http_srv, _http_host
     _ACTIVE_PORT = port
     _http_host = host
+    canvas_assets_service.ensure_canvas_assets()  # 幂等 seed 画布能力资产（技能/知识/预置 Agent）
     _register_builtin_commands()
     _bus.start_loop()          # 常驻 asyncio loop（handler 全是 async）
     schedule_service.start_scheduler(_bus.emit)  # 工作流定时执行（应用内 daemon 线程）
@@ -3141,6 +3087,12 @@ def _install_closing_hook() -> None:
                         _float_svc.close_all_async()
                     except Exception as _e:
                         print(f"[bridge] 关闭浮窗失败（忽略）：{_e}")
+                    # 主窗口真正销毁前释放全部原生浏览器宿主（销毁 WebView2 控件与渲染进程）
+                    try:
+                        from . import native_browser as _nb_close
+                        _nb_close.close_all(timeout=3.0)
+                    except Exception as _e:
+                        print(f"[bridge] 退出前释放原生浏览器失败（忽略）：{_e}")
                 elif msg == WMU_BG:
                     _apply_bg(wparam & 0xFFFFFF)
                     return 0
@@ -3509,6 +3461,11 @@ def quit_app() -> dict:
         except Exception as e:
             print(f"[bridge] 最小化失败，退回退出进程：{e}")
     print("[bridge] app.quit requested; exiting process")
+    try:
+        from . import native_browser as _nb_quit
+        _nb_quit.close_all(timeout=3.0)
+    except Exception as _e:
+        print(f"[bridge] 退出前释放原生浏览器失败（忽略）：{_e}")
     os._exit(0)
 
 
@@ -3680,6 +3637,11 @@ def run_windowed(port: Optional[int] = None) -> None:
     # 窗口关闭 → 退出全进程（与托盘「退出」同语义；「关闭后进入最小化」开启时 X/Alt+F4 走
     # 最小化不会到这里；到这里说明窗口被系统销毁且钩子未生效 → 提示常驻服务形态）
     print("[bridge] 窗口已关闭，退出进程（想服务常驻请用 --service 参数启动；或开启 通用设置→关闭后进入最小化）")
+    try:
+        from . import native_browser as _nb_end
+        _nb_end.close_all(timeout=1.0)
+    except Exception:
+        pass
     os._exit(0)
 
 

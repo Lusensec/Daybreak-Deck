@@ -106,6 +106,8 @@ interface AgentDoc {
   browser_profile_id: string;
   /** 分组归属："" = 未分组，否则为分组 id */
   folder_id: string;
+  /** 绑定的工作流（画布语境）："" = 未绑定，否则为工作流 id */
+  workflow_id: string;
   created_at?: string;
   updated_at?: string;
 }
@@ -250,6 +252,19 @@ function toolLabel(tool: string): string {
     computer_type: "键入文本",
     computer_key: "按键组合",
     computer_scroll: "滚轮滚动",
+    // 画布工具族（canvas:*）：与 features/workflow/agent 的 AGENT_TOOL_LABELS 同源
+    get_workflow: "读取画布",
+    get_node_schema: "读取节点说明",
+    add_node: "添加节点",
+    update_node: "修改节点",
+    delete_node: "删除节点",
+    connect_nodes: "连接节点",
+    disconnect_nodes: "断开连线",
+    set_variables: "设置变量",
+    auto_layout: "自动布局",
+    validate_draft: "校验草稿",
+    finish_proposal: "生成修改建议",
+    get_canvas_page: "查看画布浏览器页面",
   };
   return labels[key] || key;
 }
@@ -708,6 +723,23 @@ const BUILTIN_TOOLS = [
   { name: "http_request", label: "HTTP 请求", desc: "发起 HTTP/HTTPS 请求" },
 ];
 
+/** 画布工具族（canvas:*）：与后端 workflow_agent_service.CANVAS_TOOL_NAMES 对齐。
+ *  勾选后绑定工作流画布时授予该 Agent（只读模式剥离写工具）。 */
+const CANVAS_CONTEXT_TOOLS = [
+  { name: "get_workflow", label: "读取画布", desc: "读取当前草稿的节点、连线、变量" },
+  { name: "get_node_schema", label: "节点说明", desc: "读取全部节点类型的字段与默认值（单一来源）" },
+  { name: "add_node", label: "添加节点", desc: "向画布草稿添加节点" },
+  { name: "update_node", label: "修改节点", desc: "更新节点参数或位置" },
+  { name: "delete_node", label: "删除节点", desc: "删除节点及其连线" },
+  { name: "connect_nodes", label: "连接节点", desc: "连接两个节点" },
+  { name: "disconnect_nodes", label: "断开连线", desc: "按边或两端节点删除连线" },
+  { name: "set_variables", label: "设置变量", desc: "整体替换画布局部变量" },
+  { name: "auto_layout", label: "自动布局", desc: "重排画布节点位置" },
+  { name: "validate_draft", label: "校验草稿", desc: "校验草稿完整性与引用" },
+  { name: "finish_proposal", label: "生成建议", desc: "提交修改建议单（校验后应用 / 可撤销）" },
+  { name: "get_canvas_page", label: "画布页面", desc: "查看画布浏览器的当前页面状态" },
+];
+
 const BROWSER_TOOLS = [
   { name: "browser_open", label: "打开网页", desc: "browser_open" },
   { name: "browser_wait", label: "等待元素", desc: "browser_wait" },
@@ -840,6 +872,8 @@ function normalizeDoc(raw: unknown): AgentDoc {
     browser_profile_id: String(data.browser_profile_id ?? ""),
     // 分组归属："" = 未分组
     folder_id: String(data.folder_id ?? ""),
+    // 绑定的工作流（画布语境）："" = 未绑定
+    workflow_id: String(data.workflow_id ?? ""),
     created_at: String(data.created_at ?? ""),
     updated_at: String(data.updated_at ?? ""),
   };
@@ -855,6 +889,206 @@ function agentPromptContext(doc: AgentDoc, fallbackModel: string): Record<string
     knowledge: doc.knowledge_bases,
     skills: doc.skills,
   };
+}
+
+/** 工作流绑定选择器（设置区）：复刻 WorkflowPage AgentBindingPicker 的 wf-gemenu 两层交互（轻量版）——
+ *  一层 = 分组行（色块 + 名称 + 数量 + >）+「未分组」兜底，悬停/点击行激活并对齐二级层顶边；
+ *  二层 = 嵌套浮动子面板（flyout），列组内工作流，点击即绑定；「不绑定」为一级直选行；
+ *  已失效的绑定（工作流被删）置灰提示。设置区靠屏左侧，二层朝右弹出（.wf-wbmenu 覆盖 flyout 方向） */
+function WorkflowBindingPicker({ workflows, groups, boundId, loading, error, onPick }: {
+  workflows: Array<{ id: string; name: string; folder_id: string }>;
+  groups: Array<{ id: string; name: string; color: string }>;
+  boundId: string;
+  loading: boolean;
+  error: string;
+  onPick: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  /** 当前激活的一层行（分组 id / "__none__"）；空则不展开二层 */
+  const [active, setActive] = useState("");
+  /** 二层层顶边相对菜单容器的偏移：默认 0（容器顶），悬停/展开时对齐到该行 */
+  const [flyTop, setFlyTop] = useState(0);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const flyRef = useRef<HTMLDivElement | null>(null);
+
+  const byFolder = useMemo(() => {
+    const m = new Map<string, typeof workflows>();
+    for (const w of workflows) {
+      const key = w.folder_id || "__none__";
+      const arr = m.get(key);
+      if (arr) arr.push(w);
+      else m.set(key, [w]);
+    }
+    return m;
+  }, [workflows]);
+
+  /** 一层区块：注册分组（服务端顺序）+「未分组」兜底 */
+  const sections = useMemo(
+    () => groups.map((g) => ({ key: g.id, name: g.name, color: g.color, isNone: false, items: byFolder.get(g.id) ?? [] }))
+      .concat([{ key: "__none__", name: "未分组", color: "", isNone: true, items: byFolder.get("__none__") ?? [] }]),
+    [groups, byFolder]);
+  const activeSection = sections.find((s) => s.key === active);
+  const boundName = boundId ? workflows.find((w) => w.id === boundId)?.name ?? "" : "";
+  const boundMissing = boundId !== "" && !workflows.some((w) => w.id === boundId);
+
+  /** 把二层层顶边对齐到指定行：按行相对菜单容器的视觉偏移计算，视口顶 8px / 底 8px 夹紧 */
+  const alignFlyTo = (row: HTMLElement) => {
+    const c = menuRef.current;
+    if (!c) return;
+    const cr = c.getBoundingClientRect();
+    const rr = row.getBoundingClientRect();
+    const fh = flyRef.current?.offsetHeight ?? 0;
+    const top = rr.top - cr.top;
+    const minT = 8 - cr.top;
+    const maxT = fh ? window.innerHeight - fh - 8 - cr.top : top;
+    setFlyTop(Math.max(minT, Math.min(top, maxT)));
+  };
+  // 展开内容变化后按新高度重新夹紧（仍对齐当前激活行）
+  useLayoutEffect(() => {
+    const el = listRef.current?.querySelector<HTMLElement>(".wf-gemenu__row.is-active");
+    if (el) alignFlyTo(el);
+  }, [active]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function toggleOpen() {
+    if (open) {
+      setOpen(false);
+      setActive("");
+      return;
+    }
+    const el = btnRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const W = 212;
+    // 左侧预留二层展开层宽度（248 + 间隙），避免贴近视口左缘时二层被裁（设置区靠屏左，二级朝右弹出）
+    setPos({
+      left: Math.max(8, Math.min(r.left, window.innerWidth - W - 256)),
+      top: Math.min(r.bottom + 4, Math.max(8, window.innerHeight - 300)),
+    });
+    setOpen(true);
+  }
+
+  // 外部点击 / Esc 关闭
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current?.contains(e.target as Node)) return;
+      if (menuRef.current?.contains(e.target as Node)) return;
+      setOpen(false);
+      setActive("");
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setOpen(false); setActive(""); }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  function activate(key: string, row: HTMLElement) {
+    setActive(key);
+    alignFlyTo(row);
+  }
+
+  return (
+    <div className="wf-wbwrap" ref={wrapRef}>
+      <button
+        ref={btnRef}
+        type="button"
+        className="wf-input wf-wbbtn"
+        onClick={toggleOpen}
+        disabled={loading}
+      >
+        {loading ? <Loader2 size={12} className="spin" /> : <WorkflowIcon size={13} />}
+        <span className="wf-wbbtn__label" title={boundName || undefined}>
+          {loading ? "正在读取工作流…"
+            : boundMissing ? `已失效的工作流（${boundId}），重选后恢复`
+            : boundName || "不绑定"}
+        </span>
+        <ChevronDown size={12} />
+      </button>
+      {open ? createPortal(
+        <div ref={menuRef} className="wf-gemenu wf-wbmenu" style={{ left: pos.left, top: pos.top }} role="menu">
+          <div className="wf-gemenu__title">绑定工作流</div>
+          <button
+            type="button"
+            className={"wf-gemenu__field" + (boundId === "" ? " is-selected" : "")}
+            onClick={() => { onPick(""); setOpen(false); }}
+          >
+            {boundId === "" ? <Check size={11} /> : <span className="wf-gemenu__dot" style={{ visibility: "hidden" }} />}
+            <span className="wf-gemenu__fname">不绑定</span>
+          </button>
+          {error ? (
+            <div className="wf-gemenu__empty">读取工作流失败：{error}</div>
+          ) : (
+            <>
+              <div className="wf-gemenu__sep" />
+              <div
+                ref={listRef}
+                className="wf-gemenu__list"
+                onScroll={() => {
+                  // 列表滚动后行位置变化：把二层层重新对齐到当前激活行
+                  const el = listRef.current?.querySelector<HTMLElement>(".wf-gemenu__row.is-active");
+                  if (el) alignFlyTo(el);
+                }}
+              >
+                {workflows.length === 0 ? (
+                  <div className="wf-gemenu__empty">暂无工作流，请先到工作流页创建</div>
+                ) : sections.map((s) => (
+                  <div
+                    key={s.key}
+                    className={"wf-gemenu__row" + (active === s.key ? " is-active" : "")}
+                    onMouseEnter={(e) => activate(s.key, e.currentTarget)}
+                    onClick={() => setActive(s.key)}
+                  >
+                    <span
+                      className={s.isNone ? "wf-gemenu__dot" : "wf-gemenu__cube"}
+                      style={s.color ? { background: s.color } : undefined}
+                    />
+                    <span className="wf-gemenu__label" title={s.name}>{s.name}</span>
+                    <span className="wf-gemenu__count">{s.items.length}</span>
+                    <ChevronRight size={12} className="wf-wbmenu__chev" />
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          {boundMissing ? (
+            <div className="wf-gemenu__field is-disabled" title="该工作流已不存在，重选后恢复绑定">
+              <span className="wf-gemenu__dot" />
+              <span className="wf-gemenu__fname">已失效的工作流（{boundId}），重选后恢复</span>
+            </div>
+          ) : null}
+          {activeSection ? (
+            <div className="wf-gemenu__flyout" ref={flyRef} style={{ top: flyTop }}>
+              <div className="wf-gemenu__flyhead">{activeSection.name} · 组内 {activeSection.items.length}</div>
+              {activeSection.items.length === 0 ? (
+                <div className="wf-gemenu__empty">该分组暂无工作流</div>
+              ) : activeSection.items.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={"wf-gemenu__field" + (boundId === w.id ? " is-selected" : "")}
+                  title={w.name}
+                  onClick={() => { onPick(w.id); setOpen(false); }}
+                >
+                  <span className="wf-gemenu__fname">{w.name}</span>
+                  {boundId === w.id ? <span className="wf-gemenu__ftype">已绑定</span> : null}
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>,
+        document.body,
+      ) : null}
+    </div>
+  );
 }
 
 /** ============================ 全部 Agent 首页 ============================ */
@@ -1515,17 +1749,21 @@ export function AgentListPage() {
 /** 输入草稿按 Agent 隔离：切换 Agent 会重建详情页，草稿存这里避免互相覆盖或丢失 */
 const agentDrafts = new Map<string, string>();
 
-/** IDE 模式偏好：按 Agent 记忆（mode / treeOpen / browserOpen） */
+/** IDE 模式偏好：按 Agent 记忆（mode / treeOpen / browserOpen / workflowOpen / canvasMode） */
 interface AgentIdePrefs {
   mode: boolean;
   treeOpen: boolean;
   browserOpen: boolean;
+  /** 展示区「工作流」tab 开关（缺省 false，与浏览器开关各自独立） */
+  workflowOpen: boolean;
+  /** 画布模式（agent.chat options.canvas_mode；缺省 manual） */
+  canvasMode: "read" | "manual" | "auto";
 }
 
 const AGENT_IDE_PREFS_KEY = "agents.idePrefs";
 
 function readAgentIdePrefs(agentId: string): AgentIdePrefs {
-  const fallback: AgentIdePrefs = { mode: false, treeOpen: true, browserOpen: true };
+  const fallback: AgentIdePrefs = { mode: false, treeOpen: true, browserOpen: true, workflowOpen: true, canvasMode: "manual" };
   if (!agentId) return fallback;
   try {
     const raw = window.localStorage.getItem(AGENT_IDE_PREFS_KEY);
@@ -1533,10 +1771,13 @@ function readAgentIdePrefs(agentId: string): AgentIdePrefs {
     const map = JSON.parse(raw) as Record<string, Partial<AgentIdePrefs>>;
     const cur = map && typeof map === "object" ? map[agentId] : undefined;
     if (!cur || typeof cur !== "object") return fallback;
+    const cm = cur.canvasMode;
     return {
       mode: cur.mode === true,
       treeOpen: cur.treeOpen !== false,
       browserOpen: cur.browserOpen !== false,
+      workflowOpen: cur.workflowOpen !== false,
+      canvasMode: cm === "read" || cm === "auto" ? cm : "manual",
     };
   } catch {
     return fallback;
@@ -1555,13 +1796,15 @@ function writeAgentIdePrefs(agentId: string, prefs: AgentIdePrefs) {
   }
 }
 
-/** IDE 展示区 tab 状态：已打开文件（按打开顺序）+ 末尾浏览器 tab（受图标栏按钮②控制） */
+/** IDE 展示区 tab 状态：已打开文件（按打开顺序）+ 末尾浏览器 / 工作流 tab（受图标栏按钮②③控制） */
 interface IdeTabsState {
   files: string[];
-  /** 激活 tab："browser" | 文件相对路径 | ""（空态） */
+  /** 激活 tab："browser" | "workflow" | 文件相对路径 | ""（空态） */
   active: string;
   browserOpen: boolean;
-  /** 最近激活的文件 tab（关闭浏览器 tab 时回退用） */
+  /** 「工作流」tab 开关（图标栏按钮③） */
+  workflowOpen: boolean;
+  /** 最近激活的文件 tab（关闭浏览器/工作流 tab 时回退用） */
   lastFile: string;
   /** 正在被 Agent 写入的相对路径（"" = 无） */
   writingPath: string;
@@ -1696,6 +1939,43 @@ export function AgentDetailPage() {
   const [taskOptimizeOpen, setTaskOptimizeOpen] = useState(false);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
   const closeUsage = useCallback(() => setUsageOpen(false), []);
+
+  // ---- 工作流绑定（设置区两层选择器数据源）：详情页挂载时拉一次 workflow.group.list + workflow.list ----
+  const [wfBindings, setWfBindings] = useState<{
+    groups: Array<{ id: string; name: string; color: string }>;
+    workflows: Array<{ id: string; name: string; folder_id: string }>;
+  } | null>(null);
+  const [wfBindingsError, setWfBindingsError] = useState("");
+  useEffect(() => {
+    let canceled = false;
+    void (async () => {
+      try {
+        const [r, gr] = await Promise.all([
+          sendCommand("workflow.list", {}),
+          sendCommand("workflow.group.list", {}),
+        ]);
+        if (canceled) return;
+        const workflows = (Array.isArray(r.workflows) ? r.workflows : [])
+          .filter((w) => !!w && typeof w === "object")
+          .map((w) => {
+            const o = w as Record<string, unknown>;
+            return { id: String(o.id ?? ""), name: String(o.name ?? ""), folder_id: String(o.folder_id ?? "") };
+          })
+          .filter((w) => w.id !== "");
+        const groups = (Array.isArray(gr.groups) ? gr.groups : [])
+          .filter((g) => !!g && typeof g === "object")
+          .map((g) => {
+            const o = g as Record<string, unknown>;
+            return { id: String(o.id ?? ""), name: String(o.name ?? ""), color: String(o.color ?? "") };
+          })
+          .filter((g) => g.id !== "");
+        setWfBindings({ workflows, groups });
+      } catch (e) {
+        if (!canceled) setWfBindingsError(errText(e));
+      }
+    })();
+    return () => { canceled = true; };
+  }, []);
 
   useEffect(() => {
     // 调试模式也统一到主会话（main）：切换调试目标时回到 main，让上下文连续
@@ -1890,10 +2170,13 @@ export function AgentDetailPage() {
     files: [],
     active: initialIdePrefs.browserOpen ? "browser" : "",
     browserOpen: initialIdePrefs.browserOpen,
+    workflowOpen: initialIdePrefs.workflowOpen,
     lastFile: "",
     writingPath: "",
     reloadTick: 0,
   }));
+  // 画布模式（canvas_mode）：存 idePrefs，随 agent.chat options 下发；缺省 manual
+  const [ideCanvasMode, setIdeCanvasMode] = useState<"read" | "manual" | "auto">(initialIdePrefs.canvasMode);
   const [ideResizing, setIdeResizing] = useState(false);
   const [ideRootAbs, setIdeRootAbs] = useState("");
   const ideRootAbsRef = useRef("");
@@ -1948,10 +2231,16 @@ export function AgentDetailPage() {
     }
   }, [ideChatWidth]);
 
-  // IDE 模式偏好按 Agent 落盘（mode / treeOpen / browserOpen）
+  // IDE 模式偏好按 Agent 落盘（mode / treeOpen / browserOpen / workflowOpen / canvasMode）
   useEffect(() => {
-    writeAgentIdePrefs(id, { mode: ideMode, treeOpen: ideTreeOpen, browserOpen: ideTabs.browserOpen });
-  }, [id, ideMode, ideTreeOpen, ideTabs.browserOpen]);
+    writeAgentIdePrefs(id, {
+      mode: ideMode,
+      treeOpen: ideTreeOpen,
+      browserOpen: ideTabs.browserOpen,
+      workflowOpen: ideTabs.workflowOpen,
+      canvasMode: ideCanvasMode,
+    });
+  }, [id, ideMode, ideTreeOpen, ideTabs.browserOpen, ideTabs.workflowOpen, ideCanvasMode]);
 
   useEffect(() => () => {
     document.body.classList.remove("agents-resizing");
@@ -2083,7 +2372,7 @@ export function AgentDetailPage() {
     setIdeTabs((cur) => ({
       ...cur,
       active: tab,
-      lastFile: tab !== "browser" ? tab : cur.lastFile,
+      lastFile: tab !== "browser" && tab !== "workflow" ? tab : cur.lastFile,
     }));
   }, []);
 
@@ -2094,7 +2383,7 @@ export function AgentDetailPage() {
       const nextFiles = cur.files.filter((p) => p !== rel);
       let nextActive = cur.active;
       if (cur.active === rel) {
-        nextActive = nextFiles[idx] ?? nextFiles[idx - 1] ?? (cur.browserOpen ? "browser" : "");
+        nextActive = nextFiles[idx] ?? nextFiles[idx - 1] ?? (cur.browserOpen ? "browser" : cur.workflowOpen ? "workflow" : "");
       }
       let nextLast = cur.lastFile;
       if (nextActive !== "browser" && nextActive !== "") nextLast = nextActive;
@@ -2106,16 +2395,38 @@ export function AgentDetailPage() {
   const ideToggleBrowser = useCallback(() => {
     setIdeTabs((cur) => {
       if (cur.browserOpen) {
-        // 关闭「浏览器」tab：若它正处于激活，回退到最近激活的文件 tab，否则空态
+        // 关闭「浏览器」tab：若它正处于激活，回退到最近激活的文件 tab，其次工作流 tab，否则空态
         let nextActive = cur.active;
         if (cur.active === "browser") {
-          nextActive = cur.files.includes(cur.lastFile) ? cur.lastFile : (cur.files[cur.files.length - 1] ?? "");
+          nextActive = cur.files.includes(cur.lastFile) ? cur.lastFile
+            : (cur.files[cur.files.length - 1] ?? (cur.workflowOpen ? "workflow" : ""));
         }
         return { ...cur, browserOpen: false, active: nextActive };
       }
       return { ...cur, browserOpen: true, active: "browser" };
     });
   }, []);
+
+  const ideToggleWorkflow = useCallback(() => {
+    setIdeTabs((cur) => {
+      if (cur.workflowOpen) {
+        // 关闭「工作流」tab：若它正处于激活，回退到最近激活的文件 tab，其次浏览器 tab，否则空态
+        let nextActive = cur.active;
+        if (cur.active === "workflow") {
+          nextActive = cur.files.includes(cur.lastFile) ? cur.lastFile
+            : (cur.files[cur.files.length - 1] ?? (cur.browserOpen ? "browser" : ""));
+        }
+        return { ...cur, workflowOpen: false, active: nextActive };
+      }
+      return { ...cur, workflowOpen: true, active: "workflow" };
+    });
+  }, []);
+
+  /** 工作流视图空态「去绑定」：展开设置区并提示在「工作流绑定」区块绑定 */
+  const openWorkflowBinding = useCallback(() => {
+    setConfigCollapsed(false);
+    toast.ok("请在左侧设置区「工作流绑定」中选择要绑定的工作流");
+  }, [toast]);
 
   // IDE 展示区 ↔ 对话区：向左拖对话区变宽、向右拖变窄
   function onIdeChatDividerDown(e: ReactPointerEvent<HTMLDivElement>) {
@@ -3430,11 +3741,14 @@ export function AgentDetailPage() {
     let canceled = false;
     void (async () => {
       try {
-        const r = await sendCommand("workflow.agent.config", {});
+        const r = await sendCommand("llm.get", {});
         if (canceled) return;
-        const realModel = String(r.model ?? "").trim();
+        const cfg = (r.config && typeof r.config === "object"
+          ? r.config
+          : {}) as Record<string, unknown>;
+        const realModel = String(cfg.model ?? "").trim();
         setModel(realModel);
-        setModelDisplay(String(r.model_display ?? realModel).trim() || realModel);
+        setModelDisplay(String(cfg.model_display ?? realModel).trim() || realModel);
       } catch {
         if (!canceled) {
           setModel("");
@@ -4161,6 +4475,8 @@ export function AgentDetailPage() {
           mode: chatMode,
           model: chatModel,
           reasoning_effort: chatEffort,
+          // 画布模式（未绑定工作流/未勾 canvas 工具时后端自行忽略）
+          canvas_mode: ideCanvasMode,
         },
         skills: sentSkills,
         context_files: sentFiles,
@@ -4820,6 +5136,32 @@ export function AgentDetailPage() {
                   </>
                 )}
               </div>
+              {/* 画布工具：绑定到工作流画布时授予该 Agent（只读模式剥离写工具），与内置工具同款勾选 */}
+              <div className="wf-agent-tools__group">
+                <div
+                  className={"wf-agent-tools__title wf-agent-tools__title--toggle" + (toolGroupsClosed.has("canvas") ? " is-closed" : "")}
+                  role="button"
+                  aria-expanded={!toolGroupsClosed.has("canvas")}
+                  onClick={() => toggleToolGroup("canvas")}
+                >
+                  {toolGroupsClosed.has("canvas") ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                  画布工具
+                </div>
+                {toolGroupsClosed.has("canvas") ? null : CANVAS_CONTEXT_TOOLS.map((tool) => {
+                  const token = `canvas:${tool.name}`;
+                  return (
+                    <label className="wf-agent-tool" key={token} title={tool.desc}>
+                      <input
+                        type="checkbox"
+                        checked={selectedTools.has(token)}
+                        onChange={(e) => toggleTool(token, e.target.checked)}
+                      />
+                      <span className="wf-agent-tool__name">{tool.label}</span>
+                      <span className="wf-agent-tool__desc">{tool.desc}</span>
+                    </label>
+                  );
+                })}
+              </div>
               {/* 插件工具：选择已安装插件的工具，可覆盖参数（档案 tool_params，优先于插件库默认参数） */}
               <div className="wf-agent-tools__group">
                 <div className="wf-agent-tools__head">
@@ -5349,6 +5691,23 @@ export function AgentDetailPage() {
             </div>
           </section>
 
+          {/* 工作流绑定：Agent 对话时 canvas 工具作用域；两层选择器（分组 → 组内工作流），
+              选择即写档案 workflow_id（走自动保存通道） */}
+          <section className="wf-ai-section">
+            <div className="wf-ai-section__head">工作流绑定</div>
+            <div className="wf-field__hint">
+              该 Agent 对话时可用 canvas 工具操作此工作流画布；需在工具白名单勾选画布工具，并在工作区「工作流」视图确认建议。
+            </div>
+            <WorkflowBindingPicker
+              workflows={wfBindings?.workflows ?? []}
+              groups={wfBindings?.groups ?? []}
+              boundId={doc.workflow_id}
+              loading={wfBindings === null && wfBindingsError === ""}
+              error={wfBindingsError}
+              onPick={(wid) => patch({ workflow_id: wid })}
+            />
+          </section>
+
           <section className="wf-ai-section">
             <div className="wf-ai-section__head">关联工作流 · {references.length} 个节点</div>
             {references.length === 0 ? (
@@ -5402,8 +5761,14 @@ export function AgentDetailPage() {
               onTreeResizeStart={() => setIdeResizing(true)}
               onTreeResizeEnd={() => setIdeResizing(false)}
               browserOpen={ideTabs.browserOpen}
+              workflowOpen={ideTabs.workflowOpen}
+              workflowId={doc.workflow_id}
+              canvasMode={ideCanvasMode}
               onToggleTree={() => setIdeTreeOpen((cur) => !cur)}
               onToggleBrowser={ideToggleBrowser}
+              onToggleWorkflow={ideToggleWorkflow}
+              onCanvasModeChange={setIdeCanvasMode}
+              onWorkflowBindClick={openWorkflowBinding}
               files={ideTabs.files}
               activeTab={ideTabs.active}
               onSelectTab={ideSelectTab}
@@ -6574,6 +6939,10 @@ export function AgentDetailPage() {
               agentId={id}
               workspace={doc.workspace}
               browserProfileId={doc.browser_profile_id}
+              workflowId={doc.workflow_id}
+              canvasMode={ideCanvasMode}
+              onCanvasModeChange={setIdeCanvasMode}
+              onBindClick={openWorkflowBinding}
               suspended={historyOpen || usageOpen}
               onClose={() => {}}
             />
@@ -6601,6 +6970,10 @@ export function AgentDetailPage() {
               agentId={id}
               workspace={doc.workspace}
               browserProfileId={doc.browser_profile_id}
+              workflowId={doc.workflow_id}
+              canvasMode={ideCanvasMode}
+              onCanvasModeChange={setIdeCanvasMode}
+              onBindClick={openWorkflowBinding}
               suspended={historyOpen || usageOpen || sidebarResizing}
               onClose={() => setSidebarOpen(false)}
             />

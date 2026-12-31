@@ -195,6 +195,50 @@ export async function sendCommand(
   }
 }
 
+/**
+ * 高频命令快路径（浮窗拖动等）：不等 SSE online，直接用已缓存 token 发 /api/rpc；
+ * token 缺失时即时取一次 /api/token。避免窗口刚打开、桥接尚未 online 时拖动被
+ * waitForOnline 挂起（表现为「按住拖不动，上线后突然跳一下」）。
+ */
+export async function sendCommandFast(
+  type: string,
+  payload: Record<string, unknown> = {},
+  timeoutMs: number = 5000,
+): Promise<Record<string, unknown>> {
+  let token = _token;
+  if (!token) {
+    try { token = localStorage.getItem("daybreak.token") ?? ""; } catch { /* 隐私模式忽略 */ }
+  }
+  if (!token) {
+    token = await fetchBridgeToken();
+    if (token) _token = token;
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), Math.max(1000, timeoutMs));
+  try {
+    const resp = await fetch(apiUrl("/api/rpc"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+      body: JSON.stringify({ v: 1, id: genId(), type, payload }),
+      signal: ctrl.signal,
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const msg = (await resp.json()) as { type?: string; payload?: any };
+    if (msg.type === "ack") return (msg.payload ?? {}) as Record<string, unknown>;
+    const errPayload = (msg?.payload && typeof msg.payload === "object")
+      ? msg.payload as Record<string, unknown>
+      : {};
+    const code = String(errPayload.code || "");
+    const detail = errPayload.message || code || msg.type || `HTTP ${resp.status}`;
+    throw new BridgeCommandError(code || "BRIDGE_ERROR", String(detail), errPayload);
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw new Error(`cmd ${type} timeout`);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Agent 附件：上传到本地桥接后返回的文件信息（path 为本地绝对路径） */
 export interface AgentUploadFile {
   id: string;

@@ -2,9 +2,11 @@ import { useState } from "react";
 import {
   AlertTriangle, Check, ChevronDown, ChevronRight, FileText, Loader2, Undo2,
 } from "lucide-react";
-import type { AgentProposal } from "./types";
+import type { AgentProposal } from "./proposalTypes";
 import "./AgentProposalCard.css";
 
+/** 修改建议卡（迁移自 features/workflow/agent，Agent 工作区「工作流」视图复用）：
+ *  纯展示 + 回调，零 workflow-store 依赖（proposal / 应用撤销状态由调用方经 props 传入） */
 export function AgentProposalCard({
   proposal,
   busy,

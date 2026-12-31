@@ -22,7 +22,6 @@ import type { Workflow, WorkflowGroup, WorkflowNodeType, WorkflowSummary, Workfl
 import { findRefsToNodes, useGlobalVarStore, validateVariables, variableToken } from "../features/workflow/variables";
 import { WorkflowTabBar } from "../features/workflow/WorkflowTabBar";
 import { useWorkflowStatusStore, useWorkflowStatus } from "../store/workflowStatus";
-import { AgentChatPanel } from "../features/workflow/agent/AgentChatPanel";
 import { AgentSkillPicker } from "../features/workflow/agent/pickers/AgentSkillPicker";
 import { AgentKnowledgePicker } from "../features/workflow/agent/pickers/AgentKnowledgePicker";
 import { useWorkflowTabs } from "../features/workflow/tabs";
@@ -141,7 +140,8 @@ function refitGroups(ns: FlowNode[]): FlowNode[] {
   return changed ? next : ns;
 }
 
-function toFlowNodes(nodes: Workflow["nodes"]): FlowNode[] {
+/** 纯函数：工作流文档节点 → React Flow 节点（Agent 工作区「工作流」视图只读渲染复用，故导出） */
+export function toFlowNodes(nodes: Workflow["nodes"]): FlowNode[] {
   // 先识别 group 节点，收集它们的绝对位置供子节点换算相对坐标
   const groupMap = new Map<string, { x: number; y: number; width: number; height: number }>();
   for (const n of nodes) {
@@ -212,7 +212,7 @@ function toFlowNodes(nodes: Workflow["nodes"]): FlowNode[] {
   return sorted;
 }
 
-function toFlowEdges(edges: Workflow["edges"]): FlowEdge[] {
+export function toFlowEdges(edges: Workflow["edges"]): FlowEdge[] {
   return edges.map((e) => ({
     id: e.id,
     source: e.source,
@@ -1669,7 +1669,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const [nativeBrowser, setNativeBrowser] = useState<boolean | null>(null);
   const [uiPrefs] = useState(readWorkflowUiPrefs);
   const [showPreview, setShowPreview] = useState(false);
-  const [agentOpen, setAgentOpen] = useState(false);
   const [showMiniMap, setShowMiniMap] = useState(uiPrefs.showMiniMap);
   const [snap, setSnap] = useState(uiPrefs.snap);
   const [toolbarOffset, setToolbarOffset] = useState(uiPrefs.toolbarOffset);
@@ -3293,14 +3292,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
                 <Monitor size={15} />
               </button>
             ) : null}
-            <span className="wf-toolbar__sep" />
-            <button
-              className={`wf-tbtn${agentOpen ? " is-active" : ""}`}
-              title={agentOpen ? "收起画布 Agent" : "展开画布 Agent"}
-              onClick={() => setAgentOpen((v) => !v)}
-            >
-              <Sparkles size={13} /> Agent
-            </button>
             {running && runId ? (
               <button
                 className="wf-tbtn wf-tbtn--stop"
@@ -3335,15 +3326,6 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               onDelete={() => { deleteNode(activeNode.id); setSelectedId(null); }}
               onClose={clearSelection}
               onEditSubflow={() => setSubflow({ nodeId: activeNode.id })}
-            />
-          ) : null}
-          {/* Agent 与节点详情框一样悬浮在画布内，可拖动标题栏移动、拖左边缘调宽 */}
-          {agentOpen ? (
-            <AgentChatPanel
-              workflowId={workflow.id}
-              workflowName={workflow.name}
-              rightOffset={activeNode ? uiPrefs.propsWidth + 20 : 10}
-              onClose={() => setAgentOpen(false)}
             />
           ) : null}
         </div>

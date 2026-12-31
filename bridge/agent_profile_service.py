@@ -26,6 +26,7 @@
     "knowledge_bases": [],
     "skills": [],
     "workspace": "",
+    "workflow_id": "",
     "created_at": "<ISO8601>",
     "updated_at": "<ISO8601>"
   }
@@ -38,7 +39,8 @@
   - 目录取 workflow_service.project_root()，测试可用 workflow_service.set_root 隔离；
   - revision 每次保存 +1，保存可携带 expected_revision 做乐观并发校验。
 
-错误码：AGENT_NOT_FOUND / AGENT_BAD_ID / AGENT_INVALID / AGENT_CONFLICT
+错误码：AGENT_NOT_FOUND / AGENT_BAD_ID / AGENT_INVALID / AGENT_CONFLICT /
+AGENT_WORKFLOW_NOT_FOUND
 """
 from __future__ import annotations
 
@@ -228,6 +230,8 @@ def _normalize(patch) -> dict:
         "browser_profile_id": _str(patch.get("browser_profile_id")),
         # 分组归属："" = 未分组；否则为分组注册表里某组的 id
         "folder_id": _str(patch.get("folder_id")),
+        # 工作流绑定："" = 未绑定；否则为 data/workflows 中某工作流的 id（单绑定）
+        "workflow_id": _str(patch.get("workflow_id")),
     }
 
 
@@ -246,6 +250,18 @@ def _load(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------- 引用统计
+def _check_workflow_binding(doc: dict) -> None:
+    """保存前校验工作流绑定：非空 workflow_id 必须真实存在，不落脏引用。"""
+    wid = _str(doc.get("workflow_id"))
+    if not wid:
+        return
+    try:
+        workflow_service.get_workflow(wid)
+    except workflow_service.WorkflowError:
+        raise AgentProfileError(
+            "AGENT_WORKFLOW_NOT_FOUND", "绑定的工作流不存在或已删除") from None
+
+
 def _reference_map() -> dict:
     """扫描 data/workflows/*.json，统计每个 Agent 被哪些工作流节点引用。"""
     refs: dict[str, list] = {}
@@ -318,6 +334,7 @@ def list_agents() -> list:
                 _str_list(doc.get("knowledge"))),
             "usage_count": len(refs.get(path.stem, [])),
             "folder_id": _str(doc.get("folder_id")),
+            "workflow_id": _str(doc.get("workflow_id")),
             "updated_at": _str(doc.get("updated_at")),
         })
     out.sort(key=lambda item: item["updated_at"], reverse=True)
@@ -368,6 +385,7 @@ def save_agent(patch, expected_revision=None) -> dict:
         "created_at": _str(existing.get("created_at")) or _now(),
         "updated_at": _now(),
     }
+    _check_workflow_binding(doc)
     _atomic_write_json(_path_for(aid), doc)
     return doc
 

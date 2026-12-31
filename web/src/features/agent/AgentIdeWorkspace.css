@@ -125,8 +125,9 @@
   color: var(--accent);
 }
 
-/* 浏览器 tab 自身就是按钮，直接排布内容 */
-.agents-ide__tab--browser {
+/* 浏览器 / 工作流 tab 自身就是按钮，直接排布内容 */
+.agents-ide__tab--browser,
+.agents-ide__tab--workflow {
   gap: 5px;
   padding: 0 9px;
 }

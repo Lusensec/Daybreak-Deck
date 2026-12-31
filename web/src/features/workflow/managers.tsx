@@ -7,7 +7,7 @@
  * WorkflowPage、AgentsPage 与设置页均可导入。行为与 JSX 与原先完全一致
  * （纯搬移），本模块自行导入 WorkflowPage.css，单独加载时样式同样生效。
  */
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   Bot, Braces, Check, ChevronDown, ChevronRight, Copy, Download, FileArchive, FileText, Folder, FolderOpen,
@@ -35,6 +35,7 @@ import { useSettingsModal } from "../../store/settingsModal";
 import { EmptyState, SearchInput } from "../../ui";
 import { Markdown } from "../chat/Markdown";
 import { MarkdownOutline } from "../knowledge/outlineRail";
+import { KbMdEditor, KB_MD_WYSIWYG_MAX } from "../knowledge/KbMdEditor";
 import { extractHeadings } from "../knowledge/markdownOutline";
 import { CtxMenu, type CtxItem } from "../../components/DynamicMenuNav";
 import { AgentSkillPicker } from "./agent/pickers/AgentSkillPicker";
@@ -286,7 +287,7 @@ function useSplitWidth(opts: {
 /** 知识库内容浏览：左目录树 + 右编辑器（点开文本文件可查看并修改保存）。
  *  左侧文件列表支持右键菜单：空白处→库级操作（刷新/重命名/上传），文件行→文件级操作（复制内容/路径）。 */
 export function KnowledgeFileViewer({
-  baseId, onRefresh, onRename, onImportFile, onImportFolder, canImport = false,
+  baseId, onRefresh, onRename, onImportFile, onImportFolder, canImport = false, embedded = false,
 }: {
   baseId: string;
   /** 库级操作回调（由详情页注入；不传则对应右键项不显示） */
@@ -296,6 +297,8 @@ export function KnowledgeFileViewer({
   onImportFolder?: () => void;
   /** 是否本地副本（外部引用库只读，不显示上传项） */
   canImport?: boolean;
+  /** 内嵌于窄面板（设置弹窗）：大纲列首访默认折叠，不挤占内容区 */
+  embedded?: boolean;
 }) {
   const [files, setFiles] = useState<KbFileItem[]>([]);
   const [filesLoading, setFilesLoading] = useState(true);
@@ -312,8 +315,8 @@ export function KnowledgeFileViewer({
   const [overLimit, setOverLimit] = useState(false);
   const [saveNote, setSaveNote] = useState("");
   const [readError, setReadError] = useState("");
-  // md 默认分栏编辑（源码 + 实时渲染）；html 默认预览；其余文本只有编辑态
-  const [viewMode, setViewMode] = useState<"preview" | "edit" | "split">("split");
+  // md 默认 WYSIWYG 编辑（Crepe）；html 默认 iframe 预览；其余文本只有源码态
+  const [viewMode, setViewMode] = useState<"wysiwyg" | "split" | "source">("wysiwyg");
   // 左侧文件列表右键菜单：file=null 为空白处（库级操作），否则为文件级操作
   const [ctx, setCtx] = useState<{ x: number; y: number; file: KbFileItem | null } | null>(null);
   const toast = useToast();
@@ -379,11 +382,18 @@ export function KnowledgeFileViewer({
   const splitRightRef = useRef<HTMLDivElement | null>(null);
   const splitSyncLock = useRef(false);
   const [splitScrollSync, setSplitScrollSync] = useState(true);
-  // md 大纲导轨：预览态/分栏态的滚动容器 ref、当前节索引（0 起）、滚动高亮防抖计时器
-  const previewPaneRef = useRef<HTMLDivElement | null>(null);
+  // md 大纲列：WYSIWYG 态/分栏态的滚动容器 ref、当前节索引（0 起）、滚动高亮防抖计时器
+  const wysiwygPaneRef = useRef<HTMLDivElement | null>(null);
   const [activeHeading, setActiveHeading] = useState(0);
-  // 大纲导轨显隐：不常驻（无圆点预览），仅当鼠标进入预览区右缘触发区时展开
-  const [tocOpen, setTocOpen] = useState(false);
+  // 大纲列显隐：布局内常驻第三列（折叠为 16px 竖条）；embedded（设置弹窗内嵌）首访默认折叠；
+  // 展开/折叠状态持久化到 localStorage
+  const [tocCollapsed, setTocCollapsed] = useState(() => embedded
+    ? true
+    : localStorage.getItem("daybreak.knowledge.tocCollapsed") === "1");
+  function toggleTocCollapsed(next: boolean) {
+    setTocCollapsed(next);
+    localStorage.setItem("daybreak.knowledge.tocCollapsed", next ? "1" : "0");
+  }
   const tocScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
     if (tocScrollTimer.current) clearTimeout(tocScrollTimer.current);
@@ -428,24 +438,19 @@ export function KnowledgeFileViewer({
     [isMd, draft],
   );
 
-  /** 大纲跳转：取当前模式的预览 pane（预览态 previewPaneRef / 分栏态 splitRightRef），
-   *  平滑滚动到第 i 个渲染标题（源标题序 === DOM 序，pane 内直接取第 i 个） */
+  // 大文件护栏：md 超 50 万字符不挂载 WYSIWYG 编辑器，自动降级为分栏模式（状态栏提示）；
+  // 渲染/跳转/大纲一律按派生 effMode 走（渲染期派生，不走 effect setState）
+  const largeMd = isMd && draft.length > KB_MD_WYSIWYG_MAX;
+  const effMode: "wysiwyg" | "split" | "source" = largeMd && viewMode === "wysiwyg" ? "split" : viewMode;
+
+  /** 大纲跳转：取当前模式的滚动容器（WYSIWYG 态 wysiwygPaneRef / 分栏态 splitRightRef；
+   *  大文件降级态视同分栏），平滑滚动到第 i 个渲染标题（源标题序 === DOM 序，容器内直接取第 i 个） */
   function jumpToHeading(i: number) {
-    const pane = viewMode === "preview" ? previewPaneRef.current
-      : viewMode === "split" ? splitRightRef.current
+    const pane = effMode === "split" ? splitRightRef.current
+      : effMode === "wysiwyg" ? wysiwygPaneRef.current
       : null;
     pane?.querySelectorAll("h1,h2,h3,h4,h5,h6")[i]
       ?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
-
-  /** 大纲触发区（宿主 = .wf-kbview__previewhost）：鼠标距预览区右缘 44px 内出现大纲；
-   *  大纲展开后触发区放宽到 200px，保证移入标签面板不会立刻收起；鼠标离开宿主即收起 */
-  function onTocHostMove(e: ReactMouseEvent<HTMLDivElement>) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const overToc = (e.target as HTMLElement).closest?.(".wf-kbview__toc") != null;
-    const dist = rect.right - e.clientX;
-    const shouldOpen = overToc || dist <= (tocOpen ? 200 : 44);
-    setTocOpen((v) => (v === shouldOpen ? v : shouldOpen));
   }
 
   /** 滚动 → 高亮当前节（100ms 防抖）：取「offsetTop <= pane.scrollTop + 40」的最后一个标题 */
@@ -507,9 +512,9 @@ export function KnowledgeFileViewer({
     setReading(true); setReadError(""); setSaveNote("");
     setDraft(""); setOrig(""); setOverLimit(false);
     setActiveHeading(0);
-    // md 分栏编辑（边看边改）；html 默认预览；其余默认源码编辑
+    // md 默认 WYSIWYG 编辑；html 默认 iframe 预览；其余默认源码
     const extOf = (rel.match(/\.[^.]+$/) ?? [""])[0].toLowerCase();
-    setViewMode(extOf === ".md" || extOf === ".markdown" ? "split" : (extOf === ".html" || extOf === ".htm") ? "preview" : "edit");
+    setViewMode(extOf === ".md" || extOf === ".markdown" || extOf === ".html" || extOf === ".htm" ? "wysiwyg" : "source");
     try {
       const r = await sendCommand("knowledge.read_file", { id: baseId, path: rel });
       const text = String(r.content ?? "");
@@ -591,6 +596,17 @@ export function KnowledgeFileViewer({
         >
           <span className="wf-kb-splitter__grip" />
         </div>
+        {/* 大纲第三列（文件树 | 大纲 | 编辑器）：仅 md 的 WYSIWYG/分栏态（含大文件降级）且有标题时渲染；
+            源码 / txt / html iframe 态不渲染，内容区恢复全宽 */}
+        {isMd && (effMode === "wysiwyg" || effMode === "split") && headings.length > 0 ? (
+          <MarkdownOutline
+            items={headings}
+            activeIndex={activeHeading}
+            collapsed={tocCollapsed}
+            onToggleCollapse={toggleTocCollapsed}
+            onJump={jumpToHeading}
+          />
+        ) : null}
         <div className="wf-kbview__editor">
           {openPath ? (
             <>
@@ -601,26 +617,26 @@ export function KnowledgeFileViewer({
                   <div className="wf-kbview__modes" role="group" aria-label="显示模式">
                     <button
                       type="button"
-                      className={"wf-kbview__mode" + (viewMode === "preview" ? " is-active" : "")}
-                      onClick={() => setViewMode("preview")}
+                      className={"wf-kbview__mode" + (effMode === "wysiwyg" ? " is-active" : "")}
+                      onClick={() => setViewMode("wysiwyg")}
                     >
-                      预览
+                      编辑
                     </button>
                     <button
                       type="button"
-                      className={"wf-kbview__mode" + (viewMode === "split" ? " is-active" : "")}
+                      className={"wf-kbview__mode" + (effMode === "split" ? " is-active" : "")}
                       onClick={() => setViewMode("split")}
                     >
-                      分栏编辑
+                      分栏
                     </button>
                     <button
                       type="button"
-                      className={"wf-kbview__mode" + (viewMode === "edit" ? " is-active" : "")}
-                      onClick={() => setViewMode("edit")}
+                      className={"wf-kbview__mode" + (effMode === "source" ? " is-active" : "")}
+                      onClick={() => setViewMode("source")}
                     >
                       源码
                     </button>
-                    {viewMode === "split" ? (
+                    {effMode === "split" ? (
                       <button
                         type="button"
                         className={"wf-kbview__mode wf-kbview__mode--sync" + (splitScrollSync ? " is-active" : "")}
@@ -640,9 +656,9 @@ export function KnowledgeFileViewer({
                 ) : canPreview ? (
                   <button
                     type="button" className="wf-btn wf-btn--sm"
-                    onClick={() => setViewMode(viewMode === "preview" ? "edit" : "preview")}
+                    onClick={() => setViewMode(viewMode === "wysiwyg" ? "source" : "wysiwyg")}
                   >
-                    {viewMode === "preview" ? "编辑" : "HTML 预览"}
+                    {viewMode === "wysiwyg" ? "编辑" : "HTML 预览"}
                   </button>
                 ) : null}
                 <button
@@ -658,7 +674,7 @@ export function KnowledgeFileViewer({
                 <div className="wf-kbview__state"><Loader2 size={13} className="spin" /> 正在读取…</div>
               ) : readError ? (
                 <div className="wf-kbview__state is-err">{readError}</div>
-              ) : isMd && viewMode === "split" ? (
+              ) : isMd && effMode === "split" ? (
                 <div className="wf-kbview__splitedit">
                   <textarea
                     ref={splitLeftRef}
@@ -671,50 +687,35 @@ export function KnowledgeFileViewer({
                     onScroll={() => syncSplitScroll(splitLeftRef.current, splitRightRef.current)}
                   />
                   <div
-                    className="wf-kbview__previewhost"
-                    onMouseMove={onTocHostMove}
-                    onMouseLeave={() => setTocOpen(false)}
+                    ref={splitRightRef}
+                    className="wf-kbview__preview"
+                    onScroll={() => {
+                      // 既有滚动同步 + 大纲当前节高亮，合并在同一 onScroll
+                      syncSplitScroll(splitRightRef.current, splitLeftRef.current);
+                      scheduleActiveHeading(splitRightRef.current);
+                    }}
                   >
-                    <div
-                      ref={splitRightRef}
-                      className="wf-kbview__preview"
-                      onScroll={() => {
-                        // 既有滚动同步 + 大纲当前节高亮，合并在同一 onScroll
-                        syncSplitScroll(splitRightRef.current, splitLeftRef.current);
-                        scheduleActiveHeading(splitRightRef.current);
-                      }}
-                    >
-                      <Markdown>{draft}</Markdown>
-                    </div>
-                    <MarkdownOutline items={headings} activeIndex={activeHeading} open={tocOpen} onJump={jumpToHeading} />
+                    <Markdown>{draft}</Markdown>
                   </div>
                 </div>
-              ) : canPreview && viewMode === "preview" ? (
-                isHtml ? (
-                  <div className="wf-kbview__preview wf-kbview__preview--html">
-                    <iframe
-                      title="HTML 预览"
-                      className="wf-kbview__html"
-                      sandbox="allow-scripts"
-                      srcDoc={draft}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    className="wf-kbview__previewhost"
-                    onMouseMove={onTocHostMove}
-                    onMouseLeave={() => setTocOpen(false)}
-                  >
-                    <div
-                      ref={previewPaneRef}
-                      className="wf-kbview__preview"
-                      onScroll={() => scheduleActiveHeading(previewPaneRef.current)}
-                    >
-                      <Markdown>{draft}</Markdown>
-                    </div>
-                    <MarkdownOutline items={headings} activeIndex={activeHeading} open={tocOpen} onJump={jumpToHeading} />
-                  </div>
-                )
+              ) : isMd && effMode === "wysiwyg" ? (
+                <KbMdEditor
+                  key={openPath}
+                  className="wf-kbview__mdedit"
+                  initialMd={draft}
+                  onChange={setDraft}
+                  onContainer={(el) => { wysiwygPaneRef.current = el; }}
+                  onScroll={() => scheduleActiveHeading(wysiwygPaneRef.current)}
+                />
+              ) : isHtml && viewMode === "wysiwyg" ? (
+                <div className="wf-kbview__preview wf-kbview__preview--html">
+                  <iframe
+                    title="HTML 预览"
+                    className="wf-kbview__html"
+                    sandbox="allow-scripts"
+                    srcDoc={draft}
+                  />
+                </div>
               ) : (
                 <textarea
                   className="wf-kbview__textarea"
@@ -726,10 +727,32 @@ export function KnowledgeFileViewer({
                 />
               )}
               <div className="wf-kbview__editor-foot">
+                {/* 状态栏左侧两键（仅 md）：展开/收起大纲（与 16px 竖条互斥联动同一状态）；
+                    查看源码/退出源码（源码 ↔ 编辑 切换，分栏/大文件降级态不显示） */}
+                {isMd && (effMode === "wysiwyg" || effMode === "split") && headings.length > 0 ? (
+                  <button
+                    type="button"
+                    className="wf-btn wf-btn--sm"
+                    onClick={() => toggleTocCollapsed(!tocCollapsed)}
+                  >
+                    {tocCollapsed ? "展开大纲" : "收起大纲"}
+                  </button>
+                ) : null}
+                {isMd && !largeMd && (viewMode === "wysiwyg" || viewMode === "source") ? (
+                  <button
+                    type="button"
+                    className="wf-btn wf-btn--sm"
+                    onClick={() => setViewMode(viewMode === "source" ? "wysiwyg" : "source")}
+                  >
+                    {viewMode === "source" ? "退出源码" : "查看源码"}
+                  </button>
+                ) : null}
                 {saveNote ? (
                   <span className={saveNote === "已保存" ? "is-ok" : "is-err"}>{saveNote}</span>
                 ) : overLimit ? (
                   <span className="is-err">文件超过 10 万字符，仅可预览，不可编辑保存</span>
+                ) : largeMd ? (
+                  <span className="is-err">大文件已自动降级为分栏模式</span>
                 ) : dirty ? (
                   <span className="is-dirty">有未保存的修改</span>
                 ) : (
@@ -1081,7 +1104,7 @@ export function KnowledgeManagerModal({
                     ) : null}
                   </div>
                 </div>
-                {draft.id ? <KnowledgeFileViewer key={`${draft.id}:${fileRev}`} baseId={draft.id} /> : null}
+                {draft.id ? <KnowledgeFileViewer key={`${draft.id}:${fileRev}`} baseId={draft.id} embedded={embedded} /> : null}
               </div>
             )}
             {editorOpen ? (

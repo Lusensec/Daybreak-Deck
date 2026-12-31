@@ -1,11 +1,12 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import {
-  ChevronDown, ChevronRight, Code, Eye, FileText, Folder, FolderOpen, Globe, Loader2, RefreshCw, X,
+  ChevronDown, ChevronRight, Code, Eye, FileText, Folder, FolderOpen, Globe, Loader2, RefreshCw, Workflow as WorkflowIcon, X,
 } from "lucide-react";
 import { sendCommand } from "../../services/ws";
 import { useToast } from "../../components/toast";
 import { Markdown } from "../chat/Markdown";
 import { AgentBrowserView } from "./AgentBrowserView";
+import { AgentWorkflowView, type CanvasMode } from "./AgentWorkflowView";
 import {
   buildTree, errText, formatBytes, isHtmlFile, isImageFile, isMarkdownFile, isTextFile,
   useWorkspaceFiles, type TreeNode, type WorkspaceEntry,
@@ -34,6 +35,13 @@ interface AgentSidebarProps {
   suspended: boolean;
   /** Agent 绑定的私有浏览器 profile id（空/"shared" = 共享）；影响专属标签会话键的 ·<profile> 后缀 */
   browserProfileId?: string;
+  /** Agent 档案绑定的工作流 id（"" = 未绑定，工作流页签显示空态引导） */
+  workflowId?: string;
+  /** 画布模式（read/manual/auto）：工作流页签的模式选择与建议卡行为 */
+  canvasMode?: CanvasMode;
+  onCanvasModeChange?: (mode: CanvasMode) => void;
+  /** 工作流页签空态「去绑定」回调 */
+  onBindClick?: () => void;
   onClose: () => void;
 }
 
@@ -41,9 +49,12 @@ interface AgentSidebarProps {
  * 全局 Agent 详情页右侧边栏：只读文件列表 + 内置浏览器。
  * 文件加载与类型判定复用 workspaceFiles 共享模块；浏览器页签复用 AgentBrowserView（IDE 展示区共用）。
  */
-export function AgentSidebar({ agentId, width, workspace, suspended, browserProfileId, onClose }: AgentSidebarProps) {
+export function AgentSidebar({
+  agentId, width, workspace, suspended, browserProfileId,
+  workflowId = "", canvasMode = "manual", onCanvasModeChange, onBindClick, onClose,
+}: AgentSidebarProps) {
   const toast = useToast();
-  const [tab, setTab] = useState<"files" | "browser">("files");
+  const [tab, setTab] = useState<"files" | "workflow" | "browser">("files");
 
   /** ============================ 文件页签 ============================ */
   const {
@@ -290,6 +301,15 @@ export function AgentSidebar({ agentId, width, workspace, suspended, browserProf
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "workflow"}
+          className={"agent-sidebar__tab" + (tab === "workflow" ? " is-active" : "")}
+          onClick={() => setTab("workflow")}
+        >
+          <WorkflowIcon size={13} /> 工作流
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "browser"}
           className={"agent-sidebar__tab" + (tab === "browser" ? " is-active" : "")}
           onClick={() => setTab("browser")}
@@ -467,6 +487,14 @@ export function AgentSidebar({ agentId, width, workspace, suspended, browserProf
               </>
             ) : null}
           </div>
+        ) : tab === "workflow" ? (
+          <AgentWorkflowView
+            agentId={agentId}
+            workflowId={workflowId}
+            canvasMode={canvasMode}
+            onCanvasModeChange={(m) => onCanvasModeChange?.(m)}
+            onBindClick={() => onBindClick?.()}
+          />
         ) : (
           <AgentBrowserView
             agentId={agentId}

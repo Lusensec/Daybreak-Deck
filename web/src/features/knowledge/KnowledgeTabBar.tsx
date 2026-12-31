@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocation, useNavigate } from "react-router";
 import { Loader2, Plus, X } from "lucide-react";
 import { useToast } from "../../components/toast";
 import { useKnowledgeStore } from "../workflow/knowledge";
 import { useKnowledgeTabs } from "./tabs";
 import { DetachableTab } from "../floating/DetachableTab";
+import { CtxMenu, type CtxItem, type CtxState } from "../../components/DynamicMenuNav";
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -26,6 +28,8 @@ export function KnowledgeTabBar() {
   const [newName, setNewName] = useState("未命名知识库");
   const [busy, setBusy] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
+  /** 标签右键菜单（关闭/关闭左侧/关闭其他/关闭右侧/全部关闭）：记录坐标 + 目标标签 id */
+  const [tabCtx, setTabCtx] = useState<CtxState | null>(null);
 
   const routeId = useMemo(() => {
     const m = location.pathname.match(/^\/knowledge\/([^/]+)/);
@@ -64,6 +68,28 @@ export function KnowledgeTabBar() {
       const next = remaining[remaining.length - 1];
       navigate(next ? `/knowledge/${encodeURIComponent(next.id)}` : "/knowledge");
     }
+  }
+
+  /** 批量关闭后路由兜底：当前路由的知识库若已不在打开的标签里 → 跳到激活标签或列表页 */
+  function reconcileRoute() {
+    if (!routeId) return;
+    const st = useKnowledgeTabs.getState();
+    if (st.tabs.some((t) => t.id === routeId)) return;
+    navigate(st.activeId ? `/knowledge/${encodeURIComponent(st.activeId)}` : "/knowledge");
+  }
+
+  /** 标签右键菜单项（按当前标签栏实时计算，左侧首标签的「关闭左侧」置灰） */
+  function tabCtxMenuItems(id: string): CtxItem[] {
+    const isLeftmost = tabs.findIndex((t) => t.id === id) === 0;
+    const st = useKnowledgeTabs.getState();
+    return [
+      { label: "关闭", icon: "trash", run: () => { closeOne(id); } },
+      { label: "", sep: true },
+      { label: "关闭左侧", icon: "panel-left", disabled: isLeftmost, run: () => { st.closeLeft(id); reconcileRoute(); } },
+      { label: "关闭其他", icon: "trash", run: () => { st.closeOthers(id); reconcileRoute(); } },
+      { label: "关闭右侧", icon: "panel-left", run: () => { st.closeRight(id); reconcileRoute(); } },
+      { label: "全部关闭", icon: "trash", run: () => { st.closeAll(); navigate("/knowledge"); } },
+    ];
   }
 
   async function submitCreate() {
@@ -113,6 +139,10 @@ export function KnowledgeTabBar() {
             reorderable
             onReorder={(targetKey) =>
               useKnowledgeTabs.getState().moveTab(t.id, targetKey.replace(/^knowledge::/, ""))}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setTabCtx({ x: e.clientX, y: e.clientY, target: { kind: "tab", name: t.id } });
+            }}
           />
         );
       })}
@@ -176,6 +206,15 @@ export function KnowledgeTabBar() {
             </div>
           </div>
         </div>
+      ) : null}
+
+      {tabCtx ? createPortal(
+        <CtxMenu
+          state={tabCtx}
+          items={tabCtxMenuItems(tabCtx.target.name)}
+          onClose={() => setTabCtx(null)}
+        />,
+        document.body,
       ) : null}
     </div>
   );

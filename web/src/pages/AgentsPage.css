@@ -3067,3 +3067,52 @@ body.agents-resizing {
   background: var(--accent-lo);
   color: var(--accent);
 }
+
+/* ==== 设置区「工作流绑定」选择器（两层 wf-gemenu，轻量版 AgentBindingPicker）==== */
+
+/* 触发按钮：wf-input 外观的全宽下拉（图标 + 当前绑定名 + 下箭头） */
+.wf-wbwrap {
+  position: relative;
+}
+
+.wf-wbbtn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.wf-wbbtn:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.wf-wbbtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.wf-wbbtn__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-wbbtn svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+/* 设置区靠屏左侧：二级 flyout 朝右弹出（覆盖 wf-gemenu__flyout 默认的朝左方向），
+   一层行尾箭头同向 */
+.wf-wbmenu .wf-gemenu__flyout {
+  right: auto;
+  left: calc(100% - 4px);
+}
+
+.wf-wbmenu .wf-wbmenu__chev {
+  flex: 0 0 auto;
+  color: var(--muted);
+}

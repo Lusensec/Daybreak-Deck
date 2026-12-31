@@ -1,0 +1,250 @@
+/* Agent 工作区「工作流」视图：[ 工具条 | 只读画布 | 建议卡区（manual） ] */
+.agent-wfview {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* ---- 工具条：画布模式 segmented + 撤销/刷新 ---- */
+.agent-wfview__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.agent-wfview__modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--entry-bg);
+}
+
+.agent-wfview__mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.agent-wfview__mode:hover {
+  color: var(--text);
+}
+
+.agent-wfview__mode.is-active {
+  background: var(--accent-lo);
+  color: var(--accent);
+}
+
+.agent-wfview__bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.agent-wfview__undo,
+.agent-wfview__refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--entry-bg);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-wfview__undo:hover,
+.agent-wfview__refresh:hover {
+  color: var(--text);
+}
+
+.agent-wfview__undo:disabled,
+.agent-wfview__refresh:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---- 画布区 ---- */
+.agent-wfview__canvas {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* React Flow 容器需要明确尺寸：撑满画布区（建议卡区在下方独立滚动） */
+.agent-wfview__flow {
+  flex: 1 1 auto;
+  min-height: 120px;
+}
+
+.agent-wfview__flow .react-flow {
+  background: transparent;
+}
+
+/* 画布区右上角：工作流名 + 节点数 */
+.agent-wfview__meta {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 10;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  color: var(--text);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+/* auto 模式提示条：画布区顶部 */
+.agent-wfview__autobar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transform: translateX(-50%);
+  max-width: calc(100% - 160px);
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.agent-wfview__autobar.is-error {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.agent-wfview__autobar-undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.agent-wfview__autobar-undo:hover:not(:disabled) {
+  color: var(--accent);
+}
+
+.agent-wfview__autobar-undo:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---- 建议卡区（manual 模式，画布下方） ---- */
+.agent-wfview__proposal {
+  flex: 0 1 auto;
+  max-height: 42%;
+  min-height: 0;
+  padding: 6px 8px 8px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.agent-wfview__proposal .wf-agent-proposal {
+  margin-top: 0;
+}
+
+.agent-wfview__proposal-empty {
+  padding: 8px 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* ---- 空态 / 加载 / 失效 ---- */
+.agent-wfview__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 24px;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.agent-wfview__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 20px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.agent-wfview__state--error {
+  color: color-mix(in srgb, var(--warn) 70%, var(--text));
+  word-break: break-word;
+}
+
+.agent-wfview__retry {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--entry-bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.agent-wfview__retry:hover {
+  color: var(--accent);
+}

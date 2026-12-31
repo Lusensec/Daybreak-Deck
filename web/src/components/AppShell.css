@@ -268,6 +268,8 @@
    挂在 .nav-bar-row__btn 内文字右侧：按钮本身是 inline-flex + align-items:center，
    span 直接参与 flex 排布，不破坏既有布局；进入 Agent 详情后由 store 清标记自动消失。 */
 .nav-status-dot {
+  display: inline-block;
+  vertical-align: middle;
   width: 6px;
   height: 6px;
   margin-left: 5px;

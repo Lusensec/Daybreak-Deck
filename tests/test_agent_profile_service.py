@@ -120,6 +120,32 @@ def test_duplicate_agent(iso_root):
     assert copy["tools"] == doc["tools"]
 
 
+def test_workflow_binding_field_roundtrip(iso_root):
+    """workflow_id 全链路带出：缺省 ""；create/save/get/resolve/duplicate/列表摘要。"""
+    doc = agent_profile_service.create_agent("A")
+    assert doc["workflow_id"] == ""
+    wf = workflow_service.create_workflow("目标工作流")
+    saved = agent_profile_service.save_agent({**doc, "workflow_id": wf["id"]})
+    assert saved["workflow_id"] == wf["id"]
+    assert agent_profile_service.get_agent(doc["id"])["workflow_id"] == wf["id"]
+    assert agent_profile_service.resolve(doc["id"])["workflow_id"] == wf["id"]
+    copy = agent_profile_service.duplicate_agent(doc["id"])
+    assert copy["workflow_id"] == wf["id"]
+    # 列表摘要带出 workflow_id（工作流视图反查绑定 Agent 用）
+    item = next(i for i in agent_profile_service.list_agents() if i["id"] == doc["id"])
+    assert item["workflow_id"] == wf["id"]
+
+
+def test_save_agent_rejects_missing_workflow(iso_root):
+    doc = agent_profile_service.create_agent("A")
+    with pytest.raises(agent_profile_service.AgentProfileError) as ei:
+        agent_profile_service.save_agent({**doc, "workflow_id": "no-such"})
+    assert ei.value.code == "AGENT_WORKFLOW_NOT_FOUND"
+    # 空绑定不校验，保存正常
+    saved = agent_profile_service.save_agent({**doc, "workflow_id": ""})
+    assert saved["workflow_id"] == ""
+
+
 def test_delete_agent_removes_sessions(iso_root):
     doc = agent_profile_service.create_agent("A")
     session_dir = agent_profile_service.sessions_dir(doc["id"])

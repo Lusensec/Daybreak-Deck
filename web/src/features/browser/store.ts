@@ -30,6 +30,9 @@ interface BrowserState {
    *  供浮窗（独立 JS 实例）挂载时同步主窗口已开的标签（含 Agent 专属 浏览器::Agent-xxx） */
   importTabs: (items: Array<{ id: string; url: string }>) => void;
   closeTab: (id: string) => { remaining: number; nextId: string };
+  /** 批量关闭（右键菜单）：剔除首页标签与不存在的 id；若激活标签在关闭集合内，
+   *  切到原位置最靠后的被关标签的下一个剩余标签（没有则前一个），全空则 ""；未关则保持 */
+  closeMany: (ids: string[]) => { closed: string[] };
   /** 切换某标签绑定的 profile：销毁旧标签（同 URL 以新/原 profile 后缀重建），激活重建结果；
    *  原生模式下旧宿主随之释放，attach 副作用按新 tab_id 创建指向新 user data folder 的宿主 → 登录态隔离生效 */
   switchTabProfile: (id: string, profileSuffix?: string) => BrowserTab | null;
@@ -182,6 +185,35 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
     const nextId = (tabs[idx] ?? tabs[idx - 1]).id;
     set({ tabs, activeId: nextId });
     return { remaining: tabs.length, nextId };
+  },
+
+  closeMany: (ids) => {
+    const st = get();
+    // 剔除首页标签（常驻不可关）与当前不存在的 id
+    const closed = st.tabs
+      .filter((t) => t.id !== BROWSER_HOME_ID && ids.includes(t.id))
+      .map((t) => t.id);
+    if (closed.length === 0) return { closed: [] };
+    const closedSet = new Set(closed);
+    const tabs = st.tabs.filter((t) => !closedSet.has(t.id));
+    // 激活标签未被关 → 仅移除标签，激活态不变
+    if (!closedSet.has(st.activeId)) {
+      set({ tabs });
+      return { closed };
+    }
+    // 激活标签被关 → 找其原位置的下一个剩余标签，没有则前一个；全空则 ""
+    let nextId = "";
+    const idx = st.tabs.findIndex((t) => t.id === st.activeId);
+    if (idx >= 0) {
+      for (let i = idx + 1; i < st.tabs.length; i += 1) {
+        if (!closedSet.has(st.tabs[i].id)) { nextId = st.tabs[i].id; break; }
+      }
+      for (let j = idx - 1; !nextId && j >= 0; j -= 1) {
+        if (!closedSet.has(st.tabs[j].id)) { nextId = st.tabs[j].id; break; }
+      }
+    }
+    set({ tabs, activeId: nextId });
+    return { closed };
   },
 
   setActive: (id) => set({ activeId: id }),

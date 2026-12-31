@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { Routes, Route, useLocation, useNavigate } from "react-router";
 import { Minus, X } from "lucide-react";
-import { connectBridge, fetchBridgeToken, sendCommand } from "../../services/ws";
+import { connectBridge, fetchBridgeToken, sendCommand, sendCommandFast } from "../../services/ws";
 import { useLiveRunBootstrap } from "../agent/liveRun";
 import { bindMenuEvents, useMenuStore } from "../menu/store";
 import { ToastHost } from "../../components/toast";
@@ -67,6 +67,9 @@ export default function FloatShell() {
     () => import("../../components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
   );
   const resizeTeardown = useRef<null | (() => void)>(null);
+  // 窗口左上角逻辑坐标缓存：挂载时预取 + 拖动过程同步更新，起拖首帧即可算出精确偏移
+  // （不再用 clientX 近似兜底，DPI 缩放屏下不跳；drag_begin 仍保留用于全屏还原校准）
+  const rectRef = useRef<{ x: number; y: number } | null>(null);
   const loc = useLocation();
   const navigate = useNavigate();
 
@@ -112,6 +115,21 @@ export default function FloatShell() {
     document.title = label;
   }, [label]);
 
+  // 预取窗口矩形 + 通知 index.html 里的临时拖动条「FloatShell 拖动已就绪」：
+  // 拖动条只在就绪标志置位后才撤，避免 React 首屏 head 一出现就交接、桥接未 online 时空窗。
+  useEffect(() => {
+    (window as unknown as { __floatDragReady?: boolean }).__floatDragReady = true;
+    let alive = true;
+    void sendCommandFast("float.get_rect", { key }).then((r) => {
+      if (!alive) return;
+      const rect = ((r as { rect?: { x?: number; y?: number } })?.rect ?? r) as { x?: number; y?: number };
+      const rx = Number(rect.x);
+      const ry = Number(rect.y);
+      if (Number.isFinite(rx) && Number.isFinite(ry)) rectRef.current = { x: rx, y: ry };
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [key]);
+
   /** 标题栏拖动：移动超过 3px 才真正开始（避免干扰双击全屏）。
    *  开始前先问后端要当前矩形；若处于双击全屏态，后端会先还原到原尺寸并让光标落在
    *  标题栏同一相对位置，然后前端用「光标屏幕坐标 - 窗口原点」的固定偏移流式跟随。 */
@@ -142,7 +160,8 @@ export default function FloatShell() {
       pending = null;
       if (!t) return;
       inFlight += 1;
-      void sendCommand("float.move", { key, x: t.x, y: t.y })
+      rectRef.current = { x: t.x, y: t.y };
+      void sendCommandFast("float.move", { key, x: t.x, y: t.y })
         .catch(() => {})
         .finally(() => {
           inFlight -= 1;
@@ -156,17 +175,21 @@ export default function FloatShell() {
       flush();
     };
     const begin = () => {
-      // 立即用同步兜底偏移启动拖动：窗口原点 X ≈ screenX - clientX，故 offX = clientX（按下点即窗框相对
-      // 原点偏移）。首帧就能移动——消除冷启动时等 float.drag_begin 往返导致的「按住却拖不动」卡顿。
-      const bx = sx - cx; // 窗口原点 X 的同步近似（无缩放时精确）
-      const by = sy - cy;
-      offX = sx - bx; // = cx
-      offY = sy - by; // = cy
+      // 优先用预取/上次拖动缓存的真实窗口原点算偏移（DPI 缩放屏下也精确）；
+      // 缓存未就绪才回退「screenX - clientX」近似兜底。
+      const cached = rectRef.current;
+      if (cached) {
+        offX = sx - cached.x;
+        offY = sy - cached.y;
+      } else {
+        offX = cx;
+        offY = cy;
+      }
       ready = true;
       schedule();
       // 后台校准：float.drag_begin 返回真实窗口矩形（含全屏还原/DPI 修正），就绪后覆盖偏移
       // 并补一帧，使拖动从「近似跟随」平滑过渡到「精确跟随」（不阻塞首帧）。
-      void sendCommand(
+      void sendCommandFast(
         "float.drag_begin", { key, sx, sy, ratio, title_h: cy }, 5000,
       ).then((r) => {
         const rect = ((r as { rect?: { x?: number; y?: number } })?.rect ?? r) as { x?: number; y?: number };
@@ -175,6 +198,7 @@ export default function FloatShell() {
         const ry = Number(rect.y);
         if (Number.isFinite(rx)) offX = sx - rx;
         if (Number.isFinite(ry)) offY = sy - ry;
+        if (Number.isFinite(rx) && Number.isFinite(ry)) rectRef.current = { x: rx, y: ry };
         schedule();
       }).catch(() => {});
     };
@@ -310,7 +334,12 @@ export default function FloatShell() {
         onPointerDown={onHeadPointerDown}
         onDoubleClick={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
-          void sendCommand("float.maximize", { key }).catch(() => {});
+          void sendCommandFast("float.maximize", { key }).then((r) => {
+            const rect = ((r as { rect?: { x?: number; y?: number } })?.rect ?? r) as { x?: number; y?: number };
+            const rx = Number(rect.x);
+            const ry = Number(rect.y);
+            if (Number.isFinite(rx) && Number.isFinite(ry)) rectRef.current = { x: rx, y: ry };
+          }).catch(() => {});
         }}
         title="按住拖动窗口 · 双击 全屏/还原"
       >

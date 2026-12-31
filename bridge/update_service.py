@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.93"
+APP_VERSION = "3.2.95"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,26 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.95":
+"""
+画布 Agent 退役，全局 Agent 工作区接管画布操作（绑定方向反转）：
+1、删除工作流画布内嵌 Agent 面板（前端 AgentChatPanel / 工具栏 Agent 按钮）与画布聊天后端（workflow.agent.chat/cancel/config RPC、workflow_agent_service 双 LLM 聊天循环）；LLM 执行统一收敛到 agent.chat 单一引擎
+2、Agent 档案新增 workflow_id 单绑定（agent.save 校验工作流存在性，缺失报 AGENT_WORKFLOW_NOT_FOUND）；Agent 详情页设置区新增「工作流绑定」两层选择器（工作流分组 → 组内工作流）
+3、canvas 工具授予收紧：档案勾选 canvas: 工具 且 绑定工作流同时满足才授予（删除无 canvas 条目回退全量兜底）；画布语境注入 3 行纪律 preamble + 画布实时上下文（节点 schema / 画布快照 / 最近运行 / 浏览器状态）
+4、agent.chat 新增 canvas_mode（read / manual / auto，缺省 manual）：read 剥画布写工具；auto 校验通过自动应用（快照可撤销）；manual 出建议卡；新增 workflow.agent.draft RPC 查询当前建议单与撤销可用性
+5、Agent IDE 工作区新增「工作流」视图（默认开启，图标栏按钮③）：只读渲染绑定工作流画布（workflow.changed 实时刷新），manual 模式展示建议卡（应用 / 撤销），auto 模式自动应用提示；未绑定显示空态引导；普通模式右侧「工作区」侧边栏同步新增「工作流」页签（文件 / 工作流 / 浏览器），两种模式共用同一视图组件
+6、预置「画布助手」定位为示例 Agent（不绑工作流，绑定由用户自选），seed 幂等并对存量档案做一次性字段对齐
+""",
+    "v3.2.94":
+"""
+画布 Agent 可绑定全局 Agent，画布能力透明化：
+1、新增 canvas: 工具族（12 个画布操作工具）：绑定画布时按档案白名单授予，未勾 canvas: 条目的存量档案回退全量授予；read 模式剥写工具；shell/桌面类危险工具不并入
+2、workflow.agent.chat 支持 agent_id：模型/参数/提示词/技能/知识/记忆全部由绑定 Agent 的 profile 驱动，经通用执行循环 run_agent 执行，事件映射回 workflow.agent.*（前端画布时间线结构不变）；不绑定走原内置循环，行为不变
+3、启动幂等 seed 能力资产：预置 Agent「画布助手」（canvas_assistant，auto_memory 开）+ 技能「画布操作手册」（canvas_manual，用户可编辑）+ 知识条目「画布节点选型导读」（canvas_knowledge）；用户删除后不复活
+4、画布会话落盘到绑定 Agent 的 sessions/（sid=canvas_wf_<工作流id>），消息带 source=workflow_canvas 来源标记；轮末记忆自动沉淀跟随档案 auto_memory 开关
+5、画布 Agent 面板新增绑定选择器（默认「画布助手」，两层分组菜单，可换任意 Agent / 不绑定）；绑定态透出技能/知识 chips 与模型名 badge，隐藏面板级技能/知识勾选器；工具时间线补齐 save_memory / skill_load / knowledge_search 中文标签
+6、全局 Agent 详情页工具白名单新增「画布工具」可勾选分组（排序：内置 → 浏览器 → 桌面 → 画布 → 插件），勾选后绑定画布时仅授予这些 canvas 工具，画布面板/绑定 Agent 能力透明可见
+""",
     "v3.2.93":
 """
 Agent 档案持久化支持 full 执行档：

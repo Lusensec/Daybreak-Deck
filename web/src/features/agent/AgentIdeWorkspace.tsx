@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown, ChevronRight, Code, Ellipsis, Eye, ExternalLink, FileText, Folder, FolderOpen, FolderTree, Globe,
-  Loader2, RefreshCw, X,
+  Loader2, RefreshCw, Workflow as WorkflowIcon, X,
 } from "lucide-react";
 import { sendCommand } from "../../services/ws";
 import { useToast } from "../../components/toast";
 import { Markdown } from "../chat/Markdown";
 import { AgentBrowserView } from "./AgentBrowserView";
+import { AgentWorkflowView, type CanvasMode } from "./AgentWorkflowView";
 import {
   buildTree, errText, formatBytes, isHtmlFile, isImageFile, isMarkdownFile, isTextFile,
   useWorkspaceFiles, type TreeNode, type WorkspaceEntry,
@@ -28,11 +29,21 @@ export interface AgentIdeWorkspaceProps {
   onTreeResizeEnd: () => void;
   /** 展示区「浏览器」tab 是否存在（图标栏按钮②） */
   browserOpen: boolean;
+  /** 展示区「工作流」tab 是否存在（图标栏按钮③） */
+  workflowOpen: boolean;
+  /** Agent 档案绑定的工作流 id（"" = 未绑定，工作流视图显示空态） */
+  workflowId: string;
+  /** 画布模式（存 idePrefs.canvasMode）：read 剥写工具 / manual 建议单 / auto 自动应用 */
+  canvasMode: CanvasMode;
   onToggleTree: () => void;
   onToggleBrowser: () => void;
+  onToggleWorkflow: () => void;
+  onCanvasModeChange: (mode: CanvasMode) => void;
+  /** 工作流视图空态「去绑定」：展开左侧设置区并提示 */
+  onWorkflowBindClick: () => void;
   /** 已打开文件 tab（工作区相对路径，按打开顺序） */
   files: string[];
-  /** 激活 tab："browser" | 文件相对路径 | ""（空态） */
+  /** 激活 tab："browser" | "workflow" | 文件相对路径 | ""（空态） */
   activeTab: string;
   onSelectTab: (tab: string) => void;
   onOpenFile: (path: string) => void;
@@ -193,13 +204,15 @@ function FilePreviewPane({ rootAbs, path, writing, reloadTick, onOpenSystem }: F
 
 /**
  * IDE 模式工作区：`[ 图标栏 | 文件树 | 展示区 ]`。
- * 展示区顶部为文件 tab 条 + 末尾「浏览器」tab（受图标栏按钮②控制），主体按激活 tab 渲染
- * 浏览器（AgentBrowserView，原生 WebView2 / iframe）或文件预览（文本/Markdown/HTML/图片）。
+ * 展示区顶部为文件 tab 条 + 末尾「浏览器」（图标栏按钮②）与「工作流」（图标栏按钮③）tab，
+ * 主体按激活 tab 渲染：浏览器（AgentBrowserView，原生 WebView2 / iframe）、
+ * 工作流只读画布（AgentWorkflowView，Agent 绑定的工作流）或文件预览（文本/Markdown/HTML/图片）。
  */
 export function AgentIdeWorkspace({
   agentId, workspace, browserProfileId,
   treeOpen, treeWidth, onTreeWidthChange, onTreeResizeStart, onTreeResizeEnd,
-  browserOpen, onToggleTree, onToggleBrowser,
+  browserOpen, workflowOpen, workflowId, canvasMode,
+  onToggleTree, onToggleBrowser, onToggleWorkflow, onCanvasModeChange, onWorkflowBindClick,
   files, activeTab, onSelectTab, onOpenFile, onCloseFile,
   writingPath, reloadTick, suspended, onRootAbsChange,
 }: AgentIdeWorkspaceProps) {
@@ -352,7 +365,7 @@ export function AgentIdeWorkspace({
 
   useEffect(() => {
     measureOverflow();
-  }, [measureOverflow, files, browserOpen, writingPath]);
+  }, [measureOverflow, files, browserOpen, workflowOpen, writingPath]);
 
   useEffect(() => {
     const el = tabScrollRef.current;
@@ -380,11 +393,12 @@ export function AgentIdeWorkspace({
   }, [menuOpen]);
 
   const showBrowser = activeTab === "browser" && browserOpen;
-  const activeFile = activeTab && activeTab !== "browser" && files.includes(activeTab) ? activeTab : "";
+  const showWorkflow = activeTab === "workflow" && workflowOpen;
+  const activeFile = activeTab && activeTab !== "browser" && activeTab !== "workflow" && files.includes(activeTab) ? activeTab : "";
 
   return (
     <div className="agents-ide">
-      {/* 最左侧图标栏：① 文件树开关 ② 浏览器开关（= 展示区「浏览器」tab 的唯一开关） */}
+      {/* 最左侧图标栏：① 文件树开关 ② 浏览器开关（= 展示区「浏览器」tab 的唯一开关）③ 工作流开关（= 展示区「工作流」tab 的唯一开关） */}
       <div className="agents-ide__rail">
         <button
           type="button"
@@ -403,6 +417,15 @@ export function AgentIdeWorkspace({
           aria-pressed={browserOpen}
         >
           <Globe size={15} />
+        </button>
+        <button
+          type="button"
+          className={"agents-ide__rail-btn" + (workflowOpen ? " is-active" : "")}
+          onClick={onToggleWorkflow}
+          title={workflowOpen ? "隐藏工作流" : "显示工作流"}
+          aria-pressed={workflowOpen}
+        >
+          <WorkflowIcon size={15} />
         </button>
       </div>
 
@@ -541,6 +564,17 @@ export function AgentIdeWorkspace({
                 <span className="agents-ide__tab-name">浏览器</span>
               </button>
             ) : null}
+            {workflowOpen ? (
+              <button
+                type="button"
+                className={"agents-ide__tab agents-ide__tab--workflow" + (activeTab === "workflow" ? " is-active" : "")}
+                onClick={() => onSelectTab("workflow")}
+                title="工作流"
+              >
+                <WorkflowIcon size={12} />
+                <span className="agents-ide__tab-name">工作流</span>
+              </button>
+            ) : null}
           </div>
           {overflow ? (
             <div className="agents-ide__tab-overflow">
@@ -579,6 +613,17 @@ export function AgentIdeWorkspace({
                       <span className="agents-ide__tab-menu-name">浏览器</span>
                     </button>
                   ) : null}
+                  {workflowOpen ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={"agents-ide__tab-menu-item" + (activeTab === "workflow" ? " is-active" : "")}
+                      onClick={() => { onSelectTab("workflow"); setMenuOpen(false); }}
+                    >
+                      <WorkflowIcon size={12} />
+                      <span className="agents-ide__tab-menu-name">工作流</span>
+                    </button>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -591,6 +636,14 @@ export function AgentIdeWorkspace({
               agentId={agentId}
               browserProfileId={browserProfileId}
               suspended={suspended || treeResizing}
+            />
+          ) : showWorkflow ? (
+            <AgentWorkflowView
+              agentId={agentId}
+              workflowId={workflowId}
+              canvasMode={canvasMode}
+              onCanvasModeChange={onCanvasModeChange}
+              onBindClick={onWorkflowBindClick}
             />
           ) : activeFile ? (
             <FilePreviewPane
