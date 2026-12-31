@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.96"
+APP_VERSION = "3.2.97"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.97":
+"""
+Agent IDE 工作区 tab 管理重构 + 大纲导轨简化：
+1、AgentIdeWorkspace 明确 tab 状态模型：已打开文件 tab（按打开顺序）+ 浏览器 / 工作流 tab（图标栏按钮②③控制、渲染固定在左端）；新增 ideCloseMany 批量关闭文件 tab（右键菜单），仅作用于文件 tab，激活回退链：原位下一个/上一个剩余文件 → 浏览器 → 工作流 → 空态
+2、大纲导轨（outlineRail）简化：收起态整列不渲染（内容区全宽、无 16px 竖条占位），展开由宿主底栏「大纲」键触发（宿主直接持有状态）；移除上一版折叠竖条，managers / WorkflowPage.css 同步瘦身
+3、AgentsPage 配套批量关闭 tab 交互与样式
+""",
     "v3.2.96":
 """
 LLM 瞬态重试 + 断点续接 + 大纲导轨增强：

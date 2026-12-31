@@ -696,6 +696,18 @@ body.agents-resizing {
   justify-content: flex-end;
 }
 
+/* 助手行：头像叠进滚动容器的 26px 左留白（对话目录刻度槽），正文顶格排布；
+   绝对定位后不参与 flex gap，气泡直接从 26px 留白右缘起 */
+.agents-chat__msg--assistant {
+  position: relative;
+}
+
+.agents-chat__msg--assistant .agents-chat__avatar {
+  position: absolute;
+  left: -26px;
+  top: 0;
+}
+
 .agents-chat__avatar {
   display: inline-flex;
   align-items: center;

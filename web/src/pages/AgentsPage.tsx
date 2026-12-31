@@ -1798,7 +1798,7 @@ function writeAgentIdePrefs(agentId: string, prefs: AgentIdePrefs) {
   }
 }
 
-/** IDE 展示区 tab 状态：已打开文件（按打开顺序）+ 末尾浏览器 / 工作流 tab（受图标栏按钮②③控制） */
+/** IDE 展示区 tab 状态：已打开文件（按打开顺序）+ 浏览器 / 工作流 tab（受图标栏按钮②③控制，渲染固定在左端） */
 interface IdeTabsState {
   files: string[];
   /** 激活 tab："browser" | "workflow" | 文件相对路径 | ""（空态） */
@@ -2389,6 +2389,36 @@ export function AgentDetailPage() {
       }
       let nextLast = cur.lastFile;
       if (nextActive !== "browser" && nextActive !== "") nextLast = nextActive;
+      else if (!nextFiles.includes(nextLast)) nextLast = nextFiles[nextFiles.length - 1] ?? "";
+      return { ...cur, files: nextFiles, active: nextActive, lastFile: nextLast };
+    });
+  }, []);
+
+  /** 批量关闭文件 tab（右键菜单）：只作用于文件 tab，浏览器/工作流 tab（图标栏开关）不参与；
+   *  激活回退链与 ideCloseFile 一致：原位的下一个/上一个剩余文件 → 浏览器 → 工作流 → 空态 */
+  const ideCloseMany = useCallback((paths: string[]) => {
+    const closing = new Set(paths.filter(Boolean));
+    if (closing.size === 0) return;
+    setIdeTabs((cur) => {
+      const nextFiles = cur.files.filter((p) => !closing.has(p));
+      if (nextFiles.length === cur.files.length) return cur;
+      let nextActive = cur.active;
+      if (closing.has(cur.active)) {
+        const idx = cur.files.indexOf(cur.active);
+        let fallback = "";
+        for (let i = idx + 1; i < cur.files.length; i += 1) {
+          if (!closing.has(cur.files[i])) { fallback = cur.files[i]; break; }
+        }
+        if (!fallback) {
+          for (let i = idx - 1; i >= 0; i -= 1) {
+            if (!closing.has(cur.files[i])) { fallback = cur.files[i]; break; }
+          }
+        }
+        if (!fallback) fallback = cur.browserOpen ? "browser" : cur.workflowOpen ? "workflow" : "";
+        nextActive = fallback;
+      }
+      let nextLast = cur.lastFile;
+      if (nextActive !== "browser" && nextActive !== "workflow" && nextActive !== "") nextLast = nextActive;
       else if (!nextFiles.includes(nextLast)) nextLast = nextFiles[nextFiles.length - 1] ?? "";
       return { ...cur, files: nextFiles, active: nextActive, lastFile: nextLast };
     });
@@ -5813,6 +5843,7 @@ export function AgentDetailPage() {
               onSelectTab={ideSelectTab}
               onOpenFile={ideOpenFile}
               onCloseFile={ideCloseFile}
+              onCloseMany={ideCloseMany}
               writingPath={ideTabs.writingPath}
               reloadTick={ideTabs.reloadTick}
               suspended={historyOpen || usageOpen || ideResizing}

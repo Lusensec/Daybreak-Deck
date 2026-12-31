@@ -10,8 +10,8 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-  Bot, Braces, Check, ChevronDown, ChevronRight, Code2, Columns2, Copy, Download, FileArchive, FileText, Folder, FolderOpen,
-  List, Loader2, MoreHorizontal, MoveVertical, Package, Plus, Puzzle, Search, Settings, Sparkles, Trash2, Wrench, X,
+  Bot, Braces, Check, ChevronDown, ChevronRight, Code2, Copy, Download, FileArchive, FileText, Folder, FolderOpen,
+  List, Loader2, MoreHorizontal, Package, Plus, Puzzle, Search, Settings, Sparkles, Trash2, Wrench, X,
 } from "lucide-react";
 import { useToast } from "../../components/toast";
 import { confirmOpen } from "../../components/ConfirmDialog";
@@ -33,7 +33,6 @@ import {
 import { useSubagentStore, type SubagentConfig } from "./subagents";
 import { useSettingsModal } from "../../store/settingsModal";
 import { EmptyState, SearchInput } from "../../ui";
-import { Markdown } from "../chat/Markdown";
 import { MarkdownOutline } from "../knowledge/outlineRail";
 import { KbMdEditor, KB_MD_WYSIWYG_MAX } from "../knowledge/KbMdEditor";
 import { extractHeadings } from "../knowledge/markdownOutline";
@@ -316,7 +315,7 @@ export function KnowledgeFileViewer({
   const [saveNote, setSaveNote] = useState("");
   const [readError, setReadError] = useState("");
   // md 默认 WYSIWYG 编辑（Crepe）；html 默认 iframe 预览；其余文本只有源码态
-  const [viewMode, setViewMode] = useState<"wysiwyg" | "split" | "source">("wysiwyg");
+  const [viewMode, setViewMode] = useState<"wysiwyg" | "source">("wysiwyg");
   // 左侧文件列表右键菜单：file=null 为空白处（库级操作），否则为文件级操作
   const [ctx, setCtx] = useState<{ x: number; y: number; file: KbFileItem | null } | null>(null);
   const toast = useToast();
@@ -376,16 +375,10 @@ export function KnowledgeFileViewer({
     setCtx({ x: e.clientX, y: e.clientY, file: f });
   }
 
-  // 分栏编辑滚动同步：左右两栏按滚动比例（scrollTop/(scrollHeight-clientHeight)）互相同步；
-  // 开关默认开，右上角「滚动同步」按钮可关；syncLock 防止 A→B→A 反馈环
-  const splitLeftRef = useRef<HTMLTextAreaElement | null>(null);
-  const splitRightRef = useRef<HTMLDivElement | null>(null);
-  const splitSyncLock = useRef(false);
-  const [splitScrollSync, setSplitScrollSync] = useState(true);
-  // md 大纲列：WYSIWYG 态/分栏态的滚动容器 ref、当前节索引（0 起）、滚动高亮防抖计时器
+  // md 大纲列：WYSIWYG 态的滚动容器 ref、当前节索引（0 起）、滚动高亮防抖计时器
   const wysiwygPaneRef = useRef<HTMLDivElement | null>(null);
   const [activeHeading, setActiveHeading] = useState(0);
-  // 大纲列显隐：布局内常驻第三列（折叠为 16px 竖条）；embedded（设置弹窗内嵌）首访默认折叠；
+  // 大纲列显隐：布局内常驻第三列（收起时整列不渲染，内容区全宽）；embedded（设置弹窗内嵌）首访默认收起；
   // 展开/折叠状态持久化到 localStorage
   const [tocCollapsed, setTocCollapsed] = useState(() => embedded
     ? true
@@ -399,18 +392,6 @@ export function KnowledgeFileViewer({
     if (tocScrollTimer.current) clearTimeout(tocScrollTimer.current);
   }, []);
 
-  function syncSplitScroll(src?: HTMLElement | null, dst?: HTMLElement | null, force = false) {
-    // force=true：切换「滚动同步」为开启时立即对齐一次——此时 state 还是旧值（闭包），需绕过检查
-    if ((!splitScrollSync && !force) || !src || !dst) return;
-    if (splitSyncLock.current) { splitSyncLock.current = false; return; }
-    const maxSrc = src.scrollHeight - src.clientHeight;
-    const ratio = maxSrc > 0 ? src.scrollTop / maxSrc : 0;
-    const target = ratio * (dst.scrollHeight - dst.clientHeight);
-    if (Math.abs(dst.scrollTop - target) < 1) return;
-    splitSyncLock.current = true;
-    dst.scrollTop = target;
-    window.requestAnimationFrame(() => { splitSyncLock.current = false; });
-  }
   // 文件列表 / 编辑区之间可拖拽分隔（宽度持久化）
   const {
     width: filesWidth,
@@ -452,17 +433,15 @@ export function KnowledgeFileViewer({
     [isMd, draft],
   );
 
-  // 大文件护栏：md 超 50 万字符不挂载 WYSIWYG 编辑器，自动降级为分栏模式（状态栏提示）；
+  // 大文件护栏：md 超 50 万字符不挂载 WYSIWYG 编辑器，自动降级为源码模式（状态栏提示）；
   // 渲染/跳转/大纲一律按派生 effMode 走（渲染期派生，不走 effect setState）
   const largeMd = isMd && draft.length > KB_MD_WYSIWYG_MAX;
-  const effMode: "wysiwyg" | "split" | "source" = largeMd && viewMode === "wysiwyg" ? "split" : viewMode;
+  const effMode: "wysiwyg" | "source" = largeMd && viewMode === "wysiwyg" ? "source" : viewMode;
 
-  /** 大纲跳转：取当前模式的滚动容器（WYSIWYG 态 wysiwygPaneRef / 分栏态 splitRightRef；
-   *  大文件降级态视同分栏），平滑滚动到第 i 个渲染标题（源标题序 === DOM 序，容器内直接取第 i 个） */
+  /** 大纲跳转：取当前模式的滚动容器（WYSIWYG 态 wysiwygPaneRef；源码态无渲染标题可跳），
+   *  平滑滚动到第 i 个渲染标题（源标题序 === DOM 序，容器内直接取第 i 个） */
   function jumpToHeading(i: number) {
-    const pane = effMode === "split" ? splitRightRef.current
-      : effMode === "wysiwyg" ? wysiwygPaneRef.current
-      : null;
+    const pane = effMode === "wysiwyg" ? wysiwygPaneRef.current : null;
     pane?.querySelectorAll("h1,h2,h3,h4,h5,h6")[i]
       ?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -549,8 +528,8 @@ export function KnowledgeFileViewer({
     finally { setSaving(false); }
   }
 
-  // 大纲列可见性（md 的 WYSIWYG/分栏态（含大文件降级）且有标题）：大纲列、大纲分隔条与底栏「大纲」键共用
-  const tocVisible = isMd && (effMode === "wysiwyg" || effMode === "split") && headings.length > 0;
+  // 大纲列可见性（md 的 WYSIWYG 态且有标题）：大纲列、大纲分隔条与底栏「大纲」键共用
+  const tocVisible = isMd && effMode === "wysiwyg" && headings.length > 0;
 
   return (
     <div className="wf-kbview">
@@ -616,7 +595,7 @@ export function KnowledgeFileViewer({
         >
           <span className="wf-kb-splitter__grip" />
         </div>
-        {/* 大纲第三列（文件树 | 大纲 | 编辑器）：仅 md 的 WYSIWYG/分栏态（含大文件降级）且有标题时渲染；
+        {/* 大纲第三列（文件树 | 大纲 | 编辑器）：仅 md 的 WYSIWYG 态且有标题时渲染；
             源码 / txt / html iframe 态不渲染，内容区恢复全宽。
             展开态列宽可拖拽（列与编辑区之间的分隔条，宽度持久化 daybreak.knowledge.tocWidth） */}
         {tocVisible ? (
@@ -625,7 +604,6 @@ export function KnowledgeFileViewer({
             activeIndex={activeHeading}
             collapsed={tocCollapsed}
             width={tocWidth}
-            onToggleCollapse={toggleTocCollapsed}
             onJump={jumpToHeading}
           />
         ) : null}
@@ -661,30 +639,6 @@ export function KnowledgeFileViewer({
                 <div className="wf-kbview__state"><Loader2 size={13} className="spin" /> 正在读取…</div>
               ) : readError ? (
                 <div className="wf-kbview__state is-err">{readError}</div>
-              ) : isMd && effMode === "split" ? (
-                <div className="wf-kbview__splitedit">
-                  <textarea
-                    ref={splitLeftRef}
-                    className="wf-kbview__textarea"
-                    value={draft}
-                    spellCheck={false}
-                    readOnly={overLimit}
-                    placeholder="（空文件）"
-                    onChange={(e) => setDraft(e.target.value)}
-                    onScroll={() => syncSplitScroll(splitLeftRef.current, splitRightRef.current)}
-                  />
-                  <div
-                    ref={splitRightRef}
-                    className="wf-kbview__preview"
-                    onScroll={() => {
-                      // 既有滚动同步 + 大纲当前节高亮，合并在同一 onScroll
-                      syncSplitScroll(splitRightRef.current, splitLeftRef.current);
-                      scheduleActiveHeading(splitRightRef.current);
-                    }}
-                  >
-                    <Markdown>{draft}</Markdown>
-                  </div>
-                </div>
               ) : isMd && effMode === "wysiwyg" ? (
                 <KbMdEditor
                   key={openPath}
@@ -715,8 +669,7 @@ export function KnowledgeFileViewer({
               )}
               <div className="wf-kbview__editor-foot">
                 {/* 状态栏左侧图标键组（模式切换统一入口；原头栏「编辑/分栏/源码」三键已并入此处，图标 + tooltip）：
-                    大纲（md，与 16px 竖条互斥联动）｜ 分栏/退出分栏（md）｜
-                    滚动同步（md 分栏态，亮起=开）｜ 查看源码/退出源码（md/html，wysiwyg↔source） */}
+                    大纲（md WYSIWYG 态，收起时大纲列整列消失）｜ 查看源码/退出源码（md/html，wysiwyg↔source） */}
                 {tocVisible ? (
                   <button
                     type="button"
@@ -726,33 +679,6 @@ export function KnowledgeFileViewer({
                     onClick={() => toggleTocCollapsed(!tocCollapsed)}
                   >
                     <List size={14} />
-                  </button>
-                ) : null}
-                {isMd ? (
-                  <button
-                    type="button"
-                    className="wf-btn wf-btn--sm wf-btn--icon"
-                    title={viewMode === "split" ? "退出分栏" : "分栏（源码 + 实时预览双栏）"}
-                    aria-label={viewMode === "split" ? "退出分栏" : "分栏"}
-                    onClick={() => setViewMode(viewMode === "split" ? "wysiwyg" : "split")}
-                  >
-                    <Columns2 size={14} />
-                  </button>
-                ) : null}
-                {isMd && effMode === "split" ? (
-                  <button
-                    type="button"
-                    className={"wf-btn wf-btn--sm wf-btn--icon" + (splitScrollSync ? " is-active" : "")}
-                    aria-pressed={splitScrollSync}
-                    title={splitScrollSync ? "分栏滚动同步已开启（点击关闭）" : "分栏滚动同步已关闭（点击开启）"}
-                    onClick={() => {
-                      const next = !splitScrollSync;
-                      setSplitScrollSync(next);
-                      // 开启时立即按左栏位置对齐一次右栏（force 绕过旧 state 闭包）
-                      if (next) syncSplitScroll(splitLeftRef.current, splitRightRef.current, true);
-                    }}
-                  >
-                    <MoveVertical size={14} />
                   </button>
                 ) : null}
                 {(isMd || canPreview) && !largeMd ? (
@@ -771,7 +697,7 @@ export function KnowledgeFileViewer({
                 ) : overLimit ? (
                   <span className="is-err">文件超过 10 万字符，仅可预览，不可编辑保存</span>
                 ) : largeMd ? (
-                  <span className="is-err">大文件已自动降级为分栏模式</span>
+                  <span className="is-err">大文件已自动降级为源码模式</span>
                 ) : dirty ? (
                   <span className="is-dirty">有未保存的修改</span>
                 ) : (

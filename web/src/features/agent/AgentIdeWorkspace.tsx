@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronDown, ChevronRight, Code, Ellipsis, Eye, ExternalLink, FileText, Folder, FolderOpen, FolderTree, Globe,
   Loader2, RefreshCw, Workflow as WorkflowIcon, X,
 } from "lucide-react";
 import { sendCommand } from "../../services/ws";
 import { useToast } from "../../components/toast";
+import { CtxMenu, type CtxItem } from "../../components/DynamicMenuNav";
 import { Markdown } from "../chat/Markdown";
 import { AgentBrowserView } from "./AgentBrowserView";
 import { AgentWorkflowView, type CanvasMode } from "./AgentWorkflowView";
@@ -48,6 +50,8 @@ export interface AgentIdeWorkspaceProps {
   onSelectTab: (tab: string) => void;
   onOpenFile: (path: string) => void;
   onCloseFile: (path: string) => void;
+  /** 批量关闭文件 tab（右键菜单「关闭左侧/其他/右侧/全部关闭」；浏览器/工作流 tab 不参与） */
+  onCloseMany: (paths: string[]) => void;
   /** 正在被 Agent 写入的相对路径（"" = 无） */
   writingPath: string;
   /** 写入完成等触发预览重新读取的计数器 */
@@ -204,7 +208,8 @@ function FilePreviewPane({ rootAbs, path, writing, reloadTick, onOpenSystem }: F
 
 /**
  * IDE 模式工作区：`[ 图标栏 | 文件树 | 展示区 ]`。
- * 展示区顶部为文件 tab 条 + 末尾「浏览器」（图标栏按钮②）与「工作流」（图标栏按钮③）tab，
+ * 展示区顶部为「浏览器」（图标栏按钮②）与「工作流」（图标栏按钮③）tab 固定在左端 +
+ * 文件 tab（按打开顺序排在其后），
  * 主体按激活 tab 渲染：浏览器（AgentBrowserView，原生 WebView2 / iframe）、
  * 工作流只读画布（AgentWorkflowView，Agent 绑定的工作流）或文件预览（文本/Markdown/HTML/图片）。
  */
@@ -213,11 +218,13 @@ export function AgentIdeWorkspace({
   treeOpen, treeWidth, onTreeWidthChange, onTreeResizeStart, onTreeResizeEnd,
   browserOpen, workflowOpen, workflowId, canvasMode,
   onToggleTree, onToggleBrowser, onToggleWorkflow, onCanvasModeChange, onWorkflowBindClick,
-  files, activeTab, onSelectTab, onOpenFile, onCloseFile,
+  files, activeTab, onSelectTab, onOpenFile, onCloseFile, onCloseMany,
   writingPath, reloadTick, suspended, onRootAbsChange,
 }: AgentIdeWorkspaceProps) {
   const toast = useToast();
   const { rootAbs, entries, truncated, loading, error, missing, reload } = useWorkspaceFiles(agentId, workspace, true);
+  /** 文件 tab 右键菜单（关闭/关闭左侧/关闭其他/关闭右侧/全部关闭）：记录坐标 + 目标文件路径 */
+  const [tabCtx, setTabCtx] = useState<{ x: number; y: number; target: string } | null>(null);
 
   useEffect(() => {
     onRootAbsChange?.(rootAbs);
@@ -396,6 +403,23 @@ export function AgentIdeWorkspace({
   const showWorkflow = activeTab === "workflow" && workflowOpen;
   const activeFile = activeTab && activeTab !== "browser" && activeTab !== "workflow" && files.includes(activeTab) ? activeTab : "";
 
+  /** 文件 tab 右键菜单项（方案 A：只作用于文件 tab，浏览器/工作流开关 tab 不参与；
+   *  左端「关闭左侧」/ 右端「关闭右侧」/ 仅剩一个文件「关闭其他」置灰） */
+  function tabCtxItems(target: string): CtxItem[] {
+    const idx = files.indexOf(target);
+    const left = idx > 0 ? files.slice(0, idx) : [];
+    const right = idx >= 0 && idx < files.length - 1 ? files.slice(idx + 1) : [];
+    const others = files.filter((p) => p !== target);
+    return [
+      { label: "关闭", icon: "trash", run: () => { onCloseFile(target); } },
+      { label: "", sep: true },
+      { label: "关闭左侧", icon: "panel-left", disabled: left.length === 0, run: () => { if (left.length) onCloseMany(left); } },
+      { label: "关闭其他", icon: "trash", disabled: others.length === 0, run: () => { if (others.length) onCloseMany(others); } },
+      { label: "关闭右侧", icon: "panel-left", disabled: right.length === 0, run: () => { if (right.length) onCloseMany(right); } },
+      { label: "全部关闭", icon: "trash", run: () => { if (files.length) onCloseMany(files); } },
+    ];
+  }
+
   return (
     <div className="agents-ide">
       {/* 最左侧图标栏：① 文件树开关 ② 浏览器开关（= 展示区「浏览器」tab 的唯一开关）③ 工作流开关（= 展示区「工作流」tab 的唯一开关） */}
@@ -528,31 +552,6 @@ export function AgentIdeWorkspace({
       <div className="agents-ide__display">
         <div className="agents-ide__tabs" ref={tabsRef}>
           <div className="agents-ide__tab-scroll" ref={tabScrollRef}>
-            {files.map((p) => {
-              const active = activeTab === p;
-              return (
-                <div key={p} className={"agents-ide__tab" + (active ? " is-active" : "")}>
-                  <button
-                    type="button"
-                    className="agents-ide__tab-main"
-                    onClick={() => onSelectTab(p)}
-                    title={p}
-                  >
-                    <FileText size={12} />
-                    <span className="agents-ide__tab-name">{baseName(p)}</span>
-                    {writingPath === p ? <span className="agents-ide__tab-writing">正在写入…</span> : null}
-                  </button>
-                  <button
-                    type="button"
-                    className="agents-ide__tab-close"
-                    onClick={() => onCloseFile(p)}
-                    title="关闭"
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-              );
-            })}
             {browserOpen ? (
               <button
                 type="button"
@@ -575,6 +574,38 @@ export function AgentIdeWorkspace({
                 <span className="agents-ide__tab-name">工作流</span>
               </button>
             ) : null}
+            {files.map((p) => {
+              const active = activeTab === p;
+              return (
+                <div
+                  key={p}
+                  className={"agents-ide__tab" + (active ? " is-active" : "")}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setTabCtx({ x: e.clientX, y: e.clientY, target: p });
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="agents-ide__tab-main"
+                    onClick={() => onSelectTab(p)}
+                    title={p}
+                  >
+                    <FileText size={12} />
+                    <span className="agents-ide__tab-name">{baseName(p)}</span>
+                    {writingPath === p ? <span className="agents-ide__tab-writing">正在写入…</span> : null}
+                  </button>
+                  <button
+                    type="button"
+                    className="agents-ide__tab-close"
+                    onClick={() => onCloseFile(p)}
+                    title="关闭"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              );
+            })}
           </div>
           {overflow ? (
             <div className="agents-ide__tab-overflow">
@@ -589,19 +620,6 @@ export function AgentIdeWorkspace({
               </button>
               {overflow && menuOpen ? (
                 <div className="agents-ide__tab-menu" role="menu">
-                  {files.map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      role="menuitem"
-                      className={"agents-ide__tab-menu-item" + (activeTab === p ? " is-active" : "")}
-                      onClick={() => { onSelectTab(p); setMenuOpen(false); }}
-                      title={p}
-                    >
-                      <FileText size={12} />
-                      <span className="agents-ide__tab-menu-name">{p}</span>
-                    </button>
-                  ))}
                   {browserOpen ? (
                     <button
                       type="button"
@@ -624,6 +642,19 @@ export function AgentIdeWorkspace({
                       <span className="agents-ide__tab-menu-name">工作流</span>
                     </button>
                   ) : null}
+                  {files.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      role="menuitem"
+                      className={"agents-ide__tab-menu-item" + (activeTab === p ? " is-active" : "")}
+                      onClick={() => { onSelectTab(p); setMenuOpen(false); }}
+                      title={p}
+                    >
+                      <FileText size={12} />
+                      <span className="agents-ide__tab-menu-name">{p}</span>
+                    </button>
+                  ))}
                 </div>
               ) : null}
             </div>
@@ -661,6 +692,15 @@ export function AgentIdeWorkspace({
             </div>
           )}
         </div>
+
+        {tabCtx ? createPortal(
+          <CtxMenu
+            state={{ x: tabCtx.x, y: tabCtx.y, target: { kind: "tab", name: tabCtx.target } }}
+            items={tabCtxItems(tabCtx.target)}
+            onClose={() => setTabCtx(null)}
+          />,
+          document.body,
+        ) : null}
       </div>
     </div>
   );

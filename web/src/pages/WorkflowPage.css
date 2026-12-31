@@ -4208,6 +4208,10 @@ body.kb-resizing {
   min-height: 0;
   min-width: 0;
 }
+/* 分隔条与知识库视图底色统一为 panel，消除 7px 热区透出的页面灰底（「灰色缝隙」） */
+.wf-kbview .wf-kb-splitter,
+.wf-pluginlib__body .wf-kb-splitter { background: var(--panel); }
+.wf-kbview { background: var(--panel); }
 .wf-kbview__files {
   flex: 0 0 auto;
   width: 250px;
@@ -4315,20 +4319,10 @@ body.kb-resizing {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-offset);
 }
-/* 分栏编辑：源码区焦点改为弱「边框着色」（左栏右分隔线染主题色），替代全局 2px 蓝环在大面板上的突兀感 */
-.wf-kbview__splitedit .wf-kbview__textarea:focus-visible {
-  outline: none;
-  border-right: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-}
 .wf-kbview__textarea[readonly] { color: var(--muted); }
 /* 头栏右侧按钮组（保存） */
 .wf-kbview__editor-ops { display: flex; gap: 6px; flex: 0 0 auto; align-items: center; }
-/* 状态栏「滚动同步」开关亮态（wf-btn--sm + is-active） */
-.wf-kbview__editor-foot .wf-btn--sm.is-active {
-  color: var(--accent);
-  background: var(--accent-lo);
-}
-/* 状态栏图标键（大纲 / 分栏 / 滚动同步 / 源码）：无边框融入底栏背景，hover 轻浮起 + tooltip（title） */
+/* 状态栏图标键（大纲 / 源码）：无边框融入底栏背景，hover 轻浮起 + tooltip（title） */
 .wf-kbview__editor-foot .wf-btn--icon {
   display: inline-flex;
   align-items: center;
@@ -4341,23 +4335,6 @@ body.kb-resizing {
 .wf-kbview__editor-foot .wf-btn--icon:hover {
   background: var(--panel);
   color: var(--text);
-}
-/* md 分栏编辑：左源码（可编辑）+ 右实时渲染，边看边改（Typora 式） */
-.wf-kbview__splitedit {
-  display: flex;
-  flex: 1 1 auto;
-  min-height: 0;
-}
-.wf-kbview__splitedit .wf-kbview__textarea {
-  flex: 1 1 50%;
-  min-width: 0;
-  overflow: auto;
-  border-right: 1px solid var(--border);
-}
-.wf-kbview__splitedit .wf-kbview__preview {
-  flex: 1 1 50%;
-  min-width: 0;
-  overflow: auto;
 }
 /* md / html 预览态 */
 .wf-kbview__preview {
@@ -4396,18 +4373,13 @@ body.kb-resizing {
   width: 100%; height: 100%; min-height: 120px;
   border: none; display: block;
 }
-/* md 大纲列：布局内常驻第三列（文件树 | 大纲 | 编辑器），折叠为 16px 竖条；
-   滚动容器是 .wf-kbview__preview 本身（分栏编辑时源码/预览为兄弟节点） */
+/* md 大纲列：布局内常驻第三列（文件树 | 大纲 | 编辑器）；收起时整列不渲染，内容区全宽 */
 .wf-kbview__preview { position: relative; } /* heading offsetTop 相对 pane 计算 */
-.wf-kbview__splitedit .wf-kbview__preview {
-  flex: 1 1 50%;
-  min-height: 0;
-}
-/* 展开态：180px 大纲列（顶栏「大纲」+ 折叠按钮 + 层级内缩标签列表） */
+/* 展开态：180px 大纲列（顶栏「大纲」标题 + 层级内缩标签列表） */
 .wf-kbview__toc-col {
   flex: 0 0 180px;
   min-width: 0; /* 标签 nowrap 长文会把 min-content 撑宽（实测 295px），min-width:0 钳回 180px，标签靠 ellipsis 截断 */
-  border-right: 1px solid var(--border);
+  /* 右侧分隔线由后续的可拖拽分隔条（.wf-kb-splitter）承担，列自身不再加 border-right，避免双实线 + 空列 */
   background: var(--panel);
   display: flex;
   flex-direction: column;
@@ -4426,53 +4398,10 @@ body.kb-resizing {
   font-size: 11px;
   color: var(--muted);
 }
-.wf-kbview__toc-col-toggle {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  border: 0;
-  padding: 2px;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  transition: color 0.15s ease, background 0.15s ease;
-}
-.wf-kbview__toc-col-toggle:hover {
-  color: var(--text);
-  background: var(--entry-bg);
-}
 .wf-kbview__toc-col-list {
   flex: 1;
   overflow-y: auto;
   padding: 4px;
-}
-/* 折叠态：16px 竖条（chevron 展开按钮 + 竖排「大纲」文字提示，点击展开） */
-.wf-kbview__toc-col-rail {
-  flex: 0 0 16px;
-  border: 0;
-  border-right: 1px solid var(--border);
-  background: var(--panel);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  row-gap: 8px;
-  padding: 6px 0;
-  box-sizing: border-box;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-.wf-kbview__toc-col-rail:hover {
-  background: var(--entry-bg);
-}
-.wf-kbview__toc-col-rail-icon {
-  color: var(--muted);
-}
-.wf-kbview__toc-col-rail-label {
-  writing-mode: vertical-rl;
-  font-family: var(--font-ui);
-  font-size: 11px;
-  color: var(--muted);
 }
 /* 大纲标签项：--toc-d 为组件内联给出的缩进量（相对最浅层级，4/14/24/34 阶梯） */
 .wf-kbview__toc-item {
