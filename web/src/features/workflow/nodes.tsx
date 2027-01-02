@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { Handle, Position, useNodesStore, useViewportStore, type Node, type NodeProps } from "@xyflow/react";
 import {
   AudioLines, Bot, Camera, Check, CheckCircle2, ChevronDown, ChevronRight, CircleSlash, Clock, Code2, Combine, Copy, FileText, Flag,
-  FolderOpen, GitBranch, Globe, Group, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
+  FolderOpen, GitBranch, GitFork, Globe, Group, Image as ImageIcon, Keyboard, Layers, LoaderCircle, MousePointerClick, Play, Puzzle, Repeat,
   ScanText, Send, Sparkles, StickyNote, Terminal, Video, Workflow as WorkflowIcon, Wrench, XCircle, Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -69,6 +69,7 @@ const NODE_ICONS: Record<WorkflowNodeType, LucideIcon> = {
   batch: Layers,
   aggregate: Combine,
   async_task: Zap,
+  fanout: GitFork,
   note: StickyNote,
   group: Group,
   tool: Wrench,
@@ -159,6 +160,12 @@ export function nodeSummary(type: string, data: Record<string, unknown>): string
       const base = type === "batch" ? `批处理 ${text(data.items) || "未配置数组"}`
         : "异步分支";
       return `${base} · 子节点 ${count}`;
+    }
+    case "fanout": {
+      const mode = text(data.mode) || "agent";
+      const modeLabel = mode === "browser" ? "浏览器" : mode === "subflow" ? "子流程" : "Agent";
+      const concurrency = Number(data.concurrency ?? 3) || 3;
+      return `扇出 · ${modeLabel} · 并发 ${concurrency} · ${text(data.items) || "未配置数组"}`;
     }
     case "note": {
       const noteContent = text(data.content);

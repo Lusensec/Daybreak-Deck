@@ -62,6 +62,19 @@ export interface LiveQuestion {
   ts?: string;
 }
 
+/** Agent 任意步骤暂停（builtin:interrupt）聚合项：pending 待确认，resolved 为 resumed/stopped/timeout/cancelled */
+export interface LiveInterrupt {
+  pending_id: string;
+  request_id: string;
+  tool_call_id?: string;
+  reason: string;
+  options: string[];
+  status: "pending" | "resumed" | "stopped" | "timeout" | "cancelled";
+  answer?: string;
+  chosen_option?: string;
+  ts?: string;
+}
+
 /**
  * 进行中的全局 Agent 对话快照（按 request_id 存）。
  *
@@ -98,6 +111,8 @@ export interface LiveRunSnapshot {
   approvals: LiveApproval[];
   /** Agent 反问（ask_user）聚合：pending 待作答 / answered / timeout / cancelled */
   questions: LiveQuestion[];
+  /** Agent 任意步骤暂停（interrupt）聚合：pending 待确认 / resumed / stopped / timeout / cancelled */
+  interrupts: LiveInterrupt[];
 }
 
 interface LiveRunState {
@@ -148,6 +163,14 @@ function findRunningTool(run: LiveRunSnapshot, toolName: string) {
   return null;
 }
 
+/** 运行终结（done/cancelled/error）时把仍 pending 的暂停卡归为 cancelled，避免残留「等待确认」。
+ *  正常路径下后端 cancel/超时已发 interrupt_resolved，这里只是兜底。 */
+function finalizePendingInterrupts(run: LiveRunSnapshot) {
+  for (const it of run.interrupts) {
+    if (it.status === "pending") it.status = "cancelled";
+  }
+}
+
 export const useLiveRun = create<LiveRunState>((set, get) => ({
   runs: {},
 
@@ -172,6 +195,7 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
       active: true,
       approvals: [],
       questions: [],
+      interrupts: [],
     };
     return { runs };
   }),
@@ -383,6 +407,52 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
         ));
         break;
       }
+      case "agent.chat.interrupt_request": {
+        // 镜像 approvals：按 pending_id 去重 upsert 一条 pending 暂停
+        const pendingId = String(p.pending_id ?? "");
+        if (!pendingId) return;
+        run.interrupts = [
+          ...run.interrupts.filter((x) => x.pending_id !== pendingId),
+          {
+            pending_id: pendingId,
+            request_id: rid,
+            tool_call_id: p.tool_call_id ? String(p.tool_call_id) : undefined,
+            reason: String(p.reason ?? ""),
+            options: Array.isArray(p.options)
+              ? p.options.map((o) => String(o)).filter(Boolean)
+              : [],
+            status: "pending",
+            ts: p.ts ? String(p.ts) : undefined,
+          },
+        ];
+        const waiting = findRunningTool(run, "builtin:interrupt");
+        if (waiting && waiting.tool.status === "running") waiting.tool.status = "waiting";
+        run.status = "Agent 请求在任意步骤暂停，等待你确认…";
+        break;
+      }
+      case "agent.chat.interrupt_resolved": {
+        // 镜像 approvals 的 resolved：对应条目翻状态（resumed/stopped/timeout/cancelled）
+        const pendingId = String(p.pending_id ?? "");
+        const status = p.status === "resumed" || p.status === "stopped"
+          || p.status === "timeout" || p.status === "cancelled"
+          ? p.status : "cancelled";
+        run.interrupts = run.interrupts.map((x) => (
+          x.pending_id === pendingId
+            ? {
+                ...x,
+                status,
+                answer: p.answer ? String(p.answer) : x.answer,
+                chosen_option: p.chosen_option ? String(p.chosen_option) : x.chosen_option,
+              }
+            : x
+        ));
+        const decided = findRunningTool(run, "builtin:interrupt");
+        if (decided && decided.tool.status === "waiting") {
+          decided.tool.status = status === "resumed" ? "running" : "denied";
+        }
+        run.status = status === "resumed" ? "已确认继续，正在执行…" : "已确认暂停/放弃，正在收尾…";
+        break;
+      }
       case "agent.chat.error": {
         run.status = String(p.message ?? p.code ?? "生成失败");
         run.error = run.status;
@@ -396,6 +466,7 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
         run.streaming = false;
         run.ended = true;
         run.active = false; // 终态：清「运行中」标记（Agent 状态黄点据此消失）
+        finalizePendingInterrupts(run);
         break;
       }
       case "agent.chat.cancelled": {
@@ -410,6 +481,7 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
         run.streaming = false;
         run.ended = true;
         run.active = false; // 终态：取消同样清「运行中」标记（用户主动停止不打完成标，但运行态归零）
+        finalizePendingInterrupts(run);
         break;
       }
       case "agent.chat.done": {
@@ -417,6 +489,7 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
         run.ended = true;
         run.active = false;
         run.status = "";
+        finalizePendingInterrupts(run);
         break;
       }
       default:
@@ -456,6 +529,7 @@ export function useLiveRunBootstrap() {
       "agent.chat.delta", "agent.chat.reasoning", "agent.chat.step",
       "agent.chat.approval_request", "agent.chat.approval_resolved",
       "agent.chat.ask_user_request", "agent.chat.ask_user_resolved",
+      "agent.chat.interrupt_request", "agent.chat.interrupt_resolved",
       "agent.chat.error", "agent.chat.done", "agent.chat.cancelled",
     ];
     const unsubs = types.map((t) => subscribeEvent(t, (p) => {

@@ -297,7 +297,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   const [computerUseEnabled, setComputerUseEnabled] = useState<boolean | null>(null);
   // 「默认浏览器首页」：内置浏览器固定「首页」标签打开的网址（browser_home_url）
   const [browserHomeUrl, setBrowserHomeUrl] = useState(BROWSER_HOME_URL);
-  // 「窗口铺满屏幕」：开启时窗口铺满显示器全屏矩形 + 关闭 Win11 窗口圆角（window_fullscreen，默认开）
+  // 「窗口铺满屏幕」：开启时窗口铺满显示器工作区（不盖任务栏）+ 关闭 Win11 窗口圆角（window_fullscreen，默认开）
   const [windowFullscreen, setWindowFullscreen] = useState<boolean | null>(null);
   // v3.1.28「允许局域网设备访问」：开关 + 可访问地址（network.info）
   // v3.2.9：局域网访问口令（lan_access_code）——开启共享后局域网设备须先输口令换 token
@@ -1000,7 +1000,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   }
 
   /** 窗口铺满屏幕（window_fullscreen 存桥接侧 config/settings.json，即时生效）：
-   *  开启 → 窗口铺满显示器全屏矩形（含任务栏区域）并关闭 Win11 窗口圆角；
+   *  开启 → 窗口铺满显示器工作区（不盖任务栏）并关闭 Win11 窗口圆角；
    *  关闭 → 回退「工作区 80% 居中 + 系统圆角」。仅 Windows 窗口模式生效。 */
   async function saveWindowFullscreen(next: boolean) {
     if (windowFullscreen === next) return;
@@ -1008,8 +1008,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       await sendCommand("settings.set", { window_fullscreen: next });
       setWindowFullscreen(next);
     }, next
-      ? "已开启：窗口立即铺满屏幕（含任务栏区域），并关闭系统窗口圆角"
-      : "已关闭：窗口立即回退为工作区居中（保留任务栏与系统圆角）");
+      ? "已开启：窗口立即铺满工作区（不盖任务栏），并关闭系统窗口圆角"
+      : "已关闭：窗口立即回退为工作区 80% 居中（保留系统圆角）");
   }
 
   /** 运行结束后折叠 Agent 思考与运行过程（agent_collapse_process 存桥接侧 config/settings.json，即时生效） */
@@ -1838,7 +1838,7 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <div className="settings-row__main">
                     <div className="settings-row__label">窗口铺满屏幕</div>
                     <div className="settings-row__desc">
-                      开启时窗口铺满显示器全屏矩形（含任务栏区域）并关闭 Win11 窗口圆角（直角）；关闭时窗口居中于工作区并保留系统圆角。切换即时生效，仅 Windows 窗口模式生效。
+                      开启时窗口铺满显示器工作区（不盖任务栏）并关闭 Win11 窗口圆角（直角）；关闭时窗口居中于工作区并保留系统圆角。切换即时生效，仅 Windows 窗口模式生效。
                     </div>
                   </div>
                   <label className={"settings-switch" + (windowFullscreen === true ? " is-on" : "")} title="窗口铺满屏幕">

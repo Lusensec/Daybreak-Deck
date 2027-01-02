@@ -141,10 +141,32 @@ def _read_http_error(e: urllib.error.HTTPError) -> tuple[int, dict]:
     return e.code, body
 
 
-def _gitee_get(path: str, token: str, owner: str, repo: str) -> tuple[int, dict]:
-    """GET https://gitee.com/api/v5/... 返回 (status_code, response_json)。
+def _parse_contents(resp: Any) -> "tuple[str, Any]":
+    """归一化 Gitee contents 接口的 **200 响应体**。
 
-    401/403/404 不抛异常，返回状态码供调用方判断；网络不可达返回 (0, {"error": ...})。"""
+    Gitee contents API 的语义与直觉相反：
+      - 单个文件 → dict（含 sha/content）
+      - 目录     → list（元素为 dict；即使目录里只有文件，也仍是 list）
+      - **路径不存在 → 200 + []（空数组），而不是 404**；404 仅在 ref 非法等情况下出现
+    因此 200 的响应体类型不固定（dict 或 list），调用方必须先归一化再取字段，
+    不能直接对响应体调 `.get()`（list 会抛 'list' object has no attribute 'get'）。
+
+    返回 (kind, payload)：kind ∈ {"file","dir","none","bad"}；payload 为文件对象 dict
+    （kind=="file" 时，sha/content 从它取），其余情况为 None。
+    """
+    if isinstance(resp, dict):
+        return "file", resp
+    if isinstance(resp, list):
+        # 对"具体文件路径"的查询而言，非空 list 即目录；空 list 即路径不存在
+        return ("dir", None) if resp else ("none", None)
+    return "bad", None
+
+
+def _gitee_get(path: str, token: str, owner: str, repo: str) -> tuple[int, Any]:
+    """GET https://gitee.com/api/v5/... 返回 (status_code, 响应体)。
+
+    401/403/404 不抛异常，返回状态码供调用方判断；网络不可达返回 (0, {"error": ...})。
+    响应体类型随接口语义变化（dict / list），调用方需用 _parse_contents 归一化。"""
     url = f"{_GITEE_API}{path}"
     req = urllib.request.Request(url, headers=_gitee_headers(token))
     try:
@@ -158,10 +180,10 @@ def _gitee_get(path: str, token: str, owner: str, repo: str) -> tuple[int, dict]
 
 def _gitee_put_content(owner: str, repo: str, path: str,
                        base64_content: str, commit_msg: str,
-                       token: str, sha: str = "") -> tuple[int, dict]:
+                       token: str, sha: str = "") -> tuple[int, Any]:
     """PUT /repos/{owner}/{repo}/contents/{path}
 
-    sha 非空 → 更新；sha 为空 → 创建。返回 (status, resp)。"""
+    sha 非空 → 更新；sha 为空 → 创建。返回 (status, 响应体)；响应体正常为 dict。"""
     url = f"{_GITEE_API}/repos/{owner}/{repo}/contents/{path.lstrip('/')}"
     body: Dict[str, Any] = {
         "message": commit_msg,
@@ -318,10 +340,26 @@ def run_backup(bus) -> dict:
                 bus.emit("backup.done", {"status": "error", "message": "网络不可达，请检查网络连接"})
             return {"ok": False, "message": "网络不可达，请检查网络连接"}
         sha = ""
-        if status == 200 and isinstance(resp, dict):
-            sha = str(resp.get("sha") or "")
+        if status == 200:
+            # Gitee contents 的 200 响应体可能是 dict（文件）或 list（目录 / 不存在 → 200+[]）
+            kind, payload = _parse_contents(resp)
+            if kind == "dir":
+                msg = f"目标路径在仓库中是目录而非文件：{target}"
+                _record_result("error", msg)
+                if bus is not None:
+                    bus.emit("backup.done", {"status": "error", "message": msg})
+                return {"ok": False, "message": msg}
+            if kind == "bad":
+                msg = f"查询 {target} 响应形态异常（HTTP 200）"
+                _record_result("error", msg)
+                if bus is not None:
+                    bus.emit("backup.done", {"status": "error", "message": msg})
+                return {"ok": False, "message": msg}
+            if kind == "file":
+                sha = str((payload or {}).get("sha") or "")
+            # kind=="none"（Gitee 200+[]）→ 不存在，sha 空走创建
         elif status != 404:
-            msg = str(resp.get("message") or "")
+            msg = str(resp.get("message") or "") if isinstance(resp, dict) else str(resp)
             _record_result("error", f"查询 {target} 失败（HTTP {status}）{msg}".strip())
             if bus is not None:
                 bus.emit("backup.done", {"status": "error",
@@ -344,7 +382,7 @@ def run_backup(bus) -> dict:
             if bus is not None:
                 bus.emit("backup.done", {"status": "error", "message": "文件冲突（sha 不匹配）"})
             return {"ok": False, "message": "上传冲突（sha 不匹配）"}
-        msg = str(put_resp.get("message") or "")
+        msg = str(put_resp.get("message") or "") if isinstance(put_resp, dict) else str(put_resp)
         _record_result("error", f"上传 {target} 失败（HTTP {put_status}）{msg}".strip())
         if bus is not None:
             bus.emit("backup.done", {"status": "error",
@@ -542,8 +580,16 @@ def restore_files(paths: list, bus) -> dict:
                 bus.emit("backup.restore_done", {"status": "error", "message": msg, "count": restored})
             return {"ok": False, "message": msg}
 
+        # Gitee contents 的 200 响应体可能是 list（不存在 → 200+[] / 目录），先归一化
+        kind, payload = _parse_contents(resp)
+        if kind != "file" or not isinstance(payload, dict):
+            msg = f"Gitee 仓库中文件不存在：{remote_path}"
+            if bus is not None:
+                bus.emit("backup.restore_done", {"status": "error", "message": msg, "count": restored})
+            return {"ok": False, "message": msg}
+
         # 解码并写入
-        content_b64 = str(resp.get("content") or "")
+        content_b64 = str(payload.get("content") or "")
         if not content_b64:
             msg = f"文件内容为空：{remote_path}"
             if bus is not None:

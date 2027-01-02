@@ -624,7 +624,7 @@ def _tool_exists(menu: str, name: str) -> bool:
 #: - code / browser_js 运行时 strict=False，未知 ${...} 会原样保留（常见于 JS 模板字符串）。
 _REF_LENIENT_TYPES = {"start", "code", "browser_js"}
 #: 容器节点的 body 延迟到子运行插值，顶层校验不扫描，避免把子画布引用误判为失效。
-_REF_CONTAINER_TYPES = {"loop", "batch", "async_task"}
+_REF_CONTAINER_TYPES = {"loop", "batch", "async_task", "fanout"}
 
 
 def _iter_string_values(value):
@@ -723,6 +723,9 @@ def _variable_ref_errors(nodes, known: set, active, workflow: dict) -> list[str]
                     elif name not in names:
                         errors.append(
                             f"节点 {nid}（{ntype}）引用的变量 ${{{ref}}} 未定义：{head}.{name}")
+                    continue
+                # 扇出节点：${fanout.index/item/length/key} 由运行时逐项注入
+                if head == "fanout" and ntype == "fanout":
                     continue
                 if head not in known:
                     errors.append(
@@ -960,7 +963,7 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
                 region.add(t)
                 for nid in sorted(region):
                     ntype = known_types.get(nid, "")
-                    if ntype in ("loop", "batch", "async_task"):
+                    if ntype in ("loop", "batch", "async_task", "fanout"):
                         label = tf_edge.get(last_if, "?")
                         errors.append(f"IF 回跳区域（边 {label}）内含容器节点 {nid}，暂不支持")
                         break
@@ -1033,7 +1036,7 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
         if not isinstance(n, dict):
             continue
         ntype = str(n.get("type") or "")
-        if ntype in ("loop", "batch", "async_task"):
+        if ntype in ("loop", "batch", "async_task", "fanout"):
             data = n.get("data") if isinstance(n.get("data"), dict) else {}
             body = data.get("body")
             body_nodes = body.get("nodes") if isinstance(body, dict) else None
@@ -1097,7 +1100,57 @@ def validate_workflow(workflow: dict, check_tools: bool = True,
                 errors.append(f"节点 {n.get('id')}（async_task）缺少子画布节点")
         if ntype == "workflow":
             errors.extend(_validate_workflow_node(n, data, wid, stack))
+        if ntype == "fanout":
+            errors.extend(_validate_fanout_node(n, data))
 
+    return errors
+
+
+def _validate_fanout_node(node: dict, data: dict) -> list[str]:
+    """扇出节点按 mode 做配置校验（运行时校验，与节点必填校验同阶段）。"""
+    nid = node.get("id")
+    errors: list[str] = []
+    mode = str(data.get("mode") or "agent").strip().lower()
+    if mode not in _FANOUT_MODES:
+        return [f"节点 {nid}（fanout）的 mode 无效：{mode or '(空)'}"]
+    if mode == "agent":
+        bound_id = str(data.get("agent_id") or "").strip()
+        if bound_id:
+            from . import agent_profile_service
+            try:
+                agent_profile_service.get_agent(bound_id)
+            except agent_profile_service.AgentProfileError:
+                errors.append(f"节点 {nid}（fanout）引用的 Agent 不存在：{bound_id}")
+        if not str(data.get("prompt") or "").strip():
+            errors.append(f"节点 {nid}（fanout）缺少任务提示词")
+        if not bound_id:
+            for key, label in (("model", "模型"), ("base_url", "接口地址")):
+                if not str(data.get(key) or "").strip():
+                    errors.append(f"节点 {nid}（fanout）缺少{label}")
+    elif mode == "browser":
+        steps = data.get("steps")
+        has_steps = isinstance(steps, list) and any(isinstance(s, dict) for s in steps)
+        if not has_steps and not str(data.get("url") or "").strip():
+            errors.append(f"节点 {nid}（fanout）缺少 steps 或 url")
+        for step in steps if isinstance(steps, list) else []:
+            if not isinstance(step, dict):
+                continue
+            action = str(step.get("action") or "").strip().lower()
+            if action not in _BROWSER_FANOUT_ACTIONS:
+                errors.append(
+                    f"节点 {nid}（fanout）存在未知浏览器动作：{action or '(空)'}")
+            elif action == "open" and not str(step.get("url") or "").strip():
+                errors.append(f"节点 {nid}（fanout）的 open 步骤缺少 url")
+            elif action in ("wait", "click", "input", "extract") and not str(
+                    step.get("selector") or "").strip():
+                errors.append(f"节点 {nid}（fanout）的 {action} 步骤缺少 selector")
+            elif action == "js" and not str(step.get("script") or "").strip():
+                errors.append(f"节点 {nid}（fanout）的 js 步骤缺少 script")
+    else:
+        body = data.get("body")
+        body_nodes = body.get("nodes") if isinstance(body, dict) else None
+        if not isinstance(body_nodes, list) or not body_nodes:
+            errors.append(f"节点 {nid}（fanout）缺少子画布节点")
     return errors
 
 
@@ -1177,6 +1230,218 @@ def _prune_runs_locked() -> None:
     finished.sort(key=lambda item: str(item[1].get("started_at") or ""))
     for rid, _ in finished[:overflow]:
         _runs.pop(rid, None)
+
+
+# ---- 运行状态持久化 + 操作日志 + 暂停控制 ----
+# 运行态落盘目录：<项目根>/data/run_states/<run_id>.json（与产物归档 data/runs 分离）
+_RUNS_STATE_DIR_NAME = "run_states"
+_OPERATION_LOG_CAP = 1000
+
+
+def runs_state_dir() -> Path:
+    """运行状态持久化目录。"""
+    return _PROJECT_ROOT / "data" / _RUNS_STATE_DIR_NAME
+
+
+def _run_state_path(run_id) -> Path:
+    return runs_state_dir() / f"{_safe_file_stem(run_id)}.json"
+
+
+def _run_snapshot(run: dict) -> dict:
+    """运行记录快照（get_run_status 返回值即持久化格式，二者保持同构）。"""
+    with run["lock"]:
+        return {
+            "run_id": run["run_id"],
+            "workflow_id": run["workflow_id"],
+            "status": run["status"],
+            "recovered": run.get("recovered", False),
+            "started_at": run["started_at"],
+            "finished_at": run["finished_at"],
+            "paused": bool(run.get("paused", False)),
+            "pause_target": run.get("pause_target"),
+            "nodes": {nid: _node_snapshot(rec)
+                      for nid, rec in (run.get("nodes") or {}).items()},
+            "variables": copy.deepcopy(run.get("variables") or {}),
+            "branches": copy.deepcopy(run.get("branches") or {}),
+            "operation_log": copy.deepcopy(run.get("operation_log") or []),
+            "fanouts": copy.deepcopy(run.get("fanouts") or {}),
+        }
+
+
+def _persist_run_state(run: dict) -> None:
+    """原子落盘顶层运行状态（节点更新 / 暂停恢复 / 扇出进度 / 结束均触发）。
+
+    子运行（loop/batch/async/workflow 子画布）不落盘，避免文件数膨胀；
+    持久化失败只忽略，不能影响执行与事件推送。
+    """
+    if not run.get("_persist"):
+        return
+    try:
+        snapshot = _run_snapshot(run)
+        snapshot["updated_at"] = _now()
+        path = _run_state_path(run["run_id"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent),
+                                   prefix=".state-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(snapshot, f, ensure_ascii=False, default=str)
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception:  # noqa: BLE001 —— 落盘失败不能影响运行
+        pass
+
+
+def _load_persisted_run(run_id) -> dict | None:
+    """从磁盘读取已落盘运行快照；不存在或损坏返回 None。"""
+    rid = str(run_id or "").strip()
+    if not rid:
+        return None
+    try:
+        path = _run_state_path(rid)
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("run_id") == rid:
+            data.setdefault("paused", False)
+            data.setdefault("pause_target", None)
+            data.setdefault("operation_log", [])
+            data.setdefault("fanouts", {})
+            return data
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _list_persisted_run_summaries() -> list[dict]:
+    """磁盘上的运行摘要（给 list_runs 在内存淘汰 / 重启后兜底）。"""
+    out: list[dict] = []
+    try:
+        directory = runs_state_dir()
+        if not directory.is_dir():
+            return out
+        for path in directory.glob("*.json"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            if not isinstance(data, dict) or not data.get("run_id"):
+                continue
+            out.append({
+                "run_id": str(data.get("run_id")),
+                "workflow_id": str(data.get("workflow_id") or ""),
+                "status": str(data.get("status") or ""),
+                "started_at": str(data.get("started_at") or ""),
+                "finished_at": data.get("finished_at"),
+                "paused": bool(data.get("paused", False)),
+            })
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _new_pause_ctl() -> dict:
+    """暂停控制器：顶层运行与其子运行共享同一实例（暂停可穿透 loop/batch 子画布）。
+
+    event 置位 = 允许执行（未暂停）；清除 = 暂停等待恢复。
+    target 非空时仅在该节点（且 belonged 目标运行）开始前生效，实现「指定步骤前暂停」。
+    """
+    ctl = {
+        "lock": threading.RLock(),
+        "event": threading.Event(),
+        "requested": False,
+        "paused": False,
+        "target": None,
+        "target_run_id": None,
+        "reason": "",
+    }
+    ctl["event"].set()
+    return ctl
+
+
+def _append_operation(run: dict, action: str, *, node_id=None, reason="",
+                      actor="", emit_op: bool = True, **extra) -> dict:
+    """追加操作日志（暂停 / 恢复 / 取消 / 结束等），落盘并可选广播事件。"""
+    entry = {
+        "id": uuid.uuid4().hex[:12],
+        "at": _now(),
+        "action": action,
+    }
+    if node_id:
+        entry["node_id"] = str(node_id)
+    if reason:
+        entry["reason"] = str(reason)
+    if actor:
+        entry["actor"] = str(actor)
+    entry.update(extra)
+    with run["lock"]:
+        log = run.setdefault("operation_log", [])
+        log.append(entry)
+        if len(log) > _OPERATION_LOG_CAP:
+            del log[:-_OPERATION_LOG_CAP]
+    _persist_run_state(run)
+    if emit_op:
+        _emit_event(run.get("_emit"), "workflow.run.operation", {
+            "run_id": run.get("run_id"),
+            "workflow_id": run.get("workflow_id"),
+            "operation": copy.deepcopy(entry),
+        })
+    return entry
+
+
+def _pause_gate(run: dict, node_id: str, emit=None) -> None:
+    """节点开始前的暂停闸门：命中暂停请求则阻塞直到恢复或取消。
+
+    子运行共享顶层 pause_ctl：无目标节点时暂停对所有子画布生效；
+    指定 target 时只在目标运行的目标节点前生效。
+    """
+    ctl = run.get("pause_ctl")
+    if not ctl:
+        return
+    while True:
+        with ctl["lock"]:
+            if not ctl.get("requested"):
+                if ctl.get("paused"):
+                    ctl["paused"] = False
+                if run.get("_persist"):
+                    with run["lock"]:
+                        run["paused"] = False
+                        run["pause_target"] = None
+                return
+            target = ctl.get("target")
+            scope_run = ctl.get("target_run_id")
+            if target:
+                if target != node_id:
+                    return
+                if scope_run and scope_run != run.get("run_id"):
+                    return
+            if not ctl.get("paused"):
+                ctl["paused"] = True
+        if run.get("_persist"):
+            with run["lock"]:
+                if run.get("status") == "running":
+                    run["paused"] = True
+            rec = (run.get("nodes") or {}).get(node_id)
+            if isinstance(rec, dict):
+                with run["lock"]:
+                    rec["logs"].append("运行处于暂停状态，等待恢复后执行")
+                _emit_node(emit, run, rec)
+        if run["cancel_event"].is_set():
+            with ctl["lock"]:
+                ctl["paused"] = False
+            if run.get("_persist"):
+                with run["lock"]:
+                    run["paused"] = False
+                    run["pause_target"] = None
+            raise WorkflowError("NODE_CANCELLED", "暂停期间运行已取消")
+        # 50ms 轮询：暂停期间仍需及时响应取消（cancel_run 会同时置位 event）
+        if ctl["event"].wait(0.05):
+            continue
 
 
 def _mask_secrets(value, key: str = ""):
@@ -1506,6 +1771,7 @@ def _emit_node(emit, run: dict, rec: dict) -> None:
         "workflow_id": run["workflow_id"],
         "node": _node_snapshot(rec),
     })
+    _persist_run_state(run)
 
 
 def _kill_process(proc) -> None:
@@ -2193,7 +2459,7 @@ def _subgraph(data: dict) -> tuple[list, list]:
 
 
 def _new_sub_run(workflow_id: str, nodes: list, edges: list, variables: dict,
-                 cancel_event) -> tuple[dict, dict, list[str]]:
+                 cancel_event, pause_ctl=None) -> tuple[dict, dict, list[str]]:
     wf = {"id": workflow_id, "nodes": nodes, "edges": edges}
     order = _topo_order(wf)
     types = {str(n.get("id")): str(n.get("type") or "") for n in nodes}
@@ -2215,6 +2481,7 @@ def _new_sub_run(workflow_id: str, nodes: list, edges: list, variables: dict,
         "async_threads": [],
         "lock": threading.RLock(),
         "cancel_event": cancel_event,
+        "pause_ctl": pause_ctl,
     }
     return run, wf, order
 
@@ -2234,7 +2501,8 @@ def _run_subgraph(run: dict, data: dict, extra: dict, label: str) -> dict:
         base = copy.deepcopy(run.get("variables") or {})
     base.update(extra)
     sub_run, wf, order = _new_sub_run(
-        f"{run['workflow_id']}::{label}", nodes, edges, base, run["cancel_event"])
+        f"{run['workflow_id']}::{label}", nodes, edges, base, run["cancel_event"],
+        pause_ctl=run.get("pause_ctl"))
     # 循环/批处理/异步子画布必须继承父运行的调用链，避免绕过循环保护
     sub_run["call_stack"] = list(run.get("call_stack") or [])
     _execute_run(sub_run, wf, order, None)
@@ -2872,6 +3140,7 @@ def _run_workflow_node(node: dict, data: dict, run: dict, timeout: float,
         "async_threads": [],
         "lock": threading.RLock(),
         "cancel_event": threading.Event(),
+        "pause_ctl": run.get("pause_ctl"),
         "call_stack": [*call_stack, target_id],
     }
 
@@ -2934,6 +3203,421 @@ def _run_workflow_node(node: dict, data: dict, run: dict, timeout: float,
     return result
 
 
+# ---- 运行时 fan-out（子 Agent / 浏览器自动化 / 子流程并发扇出）----
+_FANOUT_MODES = ("agent", "browser", "subflow")
+_FANOUT_DEFAULT_TIMEOUT = 120.0
+_FANOUT_DEFAULT_CONCURRENCY = 3
+_FANOUT_MAX_CONCURRENCY = 16
+_FANOUT_MAX_ITEMS = 200
+_BROWSER_FANOUT_ACTIONS = ("open", "wait", "click", "input", "extract", "js", "screenshot")
+
+
+def _fanout_item_key(item, index: int) -> str:
+    if isinstance(item, dict):
+        for key in ("key", "id", "name"):
+            value = item.get(key)
+            if value not in (None, ""):
+                return str(value)
+    return str(index)
+
+
+def _fanout_summary(children: list[dict]) -> dict:
+    counts = {"total": len(children), "pending": 0, "running": 0,
+              "success": 0, "failed": 0, "cancelled": 0}
+    for child in children:
+        status = str(child.get("status") or "pending")
+        counts[status] = counts.get(status, 0) + 1
+    return counts
+
+
+def _fanout_errors(children: list[dict]) -> list[dict]:
+    errors: list[dict] = []
+    for child in children:
+        err = child.get("error")
+        if isinstance(err, dict):
+            errors.append({
+                "index": child.get("index"),
+                "key": child.get("key"),
+                "code": err.get("code") or "NODE_FANOUT_FAILED",
+                "message": err.get("message") or "",
+            })
+    return errors
+
+
+def _fanout_event_snapshot(entry: dict) -> dict:
+    """事件用轻量扇出快照：子任务 status 全量，output 裁成 preview（避免大结果卡 SSE）。"""
+    children: list[dict] = []
+    for child in entry.get("children") or []:
+        item = {k: copy.deepcopy(v) for k, v in child.items() if k != "output"}
+        output = child.get("output")
+        if output is not None:
+            try:
+                preview = json.dumps(output, ensure_ascii=False, default=str)
+            except Exception:  # noqa: BLE001
+                preview = str(output)
+            item["output_preview"] = preview[:400]
+        children.append(item)
+    return {
+        "fanout_id": entry.get("fanout_id"),
+        "node_id": entry.get("node_id"),
+        "mode": entry.get("mode"),
+        "status": entry.get("status"),
+        "total": entry.get("total"),
+        "concurrency": entry.get("concurrency"),
+        "started_at": entry.get("started_at"),
+        "finished_at": entry.get("finished_at"),
+        "summary": _fanout_summary(children),
+        "errors": _fanout_errors(children),
+        "children": children,
+    }
+
+
+def _fanout_init(run: dict, node_id: str, mode: str, total: int,
+                 concurrency: int, item_keys: list[str]) -> dict:
+    entry = {
+        "fanout_id": uuid.uuid4().hex[:12],
+        "node_id": node_id,
+        "mode": mode,
+        "status": "running",
+        "total": total,
+        "concurrency": concurrency,
+        "started_at": _now(),
+        "finished_at": None,
+        "children": [
+            {
+                "index": i,
+                "key": item_keys[i] if i < len(item_keys) else str(i),
+                "status": "pending",
+                "started_at": None,
+                "finished_at": None,
+                "duration_ms": None,
+                "output": None,
+                "error": None,
+            }
+            for i in range(total)
+        ],
+    }
+    with run["lock"]:
+        run.setdefault("fanouts", {})[entry["fanout_id"]] = entry
+    return entry
+
+
+def _fanout_emit_state(run: dict, emit, entry: dict) -> None:
+    with run["lock"]:
+        snapshot = _fanout_event_snapshot(entry)
+    _emit_event(emit, "workflow.fanout.updated", {
+        "run_id": run.get("run_id"),
+        "workflow_id": run.get("workflow_id"),
+        "node_id": entry.get("node_id"),
+        "fanout": snapshot,
+    })
+    _persist_run_state(run)
+
+
+def _fanout_update_child(run: dict, emit, entry: dict, index: int, **patch) -> None:
+    with run["lock"]:
+        if index < 0 or index >= len(entry["children"]):
+            return
+        entry["children"][index].update(patch)
+        entry["summary"] = _fanout_summary(entry["children"])
+    _fanout_emit_state(run, emit, entry)
+
+
+def _fanout_run_agent_child(data: dict, scope: dict, run: dict, node_id: str,
+                            index: int, fanout_id: str, timeout: float, emit):
+    """扇出 agent 子任务：绑定全局 Agent 或内联配置，独立日志与浏览器标签键。"""
+    from . import agent_profile_service, agent_service
+
+    prompt = _interpolate(str(data.get("prompt") or ""), scope)
+    bound_id = str(data.get("agent_id") or "").strip()
+    if bound_id:
+        try:
+            profile = agent_profile_service.resolve(bound_id)
+        except agent_profile_service.AgentProfileError as e:
+            raise WorkflowError(e.code or "AGENT_NOT_FOUND",
+                                e.message or str(e)) from None
+        child_data = {**profile, "prompt": prompt}
+    else:
+        skip = {"items", "concurrency", "mode", "allow_partial", "body", "steps"}
+        child_data = {k: copy.deepcopy(v) for k, v in data.items() if k not in skip}
+        child_data["prompt"] = prompt
+        if "system_prompt" in child_data:
+            child_data["system_prompt"] = _interpolate(
+                str(child_data.get("system_prompt") or ""), scope)
+    child_id = f"{node_id}_fan{index}"
+    log_file = agent_service.default_log_path(
+        str(run.get("workflow_id") or ""), str(run.get("run_id") or ""), child_id)
+    try:
+        result = agent_service.run_agent(
+            child_data,
+            timeout=timeout,
+            cancel_event=run["cancel_event"],
+            tab_id=f"{_browser_tab(run)}#fan{fanout_id[:6]}_{index}",
+            workflow_id=str(run["workflow_id"]),
+            run_id=str(run["run_id"]),
+            node_id=child_id,
+            log_path=log_file,
+        )
+    except agent_service.AgentError as e:
+        raise WorkflowError(e.code or "NODE_AGENT_FAILED",
+                            e.message or str(e)) from None
+    if not isinstance(result, dict):
+        raise WorkflowError("NODE_AGENT_FAILED", "Agent 子任务输出必须是 JSON 对象")
+    return result
+
+
+def _fanout_browser_steps(data: dict) -> list:
+    raw_steps = data.get("steps")
+    if isinstance(raw_steps, list) and raw_steps:
+        return raw_steps
+    # 简化配置兜底：url → extract_selector → screenshot 顺序编排
+    steps: list[dict] = []
+    if str(data.get("url") or "").strip():
+        steps.append({"action": "open", "url": data.get("url")})
+    if str(data.get("extract_selector") or "").strip():
+        steps.append({
+            "action": "extract",
+            "selector": data.get("extract_selector"),
+            "mode": data.get("extract_mode") or "text",
+            "attr": data.get("extract_attr") or "",
+        })
+    if data.get("screenshot"):
+        steps.append({
+            "action": "screenshot",
+            "full_page": bool(data.get("full_page", False)),
+        })
+    return steps
+
+
+def _fanout_run_browser_child(data: dict, scope: dict, run: dict, node_id: str,
+                              index: int, fanout_id: str, timeout: float, emit):
+    """扇出浏览器子任务：独立 tab_id 会话隔离并发，完成/失败均释放宿主。"""
+    _browser_guard()
+    steps = _fanout_browser_steps(data)
+    if not steps:
+        raise WorkflowError("NODE_FANOUT_FAILED", "浏览器扇出缺少 steps 或 url")
+    tab_id = f"{_browser_tab(run)}#fan{fanout_id[:6]}_{index}"
+    child_run = dict(run)
+    child_run["workflow_id"] = f"{run['workflow_id']}::fanout{fanout_id[:6]}_{index}"
+    child_node = {"id": f"{node_id}_fan{index}"}
+    outputs: list[dict] = []
+    first_action = ""
+    for raw in steps:
+        if isinstance(raw, dict):
+            first_action = str(raw.get("action") or "").strip().lower()
+            break
+    try:
+        if first_action != "open":
+            _browser_call(
+                lambda: browser_automation.ensure_session(tab_id, "about:blank"),
+                "创建浏览器会话", tab_id)
+        for raw_step in steps:
+            if run["cancel_event"].is_set():
+                raise WorkflowError("NODE_CANCELLED", "并行扇出已取消")
+            if not isinstance(raw_step, dict):
+                continue
+            step = _interpolate(copy.deepcopy(raw_step), scope)
+            action = str(step.get("action") or "").strip().lower()
+            step_timeout = max(1.0, min(_float_or(step.get("timeout"), timeout), 3600.0))
+            if action == "open":
+                out = _run_browser_open(
+                    child_node, {"url": step.get("url")}, child_run, step_timeout, tab_id)
+            elif action == "wait":
+                out = _run_browser_wait(
+                    child_node,
+                    {"selector": step.get("selector"),
+                     "visible": step.get("visible", True)},
+                    child_run, step_timeout, tab_id)
+            elif action == "click":
+                out = _run_browser_click(
+                    child_node,
+                    {"selector": step.get("selector"),
+                     "use_cdp": bool(step.get("use_cdp", False))},
+                    child_run, step_timeout, tab_id)
+            elif action == "input":
+                out = _run_browser_input(
+                    child_node,
+                    {"selector": step.get("selector"), "text": step.get("text")},
+                    child_run, step_timeout, tab_id)
+            elif action == "extract":
+                out = _run_browser_extract(
+                    child_node,
+                    {"selector": step.get("selector"),
+                     "mode": step.get("mode") or "text",
+                     "attr": step.get("attr") or ""},
+                    child_run, step_timeout, tab_id)
+            elif action == "js":
+                out = _run_browser_js(
+                    child_node, {"script": step.get("script")},
+                    child_run, step_timeout, tab_id)
+            elif action == "screenshot":
+                out = _run_browser_screenshot(
+                    child_node, {"full_page": bool(step.get("full_page", False))},
+                    child_run, step_timeout, tab_id)
+            else:
+                raise WorkflowError("NODE_FANOUT_FAILED",
+                                    f"未知浏览器扇出动作：{action or '(空)'}")
+            outputs.append({"action": action, "output": out})
+    finally:
+        try:
+            browser_automation.release_session(tab_id)
+        except Exception:  # noqa: BLE001 —— 释放失败不影响子任务结果
+            pass
+    return {"steps": outputs, "last": outputs[-1]["output"] if outputs else {}}
+
+
+def _run_fanout_node(node: dict, data: dict, run: dict, emit=None) -> dict:
+    """扇出节点：动态并行调度多个子任务/子流程，聚合子任务状态与结果。"""
+    node_id = str(node.get("id") or "")
+    mode = str(data.get("mode") or "agent").strip().lower()
+    if mode not in _FANOUT_MODES:
+        raise WorkflowError("NODE_FANOUT_FAILED", f"扇出模式无效：{mode!r}")
+    raw_items = data.get("items")
+    resolved_items = _interpolate(raw_items, run.get("variables") or {}, strict=False)
+    items = _as_items(resolved_items)
+    if len(items) > _FANOUT_MAX_ITEMS:
+        raise WorkflowError(
+            "NODE_FANOUT_LIMIT",
+            f"扇出项数 {len(items)} 超过系统上限 {_FANOUT_MAX_ITEMS}")
+    try:
+        child_timeout = max(
+            1.0, min(float(data.get("timeout") or _FANOUT_DEFAULT_TIMEOUT), 3600.0))
+    except (TypeError, ValueError):
+        child_timeout = _FANOUT_DEFAULT_TIMEOUT
+    concurrency = min(
+        max(1, int(_float_or(data.get("concurrency"), _FANOUT_DEFAULT_CONCURRENCY))),
+        _FANOUT_MAX_CONCURRENCY,
+        max(1, len(items)),
+    )
+    allow_partial = bool(data.get("allow_partial", False))
+    item_keys = [_fanout_item_key(item, i) for i, item in enumerate(items)]
+    entry = _fanout_init(run, node_id, mode, len(items), concurrency, item_keys)
+    started = time.monotonic()
+    rec = (run.get("nodes") or {}).get(node_id)
+    if isinstance(rec, dict):
+        rec["logs"].append(
+            f"并行扇出开始：模式 {mode}，共 {len(items)} 项，并发 {concurrency}")
+    _fanout_emit_state(run, emit, entry)
+
+    def _finish() -> tuple[dict, str]:
+        duration_ms = int((time.monotonic() - started) * 1000)
+        with run["lock"]:
+            summary = _fanout_summary(entry["children"])
+            children_copy = copy.deepcopy(entry["children"])
+        if summary["cancelled"] and run["cancel_event"].is_set():
+            final_status = "cancelled"
+        elif summary["failed"]:
+            final_status = "partial" if allow_partial else "failed"
+        else:
+            final_status = "success"
+        with run["lock"]:
+            entry["status"] = final_status
+            entry["finished_at"] = _now()
+            entry["summary"] = summary
+        _fanout_emit_state(run, emit, entry)
+        results = [{
+            "index": child.get("index"),
+            "key": child.get("key"),
+            "status": child.get("status"),
+            "output": child.get("output"),
+            "error": child.get("error"),
+            "duration_ms": child.get("duration_ms"),
+            "started_at": child.get("started_at"),
+            "finished_at": child.get("finished_at"),
+        } for child in children_copy]
+        output = {
+            "fanout_id": entry["fanout_id"],
+            "mode": mode,
+            "status": final_status,
+            "total": summary["total"],
+            "succeeded": summary["success"],
+            "failed": summary["failed"],
+            "cancelled": summary["cancelled"],
+            "summary": summary,
+            "results": results,
+            "errors": _fanout_errors(children_copy),
+            "duration_ms": duration_ms,
+        }
+        if isinstance(rec, dict):
+            rec["logs"].append(
+                f"并行扇出结束：成功 {summary['success']} / 失败 {summary['failed']} "
+                f"/ 取消 {summary['cancelled']}")
+        return output, final_status
+
+    if not items:
+        output, final_status = _finish()
+        return output
+
+    def _work(i: int) -> None:
+        item = items[i]
+        _fanout_update_child(run, emit, entry, i, status="running", started_at=_now())
+        started_i = time.monotonic()
+        try:
+            if run["cancel_event"].is_set():
+                raise WorkflowError("NODE_CANCELLED", "并行扇出已取消")
+            with run["lock"]:
+                scope = copy.deepcopy(run.get("variables") or {})
+            scope["fanout"] = {
+                "index": i,
+                "item": copy.deepcopy(item),
+                "length": len(items),
+                "key": item_keys[i],
+            }
+            if mode == "agent":
+                out = _fanout_run_agent_child(
+                    data, scope, run, node_id, i, entry["fanout_id"],
+                    child_timeout, emit)
+            elif mode == "browser":
+                out = _fanout_run_browser_child(
+                    data, scope, run, node_id, i, entry["fanout_id"],
+                    child_timeout, emit)
+            else:
+                out = _run_subgraph(
+                    run, data, {"fanout": scope["fanout"]},
+                    f"fanout{entry['fanout_id'][:6]}_{i}")
+            _fanout_update_child(
+                run, emit, entry, i, status="success",
+                output=copy.deepcopy(out), error=None,
+                finished_at=_now(),
+                duration_ms=int((time.monotonic() - started_i) * 1000))
+        except WorkflowError as e:
+            status = "cancelled" if e.code == "NODE_CANCELLED" else "failed"
+            _fanout_update_child(
+                run, emit, entry, i, status=status,
+                output=copy.deepcopy(getattr(e, "output", None)),
+                error={"code": e.code or "NODE_FAILED",
+                       "message": e.message or str(e)},
+                finished_at=_now(),
+                duration_ms=int((time.monotonic() - started_i) * 1000))
+        except Exception as e:  # noqa: BLE001 —— 单个子任务失败不影响其他分支
+            _fanout_update_child(
+                run, emit, entry, i, status="failed",
+                error={"code": "NODE_FAILED", "message": str(e)},
+                finished_at=_now(),
+                duration_ms=int((time.monotonic() - started_i) * 1000))
+
+    pool = ThreadPoolExecutor(max_workers=concurrency,
+                              thread_name_prefix="wf-fanout")
+    futures = [pool.submit(_work, i) for i in range(len(items))]
+    try:
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except Exception:  # noqa: BLE001 —— _work 内部已收敛，这里仅兜底
+                pass
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+    output, final_status = _finish()
+    if final_status == "cancelled":
+        raise WorkflowError("NODE_CANCELLED", "并行扇出已取消", output=output)
+    if final_status == "failed":
+        raise WorkflowError(
+            "NODE_FANOUT_FAILED",
+            f"并行扇出存在 {output['failed']} 个失败子任务", output=output)
+    return output
+
+
 def _execute_node(node: dict, data: dict, run: dict, emit=None):
     ntype = str(node.get("type") or "")
     cancel_event = run["cancel_event"]
@@ -2971,6 +3655,8 @@ def _execute_node(node: dict, data: dict, run: dict, emit=None):
     if ntype == "workflow":
         return _run_workflow_node(
             node, data, run, _node_timeout(ntype, data), cancel_event)
+    if ntype == "fanout":
+        return _run_fanout_node(node, data, run, emit)
     if ntype == "image_ai":
         return _run_image_node(data, _node_timeout(ntype, data))
     if ntype == "video_ai":
@@ -3180,9 +3866,13 @@ def _execute_run(run: dict, workflow: dict, order: list[str], emit) -> None:
     except Exception as e:  # noqa: BLE001 —— 后台线程异常不能留下 running 状态
         finished_at = _now()
         with _runs_lock:
-            if run.get("status") == "running":
-                run["status"] = "failed"
-                run["finished_at"] = finished_at
+            with run["lock"]:
+                if run.get("status") == "running":
+                    run["status"] = "failed"
+                    run["finished_at"] = finished_at
+                    run["paused"] = False
+                    run["pause_target"] = None
+                    _append_operation(run, "run_finished", status="failed", emit_op=False)
         _emit_event(emit, "workflow.run.finished", {
             "run_id": run.get("run_id"),
             "workflow_id": run.get("workflow_id"),
@@ -3344,6 +4034,26 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
                 _emit_node(emit, run, rec)
                 continue
 
+            # 暂停闸门：任意节点开始前检查（指定节点前暂停 / 立即暂停的下一节点边界）
+            try:
+                _pause_gate(run, nid, emit)
+            except WorkflowError as e:
+                rec["status"] = "cancelled"
+                rec["error"] = {"code": "NODE_CANCELLED",
+                                "message": e.message or "节点已取消"}
+                rec["logs"].append("暂停期间运行已取消，跳过")
+                rec["finished_at"] = _now()
+                cancelled = True
+                run["cancel_event"].set()
+                _emit_node(emit, run, rec)
+                return failed, cancelled, idx + 1
+            if run["cancel_event"].is_set():
+                cancelled = True
+                rec["status"] = "skipped"
+                rec["logs"].append("运行已取消，跳过")
+                _emit_node(emit, run, rec)
+                continue
+
             node = nodes_by_id[nid]
             rec["status"] = "running"
             rec["started_at"] = _now()
@@ -3364,6 +4074,10 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
                     data = _interpolate(
                         {k: v for k, v in raw_data.items() if k != "body"}, run["variables"])
                     data["body"] = copy.deepcopy(raw_data["body"])
+                elif ntype == "fanout":
+                    # 扇出节点：items 用父作用域插值；prompt/steps/body 留到子任务内
+                    # 用「父变量 + fanout 作用域」逐项插值，避免提前报未知变量。
+                    data = copy.deepcopy(raw_data)
                 elif ntype in ("code", "browser_js"):
                     # 代码/脚本允许出现 JS 模板 `${name}`：未知变量保持原样，已知变量照常插值
                     data = _interpolate(raw_data, run["variables"], strict=False)
@@ -3435,6 +4149,8 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
                     rec["status"] = "cancelled"
                     rec["error"] = {"code": "NODE_CANCELLED",
                                     "message": e.message or "节点已取消"}
+                    if getattr(e, "output", None) is not None:
+                        rec["output"] = e.output
                     rec["logs"].append(f"节点已取消：{e.code} {e.message}")
                     cancelled = True
                     run["cancel_event"].set()
@@ -3498,10 +4214,22 @@ def _execute_run_inner(run: dict, workflow: dict, order: list[str], emit) -> Non
     else:
         final_status = "success"
     finished_at = _now()
+    ctl = run.get("pause_ctl")
+    if ctl:
+        with ctl["lock"]:
+            ctl["requested"] = False
+            ctl["paused"] = False
+            ctl["target"] = None
+            ctl["event"].set()
     with _runs_lock:
-        run["status"] = final_status
-        run["recovered"] = recovered
-        run["finished_at"] = finished_at
+        with run["lock"]:
+            run["status"] = final_status
+            run["recovered"] = recovered
+            run["finished_at"] = finished_at
+            run["paused"] = False
+            run["pause_target"] = None
+            # 终态与 run_finished 日志先落盘，再释放锁（保证读到终态时磁盘已同步）
+            _append_operation(run, "run_finished", status=final_status, emit_op=False)
     payload = {
         "run_id": run["run_id"],
         "workflow_id": run["workflow_id"],
@@ -3576,10 +4304,19 @@ def run_workflow(workflow_id, emit=None, inputs=None) -> str:
         "lock": threading.RLock(),
         "cancel_event": threading.Event(),
         "call_stack": [str(wf.get("id") or workflow_id)],
+        # 第二层：暂停/恢复控制、操作日志、运行时扇出聚合、状态持久化
+        "paused": False,
+        "pause_target": None,
+        "pause_ctl": _new_pause_ctl(),
+        "operation_log": [],
+        "fanouts": {},
+        "_persist": True,
+        "_emit": emit,
     }
     with _runs_lock:
         _runs[run_id] = run
         _prune_runs_locked()
+    _append_operation(run, "run_started", emit_op=False)
     threading.Thread(
         target=_execute_run, args=(run, wf, order, emit),
         name=f"workflow-run-{run_id[:8]}", daemon=True,
@@ -3594,27 +4331,126 @@ def cancel_run(run_id) -> dict:
     if run is None:
         raise WorkflowError("RUN_NOT_FOUND", f"运行 {run_id} 不存在")
     run["cancel_event"].set()
+    ctl = run.get("pause_ctl")
+    if ctl:
+        with ctl["lock"]:
+            ctl["requested"] = False
+            ctl["paused"] = False
+            ctl["target"] = None
+            ctl["event"].set()
+    with run["lock"]:
+        run["paused"] = False
+        run["pause_target"] = None
+    if run.get("status") == "running":
+        _append_operation(run, "cancel", actor="user")
     return {"ok": True}
 
 
+def pause_run(run_id, node_id=None, reason: str = "", actor: str = "user") -> dict:
+    """请求暂停运行：立即暂停（下一个节点边界生效）或暂停在指定节点开始前。"""
+    rid = str(run_id or "")
+    with _runs_lock:
+        run = _runs.get(rid)
+    if run is None:
+        raise WorkflowError("RUN_NOT_FOUND", f"运行 {run_id} 不存在")
+    with run["lock"]:
+        if run.get("status") != "running":
+            raise WorkflowError("RUN_NOT_RUNNING", "运行已结束，无法暂停")
+    target = str(node_id or "").strip() or None
+    if target:
+        with run["lock"]:
+            rec = (run.get("nodes") or {}).get(target)
+        if rec is None:
+            raise WorkflowError("RUN_NODE_NOT_FOUND", f"运行记录中不存在节点：{target}")
+        if rec.get("status") != "pending":
+            raise WorkflowError(
+                "RUN_PAUSE_TARGET_INVALID",
+                "暂停目标节点已开始或已结束，请改用立即暂停（不指定节点）")
+    ctl = run.get("pause_ctl")
+    if ctl is None:
+        ctl = _new_pause_ctl()
+        run["pause_ctl"] = ctl
+    with ctl["lock"]:
+        already = bool(ctl.get("requested") and ctl.get("target") == target)
+        if already:
+            return {"ok": True, "run_id": run["run_id"], "paused": True,
+                    "pause_target": target, "already": True}
+        ctl["requested"] = True
+        ctl["target"] = target
+        ctl["target_run_id"] = run.get("run_id")
+        ctl["reason"] = str(reason or "")
+        ctl["paused"] = False
+        ctl["event"].clear()
+    with run["lock"]:
+        run["paused"] = True
+        run["pause_target"] = target
+    entry = _append_operation(
+        run, "pause", node_id=target, reason=str(reason or ""),
+        actor=str(actor or ""), emit_op=False)
+    _emit_event(run.get("_emit"), "workflow.run.paused", {
+        "run_id": run["run_id"],
+        "workflow_id": run["workflow_id"],
+        "paused": True,
+        "node_id": target,
+        "reason": str(reason or ""),
+        "at": entry["at"],
+        "operation": copy.deepcopy(entry),
+    })
+    return {"ok": True, "run_id": run["run_id"], "paused": True,
+            "pause_target": target, "already": False}
+
+
+def resume_run(run_id, actor: str = "user") -> dict:
+    """恢复被暂停的运行（清除暂停标记并放行暂停闸门）。"""
+    rid = str(run_id or "")
+    with _runs_lock:
+        run = _runs.get(rid)
+    if run is None:
+        raise WorkflowError("RUN_NOT_FOUND", f"运行 {run_id} 不存在")
+    with run["lock"]:
+        if run.get("status") != "running":
+            raise WorkflowError("RUN_NOT_RUNNING", "运行已结束，无法恢复")
+    ctl = run.get("pause_ctl")
+    target = None
+    was_paused = False
+    if ctl:
+        with ctl["lock"]:
+            was_paused = bool(ctl.get("requested") or ctl.get("paused"))
+            target = ctl.get("target")
+            ctl["requested"] = False
+            ctl["paused"] = False
+            ctl["target"] = None
+            ctl["target_run_id"] = None
+            ctl["reason"] = ""
+            ctl["event"].set()
+    else:
+        with run["lock"]:
+            was_paused = bool(run.get("paused"))
+    with run["lock"]:
+        run["paused"] = False
+        run["pause_target"] = None
+    if was_paused:
+        entry = _append_operation(
+            run, "resume", node_id=target, actor=str(actor or ""), emit_op=False)
+        _emit_event(run.get("_emit"), "workflow.run.resumed", {
+            "run_id": run["run_id"],
+            "workflow_id": run["workflow_id"],
+            "paused": False,
+            "node_id": target,
+            "at": entry["at"],
+            "operation": copy.deepcopy(entry),
+        })
+    return {"ok": True, "run_id": run["run_id"], "paused": False,
+            "resumed": was_paused}
+
+
 def get_run_status(run_id):
-    """返回运行记录深拷贝（不含 cancel_event）；不存在返回 None。"""
+    """返回运行记录深拷贝（不含 cancel_event）；内存无记录时回退磁盘快照。"""
     with _runs_lock:
         run = _runs.get(str(run_id or ""))
-        if run is None:
-            return None
-        with run["lock"]:
-            return {
-                "run_id": run["run_id"],
-                "workflow_id": run["workflow_id"],
-                "status": run["status"],
-                "recovered": run.get("recovered", False),
-                "started_at": run["started_at"],
-                "finished_at": run["finished_at"],
-                "nodes": {nid: _node_snapshot(rec) for nid, rec in run["nodes"].items()},
-                "variables": copy.deepcopy(run["variables"]),
-                "branches": copy.deepcopy(run.get("branches") or {}),
-            }
+    if run is None:
+        return _load_persisted_run(run_id)
+    return _run_snapshot(run)
 
 
 def debug_node(run_id, node_id) -> dict:
@@ -3697,16 +4533,24 @@ def list_running_workflows() -> list:
 
 
 def list_runs(workflow_id=None) -> list:
-    """最近运行摘要（按 started_at 倒序），可按工作流过滤。"""
+    """最近运行摘要（按 started_at 倒序），可按工作流过滤。
+
+    内存注册表为准；已淘汰/重启前的运行由 data/run_states 磁盘快照兜底。
+    """
     wid = str(workflow_id).strip() if workflow_id else None
     with _runs_lock:
-        runs = [r for r in _runs.values()
-                if wid is None or r["workflow_id"] == wid]
-        runs.sort(key=lambda r: r["started_at"], reverse=True)
-        return [{
+        mem_items = [{
             "run_id": r["run_id"],
             "workflow_id": r["workflow_id"],
             "status": r["status"],
             "started_at": r["started_at"],
             "finished_at": r["finished_at"],
-        } for r in runs]
+            "paused": bool(r.get("paused", False)),
+        } for r in _runs.values()]
+    merged = {item["run_id"]: item for item in mem_items}
+    for item in _list_persisted_run_summaries():
+        merged.setdefault(item["run_id"], item)
+    runs = [r for r in merged.values()
+            if wid is None or r.get("workflow_id") == wid]
+    runs.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+    return runs

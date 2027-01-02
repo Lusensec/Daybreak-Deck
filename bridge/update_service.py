@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.101"
+APP_VERSION = "3.2.102"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,18 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.102":
+"""
+Agent 四阶段状态机 + 工作流并行扇出 + 运行暂停/恢复 + OpenTelemetry 全链路追踪：
+1、Agent 运行重构为四阶段状态机：新增零依赖状态机内核 agent_state_machine.py（声明式节点、条件边、reducer 归约、END 终止出口、循环保护、轻量 trace），run_agent 按 thinking → tool → observe → terminated 图驱动；AgentPhase / AgentRunState 显式化运行状态，新增 _NotifyingList 实时通知与断点续跑消息尾修复；补状态机单测
+2、工作流新增「并行扇出」节点（fanout）：按 items 动态并发调度子 Agent / 浏览器自动化 / 子流程，支持 concurrency、timeout、allow_partial；子任务状态与结果按 index 聚合，逐项注入 ${fanout.index/item/length/key}；前后端校验、节点配置 UI、画布渲染与运行 store 同步落地
+3、工作流运行支持暂停/恢复与持久化：新增 workflow.pause / workflow.resume RPC（不占串行锁，节点边界与暂停闸门生效）；运行状态落盘（runs_state_dir）并提供操作日志与摘要列表；前端新增暂停/恢复按钮、运行状态层与操作日志
+4、Agent 任意步骤暂停：新增 builtin:interrupt 工具与 agent.chat.interrupt.resolve RPC；新增 agent.chat.resume 断点续跑；前端新增暂停确认卡（继续/放弃）与已解决折叠行，运行终结时自动清理 pending
+5、OpenTelemetry 全链路追踪（可选依赖，缺失自动 No-op 降级）：新增 otel_tracing（SpanScope、摘要脱敏、显式 configure_tracing）与 otel_trace_validator（V1–V15 完整性校验 + span 树诊断）；llm_service 非流式/流式补全接入 span；requirements.txt 增补 opentelemetry-api/sdk；新增三组追踪与校验单测
+6、MCP 浏览器工具目标会话安全：省略 tab_id 时一律使用专属隐藏会话 mcp::default，不再回退当前可见标签（防外部调用接管用户手动浏览的页面）；工具描述同步更新
+7、窗口「铺满屏幕」改为铺满显示器工作区（rcWork，不盖任务栏），最大化目标恒为工作区；设置页文案同步；窗口几何单测更新
+8、其他：Gitee 备份 Contents 响应解析兼容（_parse_contents）+ 备份服务单测；知识库文件浏览空态文案；Agent 阶段事件经 liveRun 聚合到前端时间线
+""",
     "v3.2.101":
 """
 局域网访问口令前端链路 + 服务端细节加固：

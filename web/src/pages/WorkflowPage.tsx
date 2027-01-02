@@ -8,7 +8,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pencil, Play, Plus, Puzzle, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, Bot, Braces, Check, ChevronDown, ChevronRight, Clock, Copy, FileText, Folder, FolderOpen, GitBranch, Grid, Loader2, Map as MapIcon, Maximize, Menu, Monitor, MousePointer2, Pause, Pencil, Play, Plus, Puzzle, Search, Settings, ShieldCheck, Sparkles, Square, Trash2, Unlink, Wand2, Wrench, X, ZoomIn, ZoomOut } from "lucide-react";
 import { sendCommand, apiUrl, bridgeToken, subscribeEvent, genId } from "../services/ws";
 import { useMenuStore } from "../features/menu/store";
 import { useToast } from "../components/toast";
@@ -1850,7 +1850,10 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
   const validateCurrent = useWorkflowStore((s) => s.validateCurrent);
   const startRun = useWorkflowStore((s) => s.startRun);
   const stopRun = useWorkflowStore((s) => s.stopRun);
+  const pauseRun = useWorkflowStore((s) => s.pauseRun);
+  const resumeRun = useWorkflowStore((s) => s.resumeRun);
   const running = useWorkflowStore((s) => s.running);
+  const paused = useWorkflowStore((s) => s.paused);
   const runId = useWorkflowStore((s) => s.runId);
   const nodeStates = useWorkflowStore((s) => s.nodeStates);
   /** 工作流列表：工作流节点选择目标与目标失效提示共用 */
@@ -2264,7 +2267,7 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
       if (["start", "code", "browser_js", "group"].includes(type)) continue;
       let data: unknown = n.data;
       // 容器 body 延迟到子运行插值，顶层不做引用检查
-      if (["loop", "batch", "async_task"].includes(type)
+      if (["loop", "batch", "async_task", "fanout"].includes(type)
         && data && typeof data === "object") {
         data = Object.fromEntries(
           Object.entries(data as Record<string, unknown>).filter(([k]) => k !== "body"),
@@ -2506,6 +2509,14 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
 
   async function handleStop() {
     await stopRun();
+  }
+
+  async function handlePause() {
+    await pauseRun();
+  }
+
+  async function handleResume() {
+    await resumeRun();
   }
 
   // 详情面板只由「点击选中」驱动（selectedId 由 onNodeClick / 节点右键设置）：
@@ -3293,13 +3304,32 @@ function WorkflowEditor({ workflow }: { workflow: Workflow }) {
               </button>
             ) : null}
             {running && runId ? (
-              <button
-                className="wf-tbtn wf-tbtn--stop"
-                onClick={() => void handleStop()}
-                title="停止当前运行"
-              >
-                <Square size={11} /> 停止
-              </button>
+              <>
+                {paused ? (
+                  <button
+                    className="wf-tbtn"
+                    onClick={() => void handleResume()}
+                    title="恢复运行"
+                  >
+                    <Play size={11} /> 恢复
+                  </button>
+                ) : (
+                  <button
+                    className="wf-tbtn"
+                    onClick={() => void handlePause()}
+                    title="暂停运行（当前节点结束后生效）"
+                  >
+                    <Pause size={11} /> 暂停
+                  </button>
+                )}
+                <button
+                  className="wf-tbtn wf-tbtn--stop"
+                  onClick={() => void handleStop()}
+                  title="停止当前运行"
+                >
+                  <Square size={11} /> 停止
+                </button>
+              </>
             ) : (
               <button
                 className="wf-tbtn wf-tbtn--run"
@@ -4050,6 +4080,17 @@ function contextVarGroup(type: string): VarGroup | null {
         { label: "index", token: "${batch.index}" },
         { label: "item", token: "${batch.item}" },
         { label: "length", token: "${batch.length}" },
+      ],
+    };
+  }
+  if (type === "fanout") {
+    return {
+      id: "fanout", label: "扇出变量",
+      fields: [
+        { label: "index", token: "${fanout.index}" },
+        { label: "item", token: "${fanout.item}" },
+        { label: "length", token: "${fanout.length}" },
+        { label: "key", token: "${fanout.key}" },
       ],
     };
   }
@@ -6129,6 +6170,93 @@ function NodeForm({ type, data, inSubflow, onChange, onEditSubflow }: {
           <SubflowField data={data} onEdit={onEditSubflow} hint="批处理体内可用 ${batch.index} / ${batch.item} 引用当前项" />
         </>
       );
+
+    case "fanout": {
+      const mode = str(data.mode, "agent");
+      const steps = Array.isArray(data.steps) ? data.steps : [];
+      return (
+        <>
+          <SelectField
+            label="扇出模式"
+            value={mode}
+            options={[
+              { value: "agent", label: "子 Agent 任务" },
+              { value: "browser", label: "浏览器自动化任务" },
+              { value: "subflow", label: "子流程" },
+            ]}
+            onChange={(v) => onChange({ mode: v })}
+          />
+          <TextField
+            label="扇出数组"
+            value={str(data.items)}
+            onChange={(v) => onChange({ items: v })}
+            placeholder='${节点id.list}，或 ["a","b"]'
+            hint="每项作为一个子任务；任务内可用 ${fanout.index} / ${fanout.item} / ${fanout.length} / ${fanout.key}"
+          />
+          <NumberField label="并发数" value={num(data.concurrency, 3)} onChange={(v) => onChange({ concurrency: v })} />
+          <NumberField label="单子任务超时（秒）" value={num(data.timeout, 120)} onChange={(v) => onChange({ timeout: v })} />
+          <CheckField
+            label="允许部分子任务失败（输出 status=partial）"
+            checked={Boolean(data.allow_partial)}
+            onChange={(v) => onChange({ allow_partial: v })}
+          />
+          {mode === "agent" ? (
+            <>
+              <TextField
+                label="绑定全局 Agent ID（可选）"
+                value={str(data.agent_id)}
+                onChange={(v) => onChange({ agent_id: v })}
+                placeholder="留空则使用下方内联配置"
+              />
+              <AreaField
+                label="任务提示词（逐项插值）"
+                value={str(data.prompt)}
+                onChange={(v) => onChange({ prompt: v })}
+                placeholder="处理 ${fanout.item} …"
+              />
+              {!str(data.agent_id) ? (
+                <>
+                  <TextField label="模型" value={str(data.model)} onChange={(v) => onChange({ model: v })} />
+                  <TextField label="接口地址" value={str(data.base_url)} onChange={(v) => onChange({ base_url: v })} />
+                  <AreaField label="系统提示词（可选）" value={str(data.system_prompt)} onChange={(v) => onChange({ system_prompt: v })} />
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {mode === "browser" ? (
+            <>
+              <TextField
+                label="网址模板（简化配置，可选）"
+                value={str(data.url)}
+                onChange={(v) => onChange({ url: v })}
+                placeholder="https://example.com/${fanout.item}"
+              />
+              <AreaField
+                label="浏览器步骤（JSON 数组，优先于网址模板）"
+                rows={5}
+                value={JSON.stringify(steps, null, 2)}
+                onChange={(v) => {
+                  try {
+                    const parsed = JSON.parse(v);
+                    if (Array.isArray(parsed)) onChange({ steps: parsed });
+                  } catch {
+                    // 输入中间态暂不写回，避免半截 JSON 覆盖配置
+                  }
+                }}
+                placeholder='[{"action":"open","url":"${fanout.item.url}"},{"action":"extract","selector":"h1"}]'
+              />
+            </>
+          ) : null}
+          {mode === "subflow" ? (
+            <SubflowField
+              data={data}
+              onEdit={onEditSubflow}
+              hint="子流程体内可用 ${fanout.index} / ${fanout.item} / ${fanout.length} 引用当前项"
+            />
+          ) : null}
+        </>
+      );
+    }
 
     case "aggregate":
       return <AggregateForm data={data} onChange={onChange} />;

@@ -607,7 +607,7 @@ export function KnowledgeFileViewer({
                   </button>
                 ))
               ) : files.length === 0 ? (
-                <div className="wf-kbview__state">没有可浏览的文本文件</div>
+                <div className="wf-kbview__state wf-kbview__state--empty">暂无文件</div>
               ) : (
                 <KbDirTree node={tree} expanded={expanded} onToggle={toggleDir}
                   openPath={openPath} onOpen={(f) => void openFile(f)}

@@ -49,6 +49,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
+from . import otel_tracing
+
 # 项目根（bridge/llm_service.py → 上一级；frozen → exe 旁）
 if getattr(sys, "frozen", False):
     _PROJECT_ROOT = Path(sys.executable).resolve().parent
@@ -1443,6 +1445,49 @@ def chat_completion(
     message 原样保留，便于把 assistant 的 tool_calls 放回 messages 继续对话。
     仅在传入 tools 时写入 tools / tool_choice。
     """
+    # 独立模型调用统一包裹 OTel 模型 span（Agent 内由 suppress 标记抑制）
+    return otel_tracing.run_standalone_llm_call(
+        func_name="chat_completion",
+        args={"temperature": temperature, "max_tokens": max_tokens},
+        messages=messages,
+        tools=tools,
+        model=str(model or ""),
+        provider="",
+        protocol=str(protocol or ""),
+        stream=False,
+        invoke=lambda: _chat_completion_impl(
+            messages,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            max_input_tokens=max_input_tokens,
+            reasoning_effort=reasoning_effort,
+            protocol=protocol,
+            tools=tools,
+            tool_choice=tool_choice,
+            timeout=timeout,
+        ),
+    )
+
+
+def _chat_completion_impl(
+    messages: list[dict],
+    *,
+    model: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    max_input_tokens: int | None = None,
+    reasoning_effort: str = "",
+    protocol: str = "chat_completions",
+    tools: list[dict] | None = None,
+    tool_choice: str = "auto",
+    timeout: float = 60.0,
+) -> dict:
+    """chat_completion 的实际实现（不含追踪包装）。"""
     if not isinstance(messages, list) or not messages:
         raise LLMError("LLM_EMPTY_MESSAGES", "messages 不能为空")
     root, key, model_name = _resolve_remote(base_url, api_key, model)
@@ -1516,6 +1561,55 @@ def chat_completion_stream(
     （上游返回 reasoning_content / Responses reasoning summary 时），二者不混入最终回答。
     tool_calls 按 index 合并 id/name/arguments，保证多轮工具调用可继续放回 messages。
     """
+    # 独立模型调用统一包裹 OTel 模型 span（Agent 内由 suppress 标记抑制）
+    return otel_tracing.run_standalone_llm_call(
+        func_name="chat_completion_stream",
+        args={"temperature": temperature, "max_tokens": max_tokens},
+        messages=messages,
+        tools=tools,
+        model=str(model or ""),
+        provider="",
+        protocol=str(protocol or ""),
+        stream=True,
+        invoke=lambda: _chat_completion_stream_impl(
+            messages,
+            on_delta=on_delta,
+            on_reasoning=on_reasoning,
+            model=model,
+            base_url=base_url,
+            api_key=api_key,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            max_input_tokens=max_input_tokens,
+            reasoning_effort=reasoning_effort,
+            protocol=protocol,
+            tools=tools,
+            tool_choice=tool_choice,
+            timeout=timeout,
+            cancel_event=cancel_event,
+        ),
+    )
+
+
+def _chat_completion_stream_impl(
+    messages: list[dict],
+    *,
+    on_delta=None,
+    on_reasoning=None,
+    model: str = "",
+    base_url: str = "",
+    api_key: str = "",
+    temperature: float | None = None,
+    max_tokens: int | None = None,
+    max_input_tokens: int | None = None,
+    reasoning_effort: str = "",
+    protocol: str = "chat_completions",
+    tools: list[dict] | None = None,
+    tool_choice: str = "auto",
+    timeout: float = 60.0,
+    cancel_event=None,
+) -> dict:
+    """chat_completion_stream 的实际实现（不含追踪包装）。"""
     if not isinstance(messages, list) or not messages:
         raise LLMError("LLM_EMPTY_MESSAGES", "messages 不能为空")
     root, key, model_name = _resolve_remote(base_url, api_key, model)

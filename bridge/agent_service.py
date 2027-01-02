@@ -53,12 +53,17 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass, field
+from enum import Enum
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
 
 from . import (browser_automation, knowledge_service, llm_service, mcp_client,
-               plugin_service, skill_service, subagent_service, workflow_service,
-               memory_service)
+               otel_tracing, plugin_service, skill_service, subagent_service,
+               workflow_service, memory_service)
+from .agent_state_machine import (END, CompiledGraph, StateGraph,
+                                  StateLoopError)
 
 _MAX_STEPS_DEFAULT = 20
 _MAX_SUBAGENT_DEPTH = 3
@@ -145,6 +150,55 @@ def _is_transient_llm_error(e) -> bool:
     return False
 
 
+# ============================ 断点续跑（message 级检查点） ============================
+
+class _NotifyingList(list):
+    """messages 列表子类：append / insert 后回调 message_hook，供上层增量落盘。
+
+    系统消息也会回调，由调用方按 role 过滤；hook 抛错不影响 Agent 主流程。"""
+
+    def __init__(self, hook=None):
+        super().__init__()
+        self._hook = hook
+
+    def _notify(self, msg) -> None:
+        if self._hook is not None:
+            try:
+                self._hook(msg)
+            except Exception:  # noqa: BLE001 —— 落盘回调绝不影响 Agent 执行
+                pass
+
+    def append(self, msg):
+        super().append(msg)
+        self._notify(msg)
+
+    def insert(self, index, msg):
+        super().insert(index, msg)
+        self._notify(msg)
+
+
+def _repair_resume_tail(messages: list) -> list:
+    """续跑前置修复：若尾部是带 tool_calls 的 assistant 而缺少对应 tool 结果
+    （中断在工具执行过程中），补「未执行」的 tool 消息，保证消息契约合法；
+    模型据此决定重试或调整，而不是丢失这段上下文。"""
+    out = [dict(m) for m in messages if isinstance(m, dict)]
+    if not out or out[-1].get("role") != "assistant":
+        return out
+    out[-1].setdefault("content", "")
+    calls = out[-1].get("tool_calls") or []
+    done = {str(m.get("tool_call_id") or "") for m in out if m.get("role") == "tool"}
+    for call in calls:
+        cid = str((call or {}).get("id") or "")
+        if cid and cid not in done:
+            out.append({
+                "role": "tool", "tool_call_id": cid,
+                "name": str(((call or {}).get("function") or {}).get("name") or ""),
+                "content": _serialize(
+                    {"error": "运行中断：该工具调用未执行，请自行决定是否重试"}),
+            })
+    return out
+
+
 # ============================ 工具 schema ============================
 
 _PLUGIN_TYPE_SCHEMA = {
@@ -170,6 +224,23 @@ _BROWSER_TOOLS = {
                        "需重新导航。仅在浏览器任务确实结束后调用，操作中途勿调",
         "properties": {},
         "required": [],
+    },
+    "browser_fanout": {
+        "description": "对一批 URL 并发打开并抓取（运行时 fan-out）：每个 URL 用独立隐藏会话并行加载，"
+                       "互不串扰，全部完成后释放会话。mode=text 返回抽取正文（默认，截断到 4000 字），"
+                       "mode=html 返回源码片段，mode=screenshot 返回各页截图路径。"
+                       "适合一次比较/调研多个页面；单页深度交互仍用 browser_open + 其他浏览器工具",
+        "properties": {
+            "urls": {"type": "array", "items": {"type": "string"},
+                     "description": "要并发抓取的 URL 列表（1-8 个）"},
+            "mode": {"type": "string", "enum": ["text", "html", "screenshot"],
+                     "description": "抓取模式，默认 text"},
+            "selector": {"type": "string",
+                         "description": "mode=text/html 时的抽取选择器（可选，默认整页正文）"},
+            "timeout": {"type": "number", "default": 60,
+                        "description": "单个页面的加载/抓取超时秒数，默认 60，上限 300"},
+        },
+        "required": ["urls"],
     },
     "browser_wait": {
         "description": "等待页面元素出现并可见；成功时附带页面状态（url/title/readyState），"
@@ -417,6 +488,20 @@ _BUILTIN_TOOLS = {
                              "description": "是否允许自由输入（默认 true）"},
         },
         "required": ["prompt"],
+    },
+    "interrupt": {
+        "description": "在任意步骤暂停本轮执行，等待用户确认后再继续（与审批不同：由你在任意步骤主动请求）。"
+                       "用于：即将执行不可逆/高风险操作前征求意见、方案有分歧需要用户拍板、"
+                       "或希望用户中途介入调整方向。用户选择「继续」后本工具返回其决定并继续执行；"
+                       "选择「放弃」则据此调整或结束。普通信息确认请用 ask_user。",
+        "properties": {
+            "reason": {"type": "string",
+                       "description": "暂停原因（一句话说明为什么需要用户确认）"},
+            "options": {"type": "array", "items": {"type": "string"},
+                        "description": "候选决定 2-4 个，例如 [\"继续\",\"跳过\",\"修改方案\"]；"
+                                       "不给则用户只能选「继续执行」或「放弃」"},
+        },
+        "required": ["reason"],
     },
 }
 
@@ -1966,6 +2051,10 @@ def _run_builtin_tool(entry: dict, args: dict, remaining: float, cancel_event, r
         # 若走到此分支（如工作流节点直用 run_agent 的无钩子路径），
         # 返回错误 observation 提示当前上下文无法与用户交互，防止崩溃
         return {"error": "当前上下文无法与用户交互（仅全局 Agent 对话支持反问）"}
+    if name == "interrupt":
+        # 任意步骤暂停：正常路径由 agent_chat_service 的 before_tool 钩子拦截处理；
+        # 无钩子路径（工作流节点直用）无法与用户交互，按「未暂停」返回
+        return {"resumed": True, "note": "当前上下文无用户交互通道，未暂停，直接继续"}
     raise RuntimeError(f"未知内置工具：{name}")
 
 
@@ -2064,6 +2153,46 @@ def _light_browser_timeout(args: dict, remaining: float) -> float:
     return min(remaining, limit)
 
 
+def _run_browser_fanout(tab_id: str, urls: list, mode: str, selector: str,
+                        timeout: float, cancel_event) -> list:
+    """浏览器运行时 fan-out：每个 URL 用独立隐藏会话（tab 加 #fan{i} 后缀）并发加载，
+    互不串扰；单个 URL 失败只记录该项错误，全部完成后释放各自会话。
+    返回与 urls 同序的 [{url, title, text/screenshot} | {url, error}]。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _one(pair):
+        idx, url = pair
+        fan_tab = f"{tab_id}#fan{idx}"
+        try:
+            browser_automation.ensure_session(fan_tab, url)
+            info = browser_automation.navigate(
+                fan_tab, url, timeout=timeout, cancel_event=cancel_event)
+            title = str((info or {}).get("title") or "")
+            if mode == "screenshot":
+                import tempfile as _tf
+                shot_path = (Path(_tf.gettempdir())
+                             / f"fanout_{idx}_{uuid.uuid4().hex[:6]}.png")
+                browser_automation.screenshot(
+                    fan_tab, str(shot_path), timeout=timeout,
+                    full_page=False, cancel_event=cancel_event)
+                return {"url": url, "title": title, "screenshot": str(shot_path)}
+            res = browser_automation.extract(
+                fan_tab, selector or "body",
+                "html" if mode == "html" else "text", timeout=timeout)
+            return {"url": url, "title": title,
+                    "text": str((res or {}).get("value") or "")[:4000]}
+        except Exception as e:  # noqa: BLE001 —— 单项失败不阻塞其它 URL
+            return {"url": url, "error": str(getattr(e, "message", "") or e) or "抓取失败"}
+        finally:
+            try:
+                browser_automation.release_session(fan_tab)
+            except Exception:  # noqa: BLE001
+                pass
+
+    with ThreadPoolExecutor(max_workers=min(len(urls), 4)) as pool:
+        return list(pool.map(_one, list(enumerate(urls))))
+
+
 def _run_browser_tool(browser_name: str, args: dict, remaining: float,
                       cancel_event, tab_id: str, ctx: dict):
     """执行浏览器工具；错误抛异常，由上层转成 error observation。"""
@@ -2086,6 +2215,21 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         return {"ok": True, "tab_id": tab_id,
                 "note": "页面与宿主已释放（内存回收），登录态保留在 profile 中；"
                         "再次 browser_open 会复用 Cookie，但页面是全新的，需重新导航"}
+    if browser_name == "browser_fanout":
+        raw_urls = args.get("urls")
+        urls = [str(u).strip() for u in (raw_urls if isinstance(raw_urls, list) else [])
+                if str(u).strip()][:8]
+        if not urls:
+            raise RuntimeError("browser_fanout 需要 urls 列表（1-8 个）")
+        mode = str(args.get("mode") or "text").strip().lower()
+        if mode not in ("text", "html", "screenshot"):
+            mode = "text"
+        selector = str(args.get("selector") or "").strip()
+        timeout = min(remaining, min(_float_or(args.get("timeout"), 60.0),
+                                     _BROWSER_HEAVY_TIMEOUT_MAX))
+        results = _run_browser_fanout(tab_id, urls, mode, selector, timeout, cancel_event)
+        return {"count": len(results), "mode": mode, "results": results,
+                "note": "已并发抓取全部 URL 并释放各自会话；逐项含 url 与 text/screenshot/error"}
     if browser_name == "browser_wait":
         selector = _require_str(args, "selector")
         visible = args.get("visible")
@@ -2661,24 +2805,134 @@ def read_workspace_image(root_path: str, relative_path: str,
     }
 
 
-def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
-              cancel_event=None, tab_id: str = "", workflow_id: str = "",
-              run_id: str = "", node_id: str = "", agent_id: str = "",
-              request_id: str = "", chat_fn=None, tool_runner=None,
-              mcp_factory=None, depth: int = 0, stack: tuple = (),
-              subagent_runner=None, log_path=None, event_fn=None,
-              logger=None, history=None, return_messages: bool = False,
-              attachments=None, stream: bool = False, before_tool=None,
-              agent_chat_sink=None) -> dict:
-    """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。
+# ============================ run_agent 四阶段状态机 ============================
 
-    history：上一轮对话的 [{role: user|assistant, content: str}]，插在系统提示词
-    与本次用户消息之间；attachments 为当前轮附件（[{name,type,value}]）；
-    return_messages=True 时输出里附带完整 messages，供多轮会话服务持久化。
+class AgentPhase(str, Enum):
+    """run_agent 状态机的四个显式阶段。"""
+
+    THINKING = "thinking"
+    TOOL = "tool"
+    OBSERVE = "observe"
+    TERMINATED = "terminated"
+
+
+@dataclass(slots=True)
+class AgentRunState:
+    """一次 Agent 运行的完整状态（bootstrap 后填充，节点间通过 patch 传递）。"""
+
+    # 标识与控制
+    run_key: str = ""
+    phase: AgentPhase = AgentPhase.THINKING
+    round_no: int = 1
+    max_steps: int = _MAX_STEPS_DEFAULT
+    deadline: float = 0.0
+    started_total: float = 0.0
+
+    # 配置
+    data: dict = field(default_factory=dict)
+    model: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    temperature: float = _DEFAULT_TEMPERATURE
+    max_tokens: int = _DEFAULT_MAX_TOKENS
+    max_input_tokens: int = _DEFAULT_MAX_INPUT_TOKENS
+    reasoning_effort: str = ""
+    protocol: str = "chat_completions"
+    workspace: Path | None = None
+    skill_roots: list = field(default_factory=list)
+    knowledge_paths: list = field(default_factory=list)
+
+    # 工具表
+    entries: list = field(default_factory=list)
+    registry: dict = field(default_factory=dict)
+    schemas: list = field(default_factory=list)
+
+    # 回调与依赖
+    chat_fn: Any = None
+    call_chat: Any = None
+    tool_runner: Any = None
+    before_tool: Any = None
+    mcp_factory: Any = None
+    subagent_runner: Any = None
+    event_fn: Any = None
+    logger: Any = None
+    owns_logger: bool = False
+    agent_chat_sink: Any = None
+    cancel_event: Any = None
+    message_hook: Any = None
+
+    # 透传上下文
+    workflow_id: str = ""
+    run_id: str = ""
+    node_id: str = ""
+    agent_id: str = ""
+    request_id: str = ""
+    depth: int = 0
+    stack: tuple = ()
+    tab_id: str = ""
+
+    # 会话
+    messages: list = field(default_factory=list)
+    history: Any = None
+    resume_messages: Any = None
+    attachments: Any = None
+
+    # 输出
+    content: str = ""
+    steps: list = field(default_factory=list)
+    usage: dict = field(default_factory=dict)
+    final_model: str = ""
+    truncated: bool = False
+    warnings: list = field(default_factory=list)
+
+    # 阶段数据
+    response: dict | None = None
+    tool_calls: list = field(default_factory=list)
+    assistant_message: dict = field(default_factory=dict)
+    tool_outcomes: list = field(default_factory=list)
+    termination: dict | None = None
+    trace: list = field(default_factory=list)
+    fanout_stats: dict = field(default_factory=dict)
+
+    # 运行期附加（bootstrap 结果与闭包引用）
+    stream: bool = False
+    ctx: dict = field(default_factory=dict)
+    vision_feedback: bool = False
+    params_cfg: Any = None
+    clients: dict = field(default_factory=dict)
+    emit: Any = None
+    emit_terminal: Any = None
+    check_cancel: Any = None
+    remaining: Any = None
+    run_subagent: Any = None
+
+    # thinking 阶段调试字段
+    round_emitted: bool = False
+    retries: int = 0
+    thinking_duration_ms: int = 0
+
+    # OTel 追踪内部字段（不进入外部结果/事件）
+    otel_model_context: Any = None
+    otel_tool_calls_count: int = 0
+    otel_tool_errors_count: int = 0
+
+
+def _prepare_agent_run(
+    data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
+    cancel_event=None, tab_id: str = "", workflow_id: str = "",
+    run_id: str = "", node_id: str = "", agent_id: str = "",
+    request_id: str = "", chat_fn=None, tool_runner=None,
+    mcp_factory=None, depth: int = 0, stack: tuple = (),
+    subagent_runner=None, log_path=None, event_fn=None,
+    logger=None, history=None, attachments=None, stream: bool = False,
+    before_tool=None, agent_chat_sink=None, resume_messages=None,
+    message_hook=None,
+) -> AgentRunState:
+    """bootstrap：校验、工作区/知识库/工具表、system prompt、messages 与闭包准备。
+
+    保持原 run_agent 准备阶段的事件、异常与清理语义不变，返回可直接驱动状态机的
+    AgentRunState（含 emit/emit_terminal/check_cancel/remaining/run_subagent 闭包）。
     """
-    if not isinstance(data, dict):
-        raise AgentError("NODE_AGENT_INVALID", "Agent 节点数据必须是对象")
-
     owns_logger = False
     if logger is None and log_path:
         logger = _AgentLog(log_path, workflow_id=workflow_id,
@@ -2717,7 +2971,7 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
           max_steps=_clamp_steps(data.get("max_steps")),
           timeout=timeout,
           workspace=str(data.get("workspace") or ""))
-    if not prompt and not (attachments if isinstance(attachments, list) else []):
+    if not prompt and not (attachments if isinstance(attachments, list) else []) and not resume_messages:
         _emit_terminal("agent_error", code="NODE_AGENT_PROMPT_EMPTY",
                        message="Agent 节点未配置提示词")
         if owns_logger and logger is not None:
@@ -2773,6 +3027,16 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
 
     clients: dict = {}
     warnings: list = []
+
+    def _close_prepare_resources() -> None:
+        for client in clients.values():
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001 —— 关闭失败不影响节点结果
+                pass
+        if owns_logger and logger is not None:
+            logger.close()
+
     try:
         knowledge_paths = _knowledge_paths(data.get("knowledge"))
         raw_base_ids = data.get("knowledge_bases")
@@ -2800,29 +3064,34 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         schemas = [entry["schema"] for entry in entries]
         call_chat = chat_fn or llm_service.chat_completion
 
-        messages: list = []
+        messages: list = _NotifyingList(message_hook)
         sys_text = str(data.get("system_prompt") or "").strip()
         skill_text = _skill_prompt(data.get("skills"))
         if skill_text:
             sys_text = f"{sys_text}\n\n{skill_text}".strip() if sys_text else skill_text
         if sys_text:
             messages.append({"role": "system", "content": sys_text})
-        # 会话历史只接受文本 user/assistant，避免外部注入 system/tool 消息
-        for item in (history if isinstance(history, list) else [])[-40:]:
-            if not isinstance(item, dict):
-                continue
-            role = str(item.get("role") or "")
-            content = item.get("content")
-            if role not in ("user", "assistant"):
-                continue
-            if not isinstance(content, str) or not content.strip():
-                continue
-            messages.append({"role": role, "content": content})
-        if attachments:
-            user_content = llm_service.build_user_content(prompt, attachments)
+        if resume_messages:
+            # 断点续跑：以检查点消息（含本轮 user 与已完成的 assistant/tool）接上系统提示词
+            for item in _repair_resume_tail(resume_messages):
+                messages.append(item)
         else:
-            user_content = prompt
-        messages.append({"role": "user", "content": user_content})
+            # 会话历史只接受文本 user/assistant，避免外部注入 system/tool 消息
+            for item in (history if isinstance(history, list) else [])[-40:]:
+                if not isinstance(item, dict):
+                    continue
+                role = str(item.get("role") or "")
+                content = item.get("content")
+                if role not in ("user", "assistant"):
+                    continue
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                messages.append({"role": role, "content": content})
+            if attachments:
+                user_content = llm_service.build_user_content(prompt, attachments)
+            else:
+                user_content = prompt
+            messages.append({"role": "user", "content": user_content})
 
         def _append_system(text: str) -> None:
             if messages and messages[0]["role"] == "system":
@@ -3041,314 +3310,1043 @@ def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
         # 视觉回传（P2）：仅视觉模型开启（data["vision"]，如全局 Agent 对话）；
         # 截图工具结果附带压缩图像 part，让模型"看见"页面状态
         vision_feedback = bool(data.get("vision"))
-
-        for round_no in range(1, max_steps + 1):
-            _check_cancel()
-            step_timeout = _remaining()
-            started = time.monotonic()
-            _emit("round_start", round=round_no, model=model)
-            # 本轮是否已流出过正文增量（流出后不再重试，避免内容重复）
-            round_emitted = {"v": False}
-
-            def _on_delta_stream(text):
-                round_emitted["v"] = True
-                _emit("model_delta", round=round_no, text=text)
-
-            response = None
-            for attempt in range(1, _LLM_RETRY_MAX + 2):
-                try:
-                    if stream and chat_fn is None:
-                        response = llm_service.chat_completion_stream(
-                            messages,
-                            model=model,
-                            base_url=base_url,
-                            api_key=api_key,
-                            temperature=temperature,
-                            max_tokens=max_tokens,
-                            max_input_tokens=max_input_tokens,
-                            reasoning_effort=reasoning_effort,
-                            protocol=protocol,
-                            timeout=step_timeout,
-                            tools=schemas,
-                            tool_choice="auto",
-                            cancel_event=cancel_event,
-                            on_delta=_on_delta_stream,
-                            on_reasoning=lambda text: _emit(
-                                "reasoning_delta", round=round_no, text=text),
-                        )
-                    else:
-                        response = call_chat(
-                            messages,
-                            model=model,
-                            base_url=base_url,
-                            api_key=api_key,
-                            temperature=temperature,
-                            max_tokens=max_tokens,
-                            max_input_tokens=max_input_tokens,
-                            reasoning_effort=reasoning_effort,
-                            protocol=protocol,
-                            timeout=step_timeout,
-                            tools=schemas,
-                            tool_choice="auto",
-                        )
-                    break
-                except llm_service.LLMError as e:
-                    if e.code == "LLM_CANCELLED":
-                        _emit("cancelled", round=round_no, reason="cancel_event")
-                        raise AgentError("NODE_CANCELLED", "Agent node has been cancelled") from None
-                    # 可重试：瞬态错 + 本轮未流出正文增量 + 还有重试次数
-                    can_retry = (_is_transient_llm_error(e)
-                                  and not round_emitted["v"]
-                                  and attempt <= _LLM_RETRY_MAX)
-                    if can_retry:
-                        wait_s = _LLM_RETRY_WAITS[attempt - 1]
-                        if _remaining() > wait_s:
-                            _emit("model_retry", round=round_no, attempt=attempt,
-                                  wait_s=wait_s,
-                                  reason=e.message or e.code or "LLM_ERROR")
-                            # 退避等待期间看护 cancel_event：用户点停止则立即中止，不空等
-                            backoff_deadline = time.monotonic() + wait_s
-                            while time.monotonic() < backoff_deadline:
-                                if cancel_event is not None and cancel_event.is_set():
-                                    _emit("cancelled", round=round_no, reason="cancel_event")
-                                    raise AgentError("NODE_CANCELLED",
-                                                     "Agent 节点已取消") from None
-                                time.sleep(min(0.1,
-                                              max(0.0, backoff_deadline - time.monotonic())))
-                            continue
-                    _emit("model_error", round=round_no, code=e.code or "NODE_AGENT_FAILED",
-                          message=e.message or str(e))
-                    raise AgentError(e.code or "NODE_AGENT_FAILED",
-                                     e.message or str(e)) from None
-                except AgentError:
-                    raise
-                except Exception as e:  # noqa: BLE001 —— 模型调用异常统一收敛
-                    _emit("model_error", round=round_no, code="NODE_AGENT_FAILED",
-                          message=str(e))
-                    raise AgentError("NODE_AGENT_FAILED", f"模型调用失败：{e}") from None
-            duration_ms = int((time.monotonic() - started) * 1000)
-            if not isinstance(response, dict):
-                raise AgentError("NODE_AGENT_FAILED", "模型返回格式异常")
-
-            content = str(response.get("content") or "")
-            tool_calls = response.get("tool_calls")
-            if not isinstance(tool_calls, list):
-                tool_calls = []
-            raw_message = response.get("message")
-            message = dict(raw_message) if isinstance(raw_message, dict) else {}
-            message["role"] = "assistant"
-            if "content" not in message:
-                message["content"] = content
-            if tool_calls:
-                message["tool_calls"] = tool_calls
-            final_model = str(response.get("model") or model)
-            usage = _merge_usage(usage, response.get("usage"))
-            _emit("model_end", round=round_no, model=final_model,
-                  duration_ms=duration_ms, content_chars=len(content),
-                  tool_calls=len(tool_calls), usage=response.get("usage"))
-
-            step_model = {"type": "model", "content": content, "duration_ms": duration_ms}
-            if final_model:
-                step_model["name"] = final_model
-            steps.append(step_model)
-            messages.append(message)
-
-            if not tool_calls or not entries:
-                # 未配置工具时只允许一轮模型调用
-                break
-
-            for index, call in enumerate(tool_calls):
-                _check_cancel()
-                call = call if isinstance(call, dict) else {}
-                function = call.get("function") if isinstance(call.get("function"), dict) else {}
-                name = str(function.get("name") or "").strip()
-                call_id = str(call.get("id") or f"call_{round_no}_{index + 1}")
-                args, arg_error = _parse_arguments(function.get("arguments"))
-                if arg_error:
-                    _emit("tool_end", round=round_no, name=name,
-                          duration_ms=0, error=arg_error)
-                    observation = _serialize({"error": arg_error})
-                    steps.append({
-                        "type": "tool", "name": name, "arguments": args,
-                        "error": arg_error, "duration_ms": 0,
-                    })
-                    messages.append({"role": "tool", "tool_call_id": call_id,
-                                     "content": observation})
-                    continue
-                entry = registry.get(name)
-                if entry is None:
-                    error_text = f"未知工具：{name or '(空)'}"
-                    _emit("tool_end", round=round_no, name=name,
-                          duration_ms=0, error=error_text)
-                    steps.append({
-                        "type": "tool", "name": name, "arguments": args,
-                        "error": error_text, "duration_ms": 0,
-                    })
-                    messages.append({"role": "tool", "tool_call_id": call_id,
-                                     "content": _serialize({"error": error_text})})
-                    continue
-
-                tool_timeout = _remaining()
-                tool_started = time.monotonic()
-                _emit("tool_start", round=round_no, name=name,
-                      kind=entry.get("kind", ""),
-                      tool_call_id=call_id,
-                      args=workflow_service._mask_secrets(args))
-                # 执行前审批钩子：返回 {"approved": False, "reason": ...} 时不执行，
-                # 将拒绝原因作为 tool observation 回传给模型继续处理。
-                # 若钩子返回 dict 含 "tool_result" 键，则直接以该值为 tool observation
-                # （跳过正常执行），用于反问（ask_user）等需回填自定义结果的场景。
-                if before_tool is not None:
-                    decision = before_tool(entry, name, args)
-                    if isinstance(decision, dict) and "tool_result" in decision:
-                        # 自定义 observation：跳过执行，直接回填结果
-                        duration_ms = int((time.monotonic() - tool_started) * 1000)
-                        observation = _serialize(decision["tool_result"])
-                        _emit("tool_end", round=round_no, name=name,
-                              tool_call_id=call_id,
-                              duration_ms=duration_ms,
-                              result_chars=len(observation),
-                              result_preview=observation[:2000])
-                        steps.append({
-                            "type": "tool", "name": name, "arguments": args,
-                            "result": observation,
-                            "duration_ms": duration_ms,
-                        })
-                        messages.append({"role": "tool", "tool_call_id": call_id,
-                                         "content": observation})
-                        continue
-                    if not isinstance(decision, dict) or decision.get("approved") is False:
-                        reason = str((decision or {}).get("reason")
-                                     or "用户拒绝执行该操作") if isinstance(decision, dict) \
-                            else "工具审批未通过"
-                        duration_ms = int((time.monotonic() - tool_started) * 1000)
-                        _emit("tool_end", round=round_no, name=name,
-                              tool_call_id=call_id,
-                              duration_ms=duration_ms, denied=True)
-                        observation = _serialize({
-                            "error": "TOOL_APPROVAL_DENIED", "message": reason,
-                        })
-                        steps.append({
-                            "type": "tool", "name": name, "arguments": args,
-                            "error": reason, "denied": True,
-                            "duration_ms": duration_ms,
-                        })
-                        messages.append({"role": "tool", "tool_call_id": call_id,
-                                         "content": observation})
-                        continue
-                try:
-                    if tool_runner is not None:
-                        result = tool_runner(name, args, tool_timeout)
-                    elif entry["kind"] == "builtin":
-                        result = _run_builtin_tool(entry, args, tool_timeout, cancel_event,
-                                                   workspace, data, skill_roots)
-                    elif entry["kind"] == "plugin":
-                        result = _run_plugin_tool(entry, args, tool_timeout, cancel_event)
-                    elif entry["kind"] == "mcp":
-                        result = _run_mcp_tool(entry, args, tool_timeout, clients)
-                    elif entry["kind"] == "subagent":
-                        result = _run_subagent(entry, args, tool_timeout)
-                    elif entry["kind"] == "knowledge":
-                        result = _run_knowledge_tool(entry, args)
-                    elif entry["kind"] == "knowledge_write":
-                        result = _run_knowledge_write_tool(entry, args)
-                    elif entry["kind"] == "skill":
-                        result = _run_skill_tool(entry, args)
-                    elif entry["kind"] == "computer":
-                        result = _run_computer_tool(entry, args, cancel_event)
-                    elif entry["kind"] == "canvas":
-                        # 画布工具族：经画布 Agent 服务的草稿工具表执行（定义与
-                        # 执行器在 workflow_agent_service，惰性导入避免循环依赖）
-                        from . import workflow_agent_service
-                        canvas_session = data.get("canvas_session") or {}
-                        if not str(canvas_session.get("workflow_id") or "").strip() \
-                                or not str(canvas_session.get("session_id") or "").strip():
-                            # 会话上下文缺失时不抛异常，作为 observation 回给模型
-                            result = {"ok": False, "error": "画布会话未初始化"}
-                        else:
-                            result = workflow_agent_service.execute_canvas_tool(
-                                entry.get("canvas"), canvas_session, args)
-                    else:
-                        result = _run_browser_tool(
-                            entry["browser"], args, tool_timeout, cancel_event,
-                            tab_id, {**ctx, "step_no": round_no})
-                except AgentError as e:
-                    _emit("tool_end", round=round_no, name=name,
-                          tool_call_id=call_id,
-                          duration_ms=int((time.monotonic() - tool_started) * 1000),
-                          error=e.message or e.code)
-                    raise
-                except Exception as e:  # noqa: BLE001 —— 工具错误转 observation
-                    code = getattr(e, "code", "")
-                    if code == "NODE_CANCELLED":
-                        _emit("tool_end", round=round_no, name=name,
-                              tool_call_id=call_id,
-                              duration_ms=int((time.monotonic() - tool_started) * 1000),
-                              error=getattr(e, "message", "") or "Agent 节点已取消")
-                        raise AgentError("NODE_CANCELLED",
-                                         getattr(e, "message", "") or "Agent 节点已取消") from None
-                    error_text = str(getattr(e, "message", "") or e) or "工具执行失败"
-                    _emit("tool_end", round=round_no, name=name,
-                          tool_call_id=call_id,
-                          duration_ms=int((time.monotonic() - tool_started) * 1000),
-                          error=error_text)
-                    steps.append({
-                        "type": "tool", "name": name, "arguments": args,
-                        "error": error_text,
-                        "duration_ms": int((time.monotonic() - tool_started) * 1000),
-                    })
-                    observation = _serialize({"error": error_text})
-                    messages.append({"role": "tool", "tool_call_id": call_id,
-                                     "content": observation})
-                    continue
-                _check_cancel()
-                if entry["kind"] == "subagent" and isinstance(result, dict):
-                    usage = _merge_usage(usage, result.pop("usage", None))
-                observation = _serialize(result)
-                tool_duration = int((time.monotonic() - tool_started) * 1000)
-                _emit("tool_end", round=round_no, name=name,
-                      tool_call_id=call_id,
-                      duration_ms=tool_duration, result_chars=len(observation),
-                      result_preview=observation[:2000])
-                steps.append({
-                    "type": "tool", "name": name, "arguments": args,
-                    "result": observation,
-                    "duration_ms": tool_duration,
-                })
-                messages.append({"role": "tool", "tool_call_id": call_id,
-                                 "content": _tool_observation_content(
-                                     entry, result, observation, vision_feedback)})
-        else:
-            # 到达 max_steps 仍有工具调用请求：标记截断
-            truncated = True
-
-        _emit("agent_end", duration_ms=int((time.monotonic() - started_total) * 1000),
-              steps=len(steps), usage=usage, truncated=truncated,
-              model=final_model, warnings=len(warnings))
-        result = {
-            "content": content,
-            "steps": steps,
-            "usage": usage,
-            "truncated": truncated,
-            "model": final_model,
-            "warnings": warnings,
-        }
-        if return_messages:
-            result["messages"] = messages
-        if owns_logger and logger is not None:
-            result["log_path"] = display_log_path(logger.path)
-        return result
     except AgentError as e:
         _emit_terminal("agent_error", code=e.code, message=e.message)
+        _close_prepare_resources()
         raise
     except Exception as e:  # noqa: BLE001 —— 统一记录非预期异常
         _emit_terminal("agent_error", code="NODE_AGENT_FAILED", message=str(e))
+        _close_prepare_resources()
         raise
-    finally:
-        for client in clients.values():
+
+    return AgentRunState(
+        run_key=(f"{workflow_id or '-'}:{run_id or '-'}:{node_id or '-'}:"
+                 f"{time.monotonic_ns()}"),
+        phase=AgentPhase.THINKING,
+        round_no=1,
+        max_steps=max_steps,
+        deadline=deadline,
+        started_total=started_total,
+        data=data,
+        model=model,
+        base_url=base_url,
+        api_key=api_key,
+        temperature=temperature,
+        max_tokens=max_tokens,
+        max_input_tokens=max_input_tokens,
+        reasoning_effort=reasoning_effort,
+        protocol=protocol,
+        workspace=workspace,
+        skill_roots=skill_roots,
+        knowledge_paths=knowledge_paths,
+        entries=entries,
+        registry=registry,
+        schemas=schemas,
+        chat_fn=chat_fn,
+        call_chat=call_chat,
+        tool_runner=tool_runner,
+        before_tool=before_tool,
+        mcp_factory=mcp_factory,
+        subagent_runner=subagent_runner,
+        event_fn=event_fn,
+        logger=logger,
+        owns_logger=owns_logger,
+        agent_chat_sink=agent_chat_sink,
+        cancel_event=cancel_event,
+        message_hook=message_hook,
+        workflow_id=workflow_id,
+        run_id=run_id,
+        node_id=node_id,
+        agent_id=agent_id,
+        request_id=request_id,
+        depth=depth,
+        stack=stack,
+        tab_id=tab_id,
+        messages=messages,
+        history=history,
+        resume_messages=resume_messages,
+        attachments=attachments,
+        content=content,
+        steps=steps,
+        usage=usage,
+        final_model=final_model,
+        truncated=truncated,
+        warnings=warnings,
+        stream=stream,
+        ctx=ctx,
+        vision_feedback=vision_feedback,
+        params_cfg=params_cfg,
+        clients=clients,
+        emit=_emit,
+        emit_terminal=_emit_terminal,
+        check_cancel=_check_cancel,
+        remaining=_remaining,
+        run_subagent=_run_subagent,
+    )
+
+
+def _node_thinking(state: AgentRunState) -> dict:
+    """thinking 阶段：取消/超时检查、模型调用（含瞬态重试）、响应规范化与步骤追加。"""
+    state.phase = AgentPhase.THINKING
+    state.check_cancel()
+    step_timeout = state.remaining()
+    round_no = state.round_no
+    started = time.monotonic()
+    state.emit("round_start", round=round_no, model=state.model)
+    # 本轮是否已流出过正文增量（流出后不再重试，避免内容重复）
+    round_emitted = {"v": False}
+    retry_count = 0
+
+    def _on_delta_stream(text):
+        round_emitted["v"] = True
+        state.emit("model_delta", round=round_no, text=text)
+
+    response = None
+    for attempt in range(1, _LLM_RETRY_MAX + 2):
+        # 每次尝试独立模型 span；退出 span 后再执行重试事件与退避等待
+        _retry_pending: tuple | None = None
+        _stream_call = bool(state.stream and state.chat_fn is None)
+        with otel_tracing.model_call_span(
+                model=state.model,
+                provider=str(state.data.get("provider") or ""),
+                protocol=state.protocol,
+                stream=_stream_call,
+                round_no=round_no,
+                attempt=attempt,
+                messages=state.messages,
+                tools=state.schemas,
+                temperature=state.temperature,
+                max_tokens=state.max_tokens) as mspan:
             try:
-                client.close()
-            except Exception:  # noqa: BLE001 —— 关闭失败不影响节点结果
+                with otel_tracing.suppress_llm_model_span():
+                    if _stream_call:
+                        response = llm_service.chat_completion_stream(
+                            state.messages,
+                            model=state.model,
+                            base_url=state.base_url,
+                            api_key=state.api_key,
+                            temperature=state.temperature,
+                            max_tokens=state.max_tokens,
+                            max_input_tokens=state.max_input_tokens,
+                            reasoning_effort=state.reasoning_effort,
+                            protocol=state.protocol,
+                            timeout=step_timeout,
+                            tools=state.schemas,
+                            tool_choice="auto",
+                            cancel_event=state.cancel_event,
+                            on_delta=_on_delta_stream,
+                            on_reasoning=lambda text: state.emit(
+                                "reasoning_delta", round=round_no, text=text),
+                        )
+                    else:
+                        response = state.call_chat(
+                            state.messages,
+                            model=state.model,
+                            base_url=state.base_url,
+                            api_key=state.api_key,
+                            temperature=state.temperature,
+                            max_tokens=state.max_tokens,
+                            max_input_tokens=state.max_input_tokens,
+                            reasoning_effort=state.reasoning_effort,
+                            protocol=state.protocol,
+                            timeout=step_timeout,
+                            tools=state.schemas,
+                            tool_choice="auto",
+                        )
+            except llm_service.LLMError as e:
+                if e.code == "LLM_CANCELLED":
+                    mspan.set_attr("daybreak.llm.error_code", e.code)
+                    mspan.mark_error(e.code, e.message or str(e), exc=e,
+                                     exception_type=type(e).__name__)
+                    state.emit("cancelled", round=round_no, reason="cancel_event")
+                    raise AgentError("NODE_CANCELLED",
+                                     "Agent node has been cancelled") from None
+                # 可重试：瞬态错 + 本轮未流出正文增量 + 还有重试次数
+                can_retry = (_is_transient_llm_error(e)
+                             and not round_emitted["v"]
+                             and attempt <= _LLM_RETRY_MAX)
+                if can_retry:
+                    wait_s = _LLM_RETRY_WAITS[attempt - 1]
+                    # 先标记模型 span 错误（后续 remaining 可能抛 NODE_TIMEOUT）
+                    mspan.set_attr("daybreak.llm.error_code", str(e.code or ""))
+                    mspan.mark_error(e.code or "NODE_AGENT_FAILED",
+                                     e.message or str(e), exc=e,
+                                     exception_type=type(e).__name__)
+                    if state.remaining() > wait_s:
+                        mspan.set_attr("daybreak.llm.retryable", True)
+                        _retry_pending = (attempt, wait_s, e)
+                    else:
+                        mspan.set_attr("daybreak.llm.retryable", False)
+                        state.emit("model_error", round=round_no,
+                                   code=e.code or "NODE_AGENT_FAILED",
+                                   message=e.message or str(e))
+                        raise AgentError(e.code or "NODE_AGENT_FAILED",
+                                         e.message or str(e)) from None
+                else:
+                    mspan.set_attrs({
+                        "daybreak.llm.error_code": str(e.code or ""),
+                        "daybreak.llm.retryable": False,
+                    })
+                    mspan.mark_error(e.code or "NODE_AGENT_FAILED",
+                                     e.message or str(e), exc=e,
+                                     exception_type=type(e).__name__)
+                    state.emit("model_error", round=round_no,
+                               code=e.code or "NODE_AGENT_FAILED",
+                               message=e.message or str(e))
+                    raise AgentError(e.code or "NODE_AGENT_FAILED",
+                                     e.message or str(e)) from None
+            except AgentError:
+                # 上下文管理器按 e.code 自动标记模型 span 错误
+                raise
+            except Exception as e:  # noqa: BLE001 —— 模型调用异常统一收敛
+                mspan.mark_error("NODE_AGENT_FAILED", str(e), exc=e,
+                                 exception_type=type(e).__name__)
+                state.emit("model_error", round=round_no,
+                           code="NODE_AGENT_FAILED", message=str(e))
+                raise AgentError("NODE_AGENT_FAILED",
+                                 f"模型调用失败：{e}") from None
+            else:
+                if isinstance(response, dict):
+                    try:
+                        otel_tracing._apply_llm_response(
+                            mspan, response, requested_model=state.model)
+                    except Exception:  # noqa: BLE001 —— 埋点异常不影响业务
+                        pass
+                    state.otel_model_context = mspan.context
+                    mspan.mark_ok()
+                    break
+                # 非 dict 响应：模型 span 标记错误，退出后按既有逻辑抛错
+                mspan.mark_error("NODE_AGENT_FAILED", "模型返回格式异常",
+                                 exception_type="NODE_AGENT_FAILED")
+                break
+        if _retry_pending is not None:
+            retry_attempt, wait_s, _retry_err = _retry_pending
+            state.emit("model_retry", round=round_no, attempt=retry_attempt,
+                       wait_s=wait_s,
+                       reason=_retry_err.message or _retry_err.code or "LLM_ERROR")
+            # 退避等待期间看护 cancel_event：用户点停止则立即中止，不空等
+            backoff_deadline = time.monotonic() + wait_s
+            while time.monotonic() < backoff_deadline:
+                if state.cancel_event is not None and state.cancel_event.is_set():
+                    state.emit("cancelled", round=round_no, reason="cancel_event")
+                    raise AgentError("NODE_CANCELLED",
+                                     "Agent 节点已取消") from None
+                time.sleep(min(0.1,
+                               max(0.0, backoff_deadline - time.monotonic())))
+            retry_count += 1
+            continue
+    duration_ms = int((time.monotonic() - started) * 1000)
+    if not isinstance(response, dict):
+        raise AgentError("NODE_AGENT_FAILED", "模型返回格式异常")
+
+    content = str(response.get("content") or "")
+    tool_calls = response.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        tool_calls = []
+    raw_message = response.get("message")
+    message = dict(raw_message) if isinstance(raw_message, dict) else {}
+    message["role"] = "assistant"
+    if "content" not in message:
+        message["content"] = content
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    final_model = str(response.get("model") or state.model)
+    _merge_usage(state.usage, response.get("usage"))
+    state.emit("model_end", round=round_no, model=final_model,
+               duration_ms=duration_ms, content_chars=len(content),
+               tool_calls=len(tool_calls), usage=response.get("usage"))
+
+    step_model = {"type": "model", "content": content, "duration_ms": duration_ms}
+    if final_model:
+        step_model["name"] = final_model
+    state.steps.append(step_model)
+    # 追加 assistant 消息必须走 _NotifyingList.append 触发 message_hook
+    state.messages.append(message)
+
+    state.content = content
+    state.tool_calls = tool_calls
+    state.assistant_message = message
+    state.response = response
+    state.final_model = final_model
+    state.round_emitted = bool(round_emitted["v"])
+    state.retries = retry_count
+    state.thinking_duration_ms = duration_ms
+
+    if not tool_calls:
+        state.termination = {"reason": "no_tool_calls", "truncated": False}
+        reason = "no_tool_calls"
+    elif not state.entries:
+        # 未配置工具时只允许一轮模型调用
+        state.termination = {"reason": "no_tools", "truncated": False}
+        reason = "no_tools"
+    else:
+        state.termination = None
+        reason = "tool_calls"
+
+    return {
+        "phase": AgentPhase.THINKING,
+        "content": content,
+        "tool_calls": tool_calls,
+        "assistant_message": message,
+        "response": response,
+        "final_model": final_model,
+        "usage": state.usage,
+        "termination": state.termination,
+        "__reason__": reason,
+    }
+
+
+def _route_after_thinking(state: AgentRunState) -> str:
+    """thinking 条件路由：无 tool_calls 或未配置工具 → terminated，否则 tool。"""
+    if not state.tool_calls or not state.entries:
+        return AgentPhase.TERMINATED.value
+    return AgentPhase.TOOL.value
+
+
+def _tool_span_kind(entry: Any) -> str:
+    """工具族归类（用于工具 span 的 daybreak.tool.kind 属性）。"""
+    if not isinstance(entry, dict):
+        return "unknown"
+    kind = str(entry.get("kind") or "").strip()
+    if kind == "knowledge_write":
+        return "knowledge"
+    return kind or "unknown"
+
+
+def _node_tool(state: AgentRunState) -> dict:
+    """tool 阶段：子 Agent fan-out 预计算 + 顺序工具执行与 observation 回填。"""
+    state.phase = AgentPhase.TOOL
+    round_no = state.round_no
+    tool_calls = state.tool_calls
+    registry = state.registry
+    steps = state.steps
+    messages = state.messages
+    outcomes: list[dict] = []
+    fanout_stats = {"triggered": 0, "concurrency": 0, "duration_ms": 0}
+    # 本次运行模型请求的工具调用总数（与模型响应 tool_calls.count 对齐）
+    state.otel_tool_calls_count += len(tool_calls)
+
+    # ---- 运行时 fan-out：同一轮 ≥2 个子 Agent 调用并发执行 ----
+    # 子 Agent 之间无共享状态，可安全并发；结果按 call 顺序回填，
+    # 主循环遇到已并发执行的 call 直接消费预计算结果（不再重复执行）。
+    fanout_obs: dict[str, tuple] = {}
+    subagent_calls: list = []
+    for _ci, _c in enumerate(tool_calls):
+        if not isinstance(_c, dict):
+            continue
+        _fn = _c.get("function") if isinstance(_c.get("function"), dict) else {}
+        _nm = str(_fn.get("name") or "").strip()
+        _ent = registry.get(_nm)
+        if _ent is not None and _ent.get("kind") == "subagent":
+            subagent_calls.append((_ci, _c, _ent, _nm))
+    if len(subagent_calls) >= 2:
+        from concurrent.futures import ThreadPoolExecutor
+        _remaining_now = state.remaining()
+        fanout_started = time.monotonic()
+        # 本轮模型 span 的 Context（不可变，显式跨线程传给 worker）
+        model_ctx = state.otel_model_context
+        # worker 线程内工具 span 被标记错误的次数（线程安全汇总回主线程）
+        _fanout_trace_errors: list[int] = []
+        _fanout_trace_errors_lock = threading.Lock()
+
+        def _count_fanout_trace_error() -> None:
+            with _fanout_trace_errors_lock:
+                _fanout_trace_errors.append(1)
+
+        def _fan_worker(pair):
+            _ci, _c, _ent, _nm = pair
+            _fn = _c.get("function") or {}
+            _cid = str(_c.get("id") or f"call_{round_no}_{_ci + 1}")
+            _raw_args = _fn.get("arguments")
+            with otel_tracing.tool_call_span(
+                    tool_name=_nm, tool_call_id=_cid, tool_kind="subagent",
+                    raw_args=_raw_args, round_no=round_no,
+                    parent_context=model_ctx) as tspan:
+                _args, _err = _parse_arguments(_raw_args)
+                if _err:
+                    tspan.mark_error("TOOL_ARGUMENT_INVALID", _err,
+                                     exception_type="TOOL_ARGUMENT_INVALID")
+                    _count_fanout_trace_error()
+                    _obs_err = _serialize({"error": _err})
+                    tspan.set_attrs({
+                        "daybreak.output.chars": len(_obs_err),
+                        "daybreak.output.summary": otel_tracing.summarize_output(
+                            _err, limit=256),
+                    })
+                    return _cid, _obs_err, {
+                        "type": "tool", "name": _nm, "arguments": _args,
+                        "error": _err, "duration_ms": 0}
+                state.emit("tool_start", round=round_no, name=_nm, kind="subagent",
+                           tool_call_id=_cid,
+                           args=workflow_service._mask_secrets(_args))
+                if state.before_tool is not None:
+                    try:
+                        _dec = state.before_tool(_ent, _nm, _args)
+                    except BaseException as _exc:  # noqa: BLE001
+                        tspan.mark_error("TOOL_APPROVAL_HOOK_ERROR", str(_exc),
+                                         exc=_exc,
+                                         exception_type=type(_exc).__name__)
+                        _count_fanout_trace_error()
+                        raise
+                    if isinstance(_dec, dict) and "tool_result" in _dec:
+                        _obs = _serialize(_dec["tool_result"])
+                        tspan.set_attrs({
+                            "daybreak.tool.approval": "short_circuited",
+                            "daybreak.tool.short_circuited": True,
+                            "daybreak.output.chars": len(_obs),
+                            "daybreak.output.summary": otel_tracing.summarize_output(
+                                _dec.get("tool_result"), limit=256),
+                        })
+                        tspan.mark_ok()
+                        state.emit("tool_end", round=round_no, name=_nm,
+                                   tool_call_id=_cid, duration_ms=0,
+                                   result_chars=len(_obs), result_preview=_obs[:2000])
+                        return _cid, _obs, {"type": "tool", "name": _nm,
+                                            "arguments": _args, "result": _obs,
+                                            "duration_ms": 0}
+                    if isinstance(_dec, dict) and _dec.get("approved") is False:
+                        _reason = str(_dec.get("reason") or "用户拒绝执行该操作")
+                        _obs = _serialize({"error": "TOOL_APPROVAL_DENIED",
+                                           "message": _reason})
+                        tspan.set_attrs({
+                            "daybreak.tool.denied": True,
+                            "daybreak.tool.approval": "denied",
+                            "daybreak.output.chars": len(_obs),
+                            "daybreak.output.summary": otel_tracing.summarize_output(
+                                _reason, limit=256),
+                        })
+                        tspan.mark_error("TOOL_APPROVAL_DENIED", _reason,
+                                         exception_type="TOOL_APPROVAL_DENIED")
+                        _count_fanout_trace_error()
+                        state.emit("tool_end", round=round_no, name=_nm,
+                                   tool_call_id=_cid, duration_ms=0, denied=True)
+                        return _cid, _obs, {"type": "tool", "name": _nm,
+                                            "arguments": _args, "error": _reason,
+                                            "denied": True, "duration_ms": 0}
+                    if isinstance(_dec, dict):
+                        tspan.set_attr("daybreak.tool.approval", "approved")
+                _t0 = time.monotonic()
+                try:
+                    _res = state.run_subagent(_ent, _args, _remaining_now)
+                except AgentError as _ae:
+                    tspan.mark_error(_ae.code or "TOOL_EXECUTION_FAILED",
+                                     _ae.message or str(_ae), exc=_ae,
+                                     exception_type=type(_ae).__name__)
+                    _count_fanout_trace_error()
+                    state.emit("tool_end", round=round_no, name=_nm,
+                               tool_call_id=_cid,
+                               duration_ms=int((time.monotonic() - _t0) * 1000),
+                               error=_ae.message or _ae.code)
+                    raise
+                except Exception as _we:  # noqa: BLE001
+                    _txt = str(getattr(_we, "message", "") or _we) or "工具执行失败"
+                    _obs_we = _serialize({"error": _txt})
+                    tspan.set_attrs({
+                        "daybreak.output.chars": len(_obs_we),
+                        "daybreak.output.summary": otel_tracing.summarize_output(
+                            _txt, limit=256),
+                    })
+                    tspan.mark_error("TOOL_EXECUTION_FAILED", _txt, exc=_we,
+                                     exception_type=type(_we).__name__)
+                    _count_fanout_trace_error()
+                    state.emit("tool_end", round=round_no, name=_nm,
+                               tool_call_id=_cid,
+                               duration_ms=int((time.monotonic() - _t0) * 1000),
+                               error=_txt)
+                    return _cid, _serialize({"error": _txt}), {
+                        "type": "tool", "name": _nm, "arguments": _args,
+                        "error": _txt,
+                        "duration_ms": int((time.monotonic() - _t0) * 1000)}
+                _dur = int((time.monotonic() - _t0) * 1000)
+                _obs = (_serialize(_res) if isinstance(_res, dict)
+                        else _serialize({"result": _res}))
+                state.emit("tool_end", round=round_no, name=_nm, tool_call_id=_cid,
+                           duration_ms=_dur, result_chars=len(_obs),
+                           result_preview=_obs[:2000])
+                _res_err: tuple[str, str] | None = None
+                if isinstance(_res, dict) and (
+                        _res.get("ok") is False or _res.get("error")):
+                    _code_raw = _res.get("code")
+                    _rcode = (str(_code_raw)
+                              if isinstance(_code_raw, str) and _code_raw.strip()
+                              else "TOOL_RETURNED_ERROR")
+                    _rmsg = str(_res.get("error") or _res.get("message")
+                                or "工具执行失败")
+                    _res_err = (_rcode, _rmsg)
+                if _res_err is not None:
+                    tspan.set_attrs({
+                        "daybreak.output.chars": len(_obs),
+                        "daybreak.output.summary": otel_tracing.summarize_output(
+                            _res_err[1], limit=256),
+                    })
+                    tspan.mark_error(_res_err[0], _res_err[1],
+                                     exception_type=_res_err[0])
+                    _count_fanout_trace_error()
+                else:
+                    tspan.set_attrs({
+                        "daybreak.output.chars": len(_obs),
+                        "daybreak.output.summary": otel_tracing.summarize_output(
+                            _res if isinstance(_res, dict) else _obs, limit=256),
+                        "daybreak.tool.short_circuited": False,
+                    })
+                    tspan.mark_ok()
+                return _cid, _obs, {"type": "tool", "name": _nm,
+                                    "arguments": _args, "result": _obs,
+                                    "duration_ms": _dur}
+
+        with ThreadPoolExecutor(max_workers=min(len(subagent_calls), 8)) as _pool:
+            for _cid, _obs, _step in _pool.map(_fan_worker, subagent_calls):
+                fanout_obs[_cid] = (_obs, _step)
+        state.otel_tool_errors_count += len(_fanout_trace_errors)
+        fanout_stats = {
+            "triggered": len(subagent_calls),
+            "concurrency": min(len(subagent_calls), 8),
+            "duration_ms": int((time.monotonic() - fanout_started) * 1000),
+        }
+
+    # ---- 顺序处理全部 tool_calls（fan-out 结果按 call 顺序消费） ----
+    for index, call in enumerate(tool_calls):
+        state.check_cancel()
+        call = call if isinstance(call, dict) else {}
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        name = str(function.get("name") or "").strip()
+        call_id = str(call.get("id") or f"call_{round_no}_{index + 1}")
+        # 已并发执行完的子 Agent 调用：直接消费预计算结果，保持 call 顺序
+        if call_id in fanout_obs:
+            _obs, _step = fanout_obs.pop(call_id)
+            steps.append(_step)
+            messages.append({"role": "tool", "tool_call_id": call_id,
+                             "content": _obs})
+            outcomes.append({
+                "call_id": call_id, "name": name,
+                "status": ("denied" if _step.get("denied")
+                           else ("error" if "error" in _step else "ok")),
+                "observation": _obs, "step": _step,
+                "duration_ms": _step.get("duration_ms", 0),
+                "denied": bool(_step.get("denied")),
+            })
+            continue
+        # 每次工具调用一个独立工具 span，父上下文固定为本轮成功模型 span
+        raw_args = function.get("arguments")
+        entry = registry.get(name)
+        with otel_tracing.tool_call_span(
+                tool_name=name, tool_call_id=call_id,
+                tool_kind=_tool_span_kind(entry), raw_args=raw_args,
+                round_no=round_no,
+                parent_context=state.otel_model_context) as tspan:
+            args, arg_error = _parse_arguments(raw_args)
+            if arg_error:
+                tspan.mark_error("TOOL_ARGUMENT_INVALID", arg_error,
+                                 exception_type="TOOL_ARGUMENT_INVALID")
+                state.otel_tool_errors_count += 1
+                state.emit("tool_end", round=round_no, name=name,
+                           duration_ms=0, error=arg_error)
+                observation = _serialize({"error": arg_error})
+                tspan.set_attrs({
+                    "daybreak.output.chars": len(observation),
+                    "daybreak.output.summary": otel_tracing.summarize_output(
+                        arg_error, limit=256),
+                })
+                step = {
+                    "type": "tool", "name": name, "arguments": args,
+                    "error": arg_error, "duration_ms": 0,
+                }
+                steps.append(step)
+                messages.append({"role": "tool", "tool_call_id": call_id,
+                                 "content": observation})
+                outcomes.append({
+                    "call_id": call_id, "name": name, "status": "error",
+                    "observation": observation, "step": step,
+                    "duration_ms": 0, "denied": False,
+                })
+                continue
+            if entry is None:
+                error_text = f"未知工具：{name or '(空)'}"
+                tspan.mark_error("TOOL_NOT_FOUND", error_text,
+                                 exception_type="TOOL_NOT_FOUND")
+                state.otel_tool_errors_count += 1
+                state.emit("tool_end", round=round_no, name=name,
+                           duration_ms=0, error=error_text)
+                observation = _serialize({"error": error_text})
+                tspan.set_attrs({
+                    "daybreak.output.chars": len(observation),
+                    "daybreak.output.summary": otel_tracing.summarize_output(
+                        error_text, limit=256),
+                })
+                step = {
+                    "type": "tool", "name": name, "arguments": args,
+                    "error": error_text, "duration_ms": 0,
+                }
+                steps.append(step)
+                messages.append({"role": "tool", "tool_call_id": call_id,
+                                 "content": observation})
+                outcomes.append({
+                    "call_id": call_id, "name": name, "status": "error",
+                    "observation": observation, "step": step,
+                    "duration_ms": 0, "denied": False,
+                })
+                continue
+
+            tool_timeout = state.remaining()
+            tool_started = time.monotonic()
+            state.emit("tool_start", round=round_no, name=name,
+                       kind=entry.get("kind", ""),
+                       tool_call_id=call_id,
+                       args=workflow_service._mask_secrets(args))
+            # 执行前审批钩子：返回 {"approved": False, "reason": ...} 时不执行，
+            # 将拒绝原因作为 tool observation 回传给模型继续处理。
+            # 若钩子返回 dict 含 "tool_result" 键，则直接以该值为 tool observation
+            # （跳过正常执行），用于反问（ask_user）等需回填自定义结果的场景。
+            if state.before_tool is not None:
+                try:
+                    decision = state.before_tool(entry, name, args)
+                except BaseException as exc:  # noqa: BLE001 —— 钩子异常外溢保持原样
+                    tspan.mark_error("TOOL_APPROVAL_HOOK_ERROR", str(exc),
+                                     exc=exc, exception_type=type(exc).__name__)
+                    state.otel_tool_errors_count += 1
+                    raise
+                if isinstance(decision, dict) and "tool_result" in decision:
+                    # 自定义 observation：跳过执行，直接回填结果
+                    duration_ms = int((time.monotonic() - tool_started) * 1000)
+                    observation = _serialize(decision["tool_result"])
+                    tspan.set_attrs({
+                        "daybreak.tool.approval": "short_circuited",
+                        "daybreak.tool.short_circuited": True,
+                        "daybreak.output.chars": len(observation),
+                        "daybreak.output.summary": otel_tracing.summarize_output(
+                            decision.get("tool_result"), limit=256),
+                    })
+                    tspan.mark_ok()
+                    state.emit("tool_end", round=round_no, name=name,
+                               tool_call_id=call_id,
+                               duration_ms=duration_ms,
+                               result_chars=len(observation),
+                               result_preview=observation[:2000])
+                    step = {
+                        "type": "tool", "name": name, "arguments": args,
+                        "result": observation,
+                        "duration_ms": duration_ms,
+                    }
+                    steps.append(step)
+                    messages.append({"role": "tool", "tool_call_id": call_id,
+                                     "content": observation})
+                    outcomes.append({
+                        "call_id": call_id, "name": name, "status": "ok",
+                        "observation": observation, "step": step,
+                        "duration_ms": duration_ms, "denied": False,
+                    })
+                    continue
+                if not isinstance(decision, dict) or decision.get("approved") is False:
+                    reason = str((decision or {}).get("reason")
+                                 or "用户拒绝执行该操作") if isinstance(decision, dict) \
+                        else "工具审批未通过"
+                    duration_ms = int((time.monotonic() - tool_started) * 1000)
+                    observation = _serialize({
+                        "error": "TOOL_APPROVAL_DENIED", "message": reason,
+                    })
+                    tspan.set_attrs({
+                        "daybreak.tool.denied": True,
+                        "daybreak.tool.approval": "denied",
+                        "daybreak.output.chars": len(observation),
+                        "daybreak.output.summary": otel_tracing.summarize_output(
+                            reason, limit=256),
+                    })
+                    tspan.mark_error("TOOL_APPROVAL_DENIED", reason,
+                                     exception_type="TOOL_APPROVAL_DENIED")
+                    state.otel_tool_errors_count += 1
+                    state.emit("tool_end", round=round_no, name=name,
+                               tool_call_id=call_id,
+                               duration_ms=duration_ms, denied=True)
+                    step = {
+                        "type": "tool", "name": name, "arguments": args,
+                        "error": reason, "denied": True,
+                        "duration_ms": duration_ms,
+                    }
+                    steps.append(step)
+                    messages.append({"role": "tool", "tool_call_id": call_id,
+                                     "content": observation})
+                    outcomes.append({
+                        "call_id": call_id, "name": name, "status": "denied",
+                        "observation": observation, "step": step,
+                        "duration_ms": duration_ms, "denied": True,
+                    })
+                    continue
+                tspan.set_attr("daybreak.tool.approval", "approved")
+            try:
+                if state.tool_runner is not None:
+                    result = state.tool_runner(name, args, tool_timeout)
+                elif entry["kind"] == "builtin":
+                    result = _run_builtin_tool(entry, args, tool_timeout,
+                                               state.cancel_event, state.workspace,
+                                               state.data, state.skill_roots)
+                elif entry["kind"] == "plugin":
+                    result = _run_plugin_tool(entry, args, tool_timeout,
+                                              state.cancel_event)
+                elif entry["kind"] == "mcp":
+                    result = _run_mcp_tool(entry, args, tool_timeout, state.clients)
+                elif entry["kind"] == "subagent":
+                    result = state.run_subagent(entry, args, tool_timeout)
+                elif entry["kind"] == "knowledge":
+                    result = _run_knowledge_tool(entry, args)
+                elif entry["kind"] == "knowledge_write":
+                    result = _run_knowledge_write_tool(entry, args)
+                elif entry["kind"] == "skill":
+                    result = _run_skill_tool(entry, args)
+                elif entry["kind"] == "computer":
+                    result = _run_computer_tool(entry, args, state.cancel_event)
+                elif entry["kind"] == "canvas":
+                    # 画布工具族：经画布 Agent 服务的草稿工具表执行（定义与
+                    # 执行器在 workflow_agent_service，惰性导入避免循环依赖）
+                    from . import workflow_agent_service
+                    canvas_session = state.data.get("canvas_session") or {}
+                    if not str(canvas_session.get("workflow_id") or "").strip() \
+                            or not str(canvas_session.get("session_id") or "").strip():
+                        # 会话上下文缺失时不抛异常，作为 observation 回给模型
+                        result = {"ok": False, "error": "画布会话未初始化"}
+                    else:
+                        result = workflow_agent_service.execute_canvas_tool(
+                            entry.get("canvas"), canvas_session, args)
+                else:
+                    result = _run_browser_tool(
+                        entry["browser"], args, tool_timeout, state.cancel_event,
+                        state.tab_id, {**state.ctx, "step_no": round_no})
+            except AgentError as e:
+                tspan.mark_error(e.code or "TOOL_EXECUTION_FAILED",
+                                 e.message or str(e), exc=e,
+                                 exception_type=type(e).__name__)
+                state.otel_tool_errors_count += 1
+                state.emit("tool_end", round=round_no, name=name,
+                           tool_call_id=call_id,
+                           duration_ms=int((time.monotonic() - tool_started) * 1000),
+                           error=e.message or e.code)
+                raise
+            except Exception as e:  # noqa: BLE001 —— 工具错误转 observation
+                code = getattr(e, "code", "")
+                if code == "NODE_CANCELLED":
+                    _cancel_msg = getattr(e, "message", "") or "Agent 节点已取消"
+                    tspan.mark_error("NODE_CANCELLED", _cancel_msg, exc=e,
+                                     exception_type=type(e).__name__)
+                    state.otel_tool_errors_count += 1
+                    state.emit("tool_end", round=round_no, name=name,
+                               tool_call_id=call_id,
+                               duration_ms=int((time.monotonic() - tool_started) * 1000),
+                               error=getattr(e, "message", "") or "Agent 节点已取消")
+                    raise AgentError("NODE_CANCELLED",
+                                     getattr(e, "message", "") or "Agent 节点已取消") from None
+                error_text = str(getattr(e, "message", "") or e) or "工具执行失败"
+                tspan.mark_error("TOOL_EXECUTION_FAILED", error_text, exc=e,
+                                 exception_type=type(e).__name__)
+                state.otel_tool_errors_count += 1
+                state.emit("tool_end", round=round_no, name=name,
+                           tool_call_id=call_id,
+                           duration_ms=int((time.monotonic() - tool_started) * 1000),
+                           error=error_text)
+                step = {
+                    "type": "tool", "name": name, "arguments": args,
+                    "error": error_text,
+                    "duration_ms": int((time.monotonic() - tool_started) * 1000),
+                }
+                steps.append(step)
+                observation = _serialize({"error": error_text})
+                tspan.set_attrs({
+                    "daybreak.output.chars": len(observation),
+                    "daybreak.output.summary": otel_tracing.summarize_output(
+                        error_text, limit=256),
+                })
+                messages.append({"role": "tool", "tool_call_id": call_id,
+                                 "content": observation})
+                outcomes.append({
+                    "call_id": call_id, "name": name, "status": "error",
+                    "observation": observation, "step": step,
+                    "duration_ms": step["duration_ms"], "denied": False,
+                })
+                continue
+            try:
+                state.check_cancel()
+            except BaseException as exc:  # noqa: BLE001 —— 取消落在当前工具 span 上
+                tspan.mark_error(getattr(exc, "code", None) or "NODE_CANCELLED",
+                                 getattr(exc, "message", "") or str(exc),
+                                 exc=exc, exception_type=type(exc).__name__)
+                state.otel_tool_errors_count += 1
+                raise
+            if entry["kind"] == "subagent" and isinstance(result, dict):
+                _merge_usage(state.usage, result.pop("usage", None))
+            observation = _serialize(result)
+            tool_duration = int((time.monotonic() - tool_started) * 1000)
+            state.emit("tool_end", round=round_no, name=name,
+                       tool_call_id=call_id,
+                       duration_ms=tool_duration, result_chars=len(observation),
+                       result_preview=observation[:2000])
+            # 工具正常返回但为错误 dict（ok is False 或非空 error）时标记 ERROR
+            _result_err: tuple[str, str] | None = None
+            if isinstance(result, dict) and (
+                    result.get("ok") is False or result.get("error")):
+                _code_raw = result.get("code")
+                _err_code = (str(_code_raw)
+                             if isinstance(_code_raw, str) and _code_raw.strip()
+                             else "TOOL_RETURNED_ERROR")
+                _err_msg = str(result.get("error") or result.get("message")
+                               or "工具执行失败")
+                _result_err = (_err_code, _err_msg)
+            if _result_err is not None:
+                tspan.set_attrs({
+                    "daybreak.output.chars": len(observation),
+                    "daybreak.output.summary": otel_tracing.summarize_output(
+                        _result_err[1], limit=256),
+                })
+                tspan.mark_error(_result_err[0], _result_err[1],
+                                 exception_type=_result_err[0])
+                state.otel_tool_errors_count += 1
+            else:
+                tspan.set_attrs({
+                    "daybreak.output.chars": len(observation),
+                    "daybreak.output.summary": otel_tracing.summarize_output(
+                        result, limit=256),
+                    "daybreak.tool.short_circuited": False,
+                })
+                tspan.mark_ok()
+            step = {
+                "type": "tool", "name": name, "arguments": args,
+                "result": observation,
+                "duration_ms": tool_duration,
+            }
+            steps.append(step)
+            messages.append({"role": "tool", "tool_call_id": call_id,
+                             "content": _tool_observation_content(
+                                 entry, result, observation, state.vision_feedback)})
+            outcomes.append({
+                "call_id": call_id, "name": name, "status": "ok",
+                "observation": observation, "step": step,
+                "duration_ms": tool_duration, "denied": False,
+            })
+
+    state.tool_outcomes = outcomes
+    state.fanout_stats = fanout_stats
+    state.phase = AgentPhase.OBSERVE
+    return {
+        "phase": AgentPhase.OBSERVE,
+        "tool_outcomes": outcomes,
+        "fanout_stats": fanout_stats,
+        "usage": state.usage,
+    }
+
+
+def _node_observe(state: AgentRunState) -> dict:
+    """observe 阶段：取消/超时检查、max_steps 截断判定与轮次推进。"""
+    state.phase = AgentPhase.OBSERVE
+    state.check_cancel()
+    if state.round_no < state.max_steps:
+        # 等价于现有下一轮开头的 _remaining() 检查时机
+        state.remaining()
+        state.round_no += 1
+        state.termination = None
+        return {
+            "phase": AgentPhase.OBSERVE,
+            "round_no": state.round_no,
+            "termination": None,
+            "__reason__": "next_round",
+        }
+    # 到达 max_steps 仍有工具调用请求：标记截断（等价原 for-else）
+    state.truncated = True
+    state.termination = {"reason": "max_steps", "truncated": True}
+    return {
+        "phase": AgentPhase.OBSERVE,
+        "round_no": state.round_no,
+        "truncated": True,
+        "termination": state.termination,
+        "__reason__": "max_steps",
+    }
+
+
+def _route_after_observe(state: AgentRunState) -> str:
+    """observe 条件路由：达到 max_steps → terminated，否则回到 thinking。"""
+    if state.termination and state.termination.get("reason") == "max_steps":
+        return AgentPhase.TERMINATED.value
+    return AgentPhase.THINKING.value
+
+
+def _node_terminated(state: AgentRunState) -> dict:
+    """terminated 阶段：发送 agent_end 终态事件，收尾返回现有结果结构。"""
+    state.phase = AgentPhase.TERMINATED
+    state.emit("agent_end", duration_ms=int((time.monotonic() - state.started_total) * 1000),
+               steps=len(state.steps), usage=state.usage,
+               truncated=state.truncated, model=state.final_model,
+               warnings=len(state.warnings))
+    return {"phase": AgentPhase.TERMINATED}
+
+
+# 按 max_steps 缓存已编译状态机图（只读可并发共享）
+_AGENT_GRAPH_CACHE: dict[int, CompiledGraph] = {}
+_AGENT_GRAPH_LOCK = threading.Lock()
+
+
+def _build_agent_graph(max_steps: int = _MAX_STEPS_DEFAULT) -> CompiledGraph:
+    """构建固定拓扑：thinking(条件) → tool → observe(条件) → terminated → END。"""
+    key = int(max_steps)
+    cached = _AGENT_GRAPH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    graph = StateGraph()
+    graph.add_node(AgentPhase.THINKING.value, _node_thinking)
+    graph.add_node(AgentPhase.TOOL.value, _node_tool)
+    graph.add_node(AgentPhase.OBSERVE.value, _node_observe)
+    graph.add_node(AgentPhase.TERMINATED.value, _node_terminated)
+    graph.add_conditional_edges(
+        AgentPhase.THINKING.value,
+        _route_after_thinking,
+        mapping={
+            "tool": AgentPhase.TOOL.value,
+            "terminated": AgentPhase.TERMINATED.value,
+        },
+    )
+    graph.add_edge(AgentPhase.TOOL.value, AgentPhase.OBSERVE.value)
+    graph.add_conditional_edges(
+        AgentPhase.OBSERVE.value,
+        _route_after_observe,
+        mapping={
+            "thinking": AgentPhase.THINKING.value,
+            "terminated": AgentPhase.TERMINATED.value,
+        },
+    )
+    graph.add_edge(AgentPhase.TERMINATED.value, END)
+    graph.set_entry_point(AgentPhase.THINKING.value)
+    compiled = graph.compile(max_transitions=max(key * 3 + 4, 16))
+    with _AGENT_GRAPH_LOCK:
+        _AGENT_GRAPH_CACHE[key] = compiled
+    return compiled
+
+
+def run_agent(data, *, timeout: float = _DEFAULT_TOTAL_TIMEOUT,
+              cancel_event=None, tab_id: str = "", workflow_id: str = "",
+              run_id: str = "", node_id: str = "", agent_id: str = "",
+              request_id: str = "", chat_fn=None, tool_runner=None,
+              mcp_factory=None, depth: int = 0, stack: tuple = (),
+              subagent_runner=None, log_path=None, event_fn=None,
+              logger=None, history=None, return_messages: bool = False,
+              attachments=None, stream: bool = False, before_tool=None,
+              agent_chat_sink=None, resume_messages=None, message_hook=None,
+              state_observer=None, include_trace: bool = False) -> dict:
+    """执行一次 Agent 节点：多轮模型调用 + 工具调用，返回节点输出。
+
+    history：上一轮对话的 [{role: user|assistant, content: str}]，插在系统提示词
+    与本次用户消息之间；attachments 为当前轮附件（[{name,type,value}]）；
+    return_messages=True 时输出里附带完整 messages，供多轮会话服务持久化。
+    resume_messages：断点续跑——跳过 history + prompt 用户消息，直接以该消息列表
+    （含本轮 user 与已完成的 assistant/tool）接上系统提示词继续执行；message_hook
+    在每条消息追加后回调，供上层增量落盘检查点。
+    state_observer：可选状态转换观测回调（轻量 trace 记录，异常吞掉）；
+    include_trace=True 时返回结果追加 "trace"（默认不影响结果键集合）。
+    """
+    if not isinstance(data, dict):
+        raise AgentError("NODE_AGENT_INVALID", "Agent 节点数据必须是对象")
+
+    target = str(agent_id or "").strip()
+    if not target:
+        target = (f"workflow:{workflow_id}/node:{node_id}"
+                  if (workflow_id or node_id) else "agent")
+    # 根 span 覆盖准备与状态机执行；不传 parent_context，自动继承当前 Context
+    # （顶层成为新 trace 根；嵌套子 Agent 在工具 span 上下文内调用时成为其子节点）
+    with otel_tracing.agent_run_span(
+            data=data, target=target, run_key="", request_id=request_id,
+            workflow_id=workflow_id, node_id=node_id, agent_id=agent_id,
+            depth=depth) as root_scope:
+        state = _prepare_agent_run(
+            data,
+            timeout=timeout,
+            cancel_event=cancel_event,
+            tab_id=tab_id,
+            workflow_id=workflow_id,
+            run_id=run_id,
+            node_id=node_id,
+            agent_id=agent_id,
+            request_id=request_id,
+            chat_fn=chat_fn,
+            tool_runner=tool_runner,
+            mcp_factory=mcp_factory,
+            depth=depth,
+            stack=stack,
+            subagent_runner=subagent_runner,
+            log_path=log_path,
+            event_fn=event_fn,
+            logger=logger,
+            history=history,
+            attachments=attachments,
+            stream=stream,
+            before_tool=before_tool,
+            agent_chat_sink=agent_chat_sink,
+            resume_messages=resume_messages,
+            message_hook=message_hook,
+        )
+        # 根 span 创建早于 state 准备：回填真实运行参数（埋点异常不影响业务）
+        try:
+            _root_run_attrs: dict[str, Any] = {
+                "daybreak.agent.max_steps": int(state.max_steps),
+                "daybreak.agent.tools.count": len(state.entries),
+            }
+            if state.run_key:
+                _root_run_attrs["daybreak.agent.run_key"] = str(state.run_key)[:128]
+            root_scope.set_attrs(_root_run_attrs)
+        except Exception:  # noqa: BLE001 —— 埋点异常不影响业务
+            pass
+        graph = _build_agent_graph(state.max_steps)
+        try:
+            _final_state, trace = graph.invoke(
+                state, state_observer=state_observer, collect_trace=include_trace)
+            result = {
+                "content": state.content,
+                "steps": state.steps,
+                "usage": state.usage,
+                "truncated": state.truncated,
+                "model": state.final_model,
+                "warnings": state.warnings,
+            }
+            if return_messages:
+                result["messages"] = state.messages
+            if state.owns_logger and state.logger is not None:
+                result["log_path"] = display_log_path(state.logger.path)
+            if include_trace:
+                state.trace = trace
+                result["trace"] = trace
+            # 根 span 统计与 usage 聚合（成功路径）
+            try:
+                usage = state.usage if isinstance(state.usage, dict) else {}
+                _root_attrs: dict[str, Any] = {
+                    "daybreak.agent.rounds": int(state.round_no),
+                    "daybreak.agent.steps.count": len(state.steps),
+                    "daybreak.agent.tool_calls.count": int(state.otel_tool_calls_count),
+                    "daybreak.agent.tool_errors.count": int(state.otel_tool_errors_count),
+                    "daybreak.agent.truncated": bool(state.truncated),
+                }
+                _inp = usage.get("prompt_tokens")
+                if _inp is None:
+                    _inp = usage.get("input_tokens")
+                _out = usage.get("completion_tokens")
+                if _out is None:
+                    _out = usage.get("output_tokens")
+                if isinstance(_inp, int) and not isinstance(_inp, bool):
+                    _root_attrs["gen_ai.usage.input_tokens"] = int(_inp)
+                if isinstance(_out, int) and not isinstance(_out, bool):
+                    _root_attrs["gen_ai.usage.output_tokens"] = int(_out)
+                root_scope.set_attrs(_root_attrs)
+            except Exception:  # noqa: BLE001 —— 埋点异常不影响业务
                 pass
-        if owns_logger and logger is not None:
-            logger.close()
+            root_scope.mark_ok()
+            return result
+        except AgentError as e:
+            state.emit_terminal("agent_error", code=e.code, message=e.message)
+            raise
+        except StateLoopError as e:
+            state.emit_terminal("agent_error", code="NODE_AGENT_STATE_LOOP",
+                                message=str(e))
+            raise AgentError("NODE_AGENT_STATE_LOOP", str(e)) from None
+        except Exception as e:  # noqa: BLE001 —— 统一记录非预期异常
+            state.emit_terminal("agent_error", code="NODE_AGENT_FAILED", message=str(e))
+            raise
+        finally:
+            for client in state.clients.values():
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001 —— 关闭失败不影响节点结果
+                    pass
+            if state.owns_logger and state.logger is not None:
+                state.logger.close()

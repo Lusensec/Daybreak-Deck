@@ -9,7 +9,7 @@ export type WorkflowNodeType =
   | "workflow"
   | "start" | "end" | "tool" | "command" | "http" | "delay"
   | "llm" | "image_ai" | "video_ai" | "audio_ai"
-  | "code" | "if" | "error" | "loop" | "batch" | "aggregate" | "async_task"
+  | "code" | "if" | "error" | "loop" | "batch" | "aggregate" | "async_task" | "fanout"
   | "note"
   | "group"
   | "browser_open" | "browser_wait" | "browser_click" | "browser_input"
@@ -156,6 +156,22 @@ export interface WorkflowRunSnapshot {
     log_path?: unknown;
   }>;
   variables?: Record<string, unknown>;
+  /** 第二层：暂停状态（paused=true 表示暂停请求生效/已到达暂停闸门） */
+  paused?: boolean;
+  pause_target?: string | null;
+  /** 操作日志（开始/暂停/恢复/取消/结束） */
+  operation_log?: Array<Record<string, unknown>>;
+  /** 运行时扇出聚合（fanout_id -> 子任务状态与结果汇总） */
+  fanouts?: Record<string, {
+    fanout_id: string;
+    node_id: string;
+    mode: string;
+    status: string;
+    total: number;
+    concurrency: number;
+    summary?: Record<string, number>;
+    children?: Array<Record<string, unknown>>;
+  }>;
 }
 
 export const RUN_STATUS_LABEL: Record<string, string> = {
@@ -297,6 +313,7 @@ function handleRunStarted(payload: Record<string, unknown>): void {
     runId: runId || st.runId,
     runStatus: "running",
     running: true,
+    paused: false,
     nodeStates: {},
     openRunPanels: {},
     runLogs: [makeRunLog(
@@ -304,6 +321,25 @@ function handleRunStarted(payload: Record<string, unknown>): void {
       { nodeStatus: "running" },
     )],
   });
+}
+
+function handleRunPaused(payload: Record<string, unknown>): void {
+  const st = useWorkflowStore.getState();
+  const workflowId = String(payload.workflow_id ?? "");
+  if (!st.current || workflowId !== st.current.id) return;
+  const runId = String(payload.run_id ?? "");
+  if (st.runId && runId && runId !== st.runId) return;
+  if (st.runStatus !== "running" && st.runStatus !== "") return;
+  useWorkflowStore.setState({ paused: true });
+}
+
+function handleRunResumed(payload: Record<string, unknown>): void {
+  const st = useWorkflowStore.getState();
+  const workflowId = String(payload.workflow_id ?? "");
+  if (!st.current || workflowId !== st.current.id) return;
+  const runId = String(payload.run_id ?? "");
+  if (st.runId && runId && runId !== st.runId) return;
+  useWorkflowStore.setState({ paused: false });
 }
 
 function handleNodeUpdated(payload: Record<string, unknown>): void {
@@ -362,6 +398,7 @@ function handleRunFinished(payload: Record<string, unknown>): void {
     runId: runId || st.runId,
     runStatus: status,
     running: false,
+    paused: false,
     runLogs: [...st.runLogs, makeRunLog(message, {
       nodeId,
       nodeStatus: status,
@@ -398,6 +435,8 @@ interface WorkflowStore {
   nodeStates: Record<string, NodeRunState>;
   runLogs: RunLogEntry[];
   running: boolean;
+  /** 运行暂停态：true = 已请求暂停/正在暂停闸门等待恢复 */
+  paused: boolean;
   /** 各节点运行详情框展开态（跨节点 z-index 联动；瞬时 UI 状态，不持久化） */
   openRunPanels: Record<string, boolean>;
 
@@ -441,6 +480,10 @@ interface WorkflowStore {
   startRun: (id: string, inputs?: Record<string, string>) => Promise<boolean>;
   /** 请求停止当前运行（实际结束以 workflow.run.finished 为准） */
   stopRun: () => Promise<void>;
+  /** 请求暂停当前运行（在下一个节点边界/暂停闸门生效） */
+  pauseRun: () => Promise<void>;
+  /** 恢复已暂停的运行 */
+  resumeRun: () => Promise<void>;
   /** 页面加载/切换工作流时恢复最近一次运行状态 */
   loadLatestRun: (id: string) => Promise<void>;
   setCurrent: (workflow: Workflow | null) => void;
@@ -531,6 +574,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
   nodeStates: {},
   runLogs: [],
   running: false,
+  paused: false,
   openRunPanels: {},
 
   loadList: async () => {
@@ -899,6 +943,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       openRunPanels: {},
       runLogs: [],
       running: true,
+      paused: false,
       errors: [],
     });
     try {
@@ -936,11 +981,43 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
     }
   },
 
+  pauseRun: async () => {
+    const { runId, running, paused } = get();
+    if (!runId || !running || paused) return;
+    try {
+      await sendCommand("workflow.pause", { run_id: runId });
+      set({
+        paused: true,
+        runLogs: [...get().runLogs, makeRunLog("已请求暂停运行（当前节点结束后暂停）", {
+          nodeStatus: "running",
+        })].slice(-2000),
+      });
+    } catch (e) {
+      set({ errors: [`暂停运行失败：${errorText(e)}`] });
+    }
+  },
+
+  resumeRun: async () => {
+    const { runId, running, paused } = get();
+    if (!runId || !running || !paused) return;
+    try {
+      await sendCommand("workflow.resume", { run_id: runId });
+      set({
+        paused: false,
+        runLogs: [...get().runLogs, makeRunLog("已恢复运行", {
+          nodeStatus: "running",
+        })].slice(-2000),
+      });
+    } catch (e) {
+      set({ errors: [`恢复运行失败：${errorText(e)}`] });
+    }
+  },
+
   loadLatestRun: async (id) => {
     const before = get();
     if (!before.current || before.current.id !== id) return;
     // 切换工作流时先清掉上一份状态：旧工作流可能仍在后台运行，但不能显示在新页面上
-    set({ runId: null, runStatus: "", nodeStates: {}, openRunPanels: {}, runLogs: [], running: false });
+    set({ runId: null, runStatus: "", nodeStates: {}, openRunPanels: {}, runLogs: [], running: false, paused: false });
     try {
       const r = await sendCommand("workflow.status", { id });
       const st = get();
@@ -951,7 +1028,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
       if (!run) {
         // 等待期间已经收到运行事件：保留实时状态
         if (st.runId) return;
-        set({ runId: null, runStatus: "", nodeStates: {}, openRunPanels: {}, runLogs: [], running: false });
+        set({ runId: null, runStatus: "", nodeStates: {}, openRunPanels: {}, runLogs: [], running: false, paused: false });
         return;
       }
       const runId = String(run.run_id ?? "");
@@ -970,6 +1047,7 @@ export const useWorkflowStore = create<WorkflowStore>((set, get) => ({
         openRunPanels: {},
         runLogs,
         running: status === "running",
+        paused: status === "running" && Boolean(run.paused),
       });
     } catch (e) {
       set({ errors: [`加载运行状态失败：${errorText(e)}`] });
@@ -1120,6 +1198,12 @@ export function bindWorkflowRunEvents(): () => void {
     }),
     subscribeEvent("workflow.node.updated", (p) => {
       handleNodeUpdated((p ?? {}) as Record<string, unknown>);
+    }),
+    subscribeEvent("workflow.run.paused", (p) => {
+      handleRunPaused((p ?? {}) as Record<string, unknown>);
+    }),
+    subscribeEvent("workflow.run.resumed", (p) => {
+      handleRunResumed((p ?? {}) as Record<string, unknown>);
     }),
     subscribeEvent("workflow.run.finished", (p) => {
       handleRunFinished((p ?? {}) as Record<string, unknown>);

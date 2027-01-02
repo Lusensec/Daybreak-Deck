@@ -50,7 +50,7 @@ import {
 import { detachToFloat } from "../features/floating/floatClient";
 import { useDetachStore } from "../features/floating/detachStore";
 import {
-  useLiveRun, type LiveQuestion, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
+  useLiveRun, type LiveInterrupt, type LiveQuestion, type LiveRunSnapshot, type ToolStatus, type ToolRow, type TimelineItem,
 } from "../features/agent/liveRun";
 import { Button, EmptyState, PageHeader, SearchInput, Skeleton } from "../ui";
 import "./WorkflowPage.css";
@@ -2021,6 +2021,21 @@ export function AgentDetailPage() {
   const [activeMsgId, setActiveMsgId] = useState<string | null>(null);
   const outlineCloseTimerRef = useRef<number | null>(null);
   const outlineRafRef = useRef<number | null>(null);
+  // 是否有鼠标/触摸按键按住（文本拖选中）：按住期间目录刻度「让路」——
+  // 不响应 hover 展开，避免拖选途中划过刻度点弹出摘要浮层盖住正在确认的内容
+  const outlinePressedRef = useRef(false);
+  useEffect(() => {
+    const down = () => { outlinePressedRef.current = true; };
+    const up = () => { outlinePressedRef.current = false; };
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+  }, []);
   // 目录条目只取用户提问：技能胶囊与 Markdown 记号从摘要里去掉，纯附件消息回落到文件名
   const outlineItems = useMemo(() => messages.reduce<Array<{
     id: string; index: number; text: string;
@@ -2062,6 +2077,9 @@ export function AgentDetailPage() {
   // ---- Agent 反问（ask_user）聚合：与 approvals 同策略（发送清空 / 快照还原 / done 收尾过滤）----
   const [questions, setQuestions] = useState<LiveQuestion[]>([]);
   const [resolvingQuestion, setResolvingQuestion] = useState("");
+  // ---- Agent 任意步骤暂停（interrupt）聚合：与 approvals 同策略（发送清空 / 快照还原 / done 收尾过滤）----
+  const [interrupts, setInterrupts] = useState<LiveInterrupt[]>([]);
+  const [resolvingInterrupt, setResolvingInterrupt] = useState("");
   const modeWrapRef = useRef<HTMLDivElement | null>(null);
   // ---- 模型 + 思考等级合并下拉（持久化到 Agent 档案 JSON，重启可恢复）----
   const [chatModels, setChatModels] = useState<ChatModelEntry[]>([]);
@@ -2836,6 +2854,8 @@ export function AgentDetailPage() {
 
   // 目录跳转：先解除「贴底跟随」，否则流式增量会把视图重新拉回底部
   function jumpToMessage(mid: string) {
+    // 存在非空文本选区 = 复制刚完成（松手落在刻度上）：让路不跳转，保留选区
+    if (window.getSelection()?.toString().trim()) return;
     const box = listRef.current;
     // 目标尚未取回（在更早的未加载批次）→ 挂起跳转并逐批向后端加载，
     // layout effect 渲染完成后定位
@@ -2859,6 +2879,8 @@ export function AgentDetailPage() {
 
   // 悬停展开/收起：留 120ms 关闭延迟，鼠标从刻度移入浮层不会闪断
   function openOutline() {
+    // 按住鼠标拖选文本期间不展开（选区守卫在 jumpToMessage）
+    if (outlinePressedRef.current) return;
     if (outlineCloseTimerRef.current !== null) {
       window.clearTimeout(outlineCloseTimerRef.current);
       outlineCloseTimerRef.current = null;
@@ -3163,6 +3185,35 @@ export function AgentDetailPage() {
       setChatError(errText(e));
     } finally {
       setResolvingQuestion("");
+    }
+  }
+
+  /** Agent 任意步骤暂停确认：chosen_option 传 __stop__ 表示放弃；其余视为继续 */
+  async function resolveInterrupt(item: LiveInterrupt, chosenOption: string, answer?: string) {
+    if (resolvingInterrupt || item.status !== "pending") return;
+    setResolvingInterrupt(item.pending_id);
+    try {
+      await sendCommand("agent.chat.interrupt.resolve", {
+        pending_id: item.pending_id,
+        request_id: item.request_id,
+        chosen_option: chosenOption,
+        ...(answer ? { answer } : {}),
+      }, 10000);
+      // 提交成功后本地翻状态（防双点；resolved 事件到达再补 answer）
+      setInterrupts((cur) => cur.map((x) => (
+        x.pending_id === item.pending_id
+          ? {
+              ...x,
+              status: chosenOption === "__stop__" ? "stopped" : "resumed",
+              chosen_option: chosenOption,
+              answer,
+            }
+          : x
+      )));
+    } catch (e) {
+      setChatError(errText(e));
+    } finally {
+      setResolvingInterrupt("");
     }
   }
 
@@ -3554,6 +3605,7 @@ export function AgentDetailPage() {
         setStopping(false);
         setApprovals([]);
         setQuestions([]);
+        setInterrupts([]);
         setQuestionsExpanded(false);
         return;
       }
@@ -3568,6 +3620,7 @@ export function AgentDetailPage() {
         setChatError("");
         setApprovals([]);
         setQuestions([]);
+        setInterrupts([]);
         setQuestionsExpanded(false);
         void Promise.resolve(loadAgentRef.current())
           .finally(() => useLiveRun.getState().remove(rid));
@@ -3598,6 +3651,18 @@ export function AgentDetailPage() {
           answer: q.answer,
           chosen_option: q.chosen_option,
           ts: q.ts,
+        })));
+        // 还原暂停聚合（liveRun 快照按 pending_id 去重 upsert，此处整体覆盖即可）
+        setInterrupts(r.interrupts.map((x) => ({
+          pending_id: x.pending_id,
+          request_id: rid,
+          tool_call_id: x.tool_call_id,
+          reason: x.reason,
+          options: x.options,
+          status: x.status,
+          answer: x.answer,
+          chosen_option: x.chosen_option,
+          ts: x.ts,
         })));
       }
       const uid = `user-${rid}`;
@@ -4162,6 +4227,7 @@ export function AgentDetailPage() {
   async function doSend(
     content: string,
     ctx: { attachments: AgentUploadFile[]; skills: string[]; files: string[] },
+    resume = false,
   ) {
     if (!doc) return;
     // 同步互斥：防止同一渲染周期内二次调用（Enter 双击 / IME 确认等）
@@ -4169,6 +4235,7 @@ export function AgentDetailPage() {
     sendingLockRef.current = true;
     setApprovals([]);
     setQuestions([]);
+    setInterrupts([]);
     setQuestionsExpanded(false);
     const sentAttachments = ctx.attachments;
     // 技能胶囊已在输入框里，发送时把其 id 走请求级 skills 通道（后端仅本轮并入挂载集）；
@@ -4184,7 +4251,8 @@ export function AgentDetailPage() {
     useLiveRun.getState().start({
       agent_id: id,
       request_id: requestId,
-      user_message: content,
+      // 续跑轮不新增用户气泡：用户提问在检查点里，这里只挂一条运行中的助手消息
+      user_message: resume ? "" : content,
       attachment_names: sentAttachments.length
         ? sentAttachments.map((a) => a.name)
         : undefined,
@@ -4219,18 +4287,22 @@ export function AgentDetailPage() {
       // useLiveRun.start() 会同步通知订阅者（本页 applyRun），后者已按同一 id 插入了
       // 用户气泡与占位助手消息；这里必须按 id 去重后再追加，否则会出现两条相同气泡
       const rest = cur.filter((m) => m.id !== `user-${requestId}` && m.id !== assistantId);
-      return [...rest, {
-        id: `user-${requestId}`,
-        role: "user",
-        content: content,
-        sentAt: new Date().toISOString(),
-        attachmentNames: sentAttachments.length
-          ? sentAttachments.map((a) => a.name)
-          : undefined,
-        attachPaths: sentAttachments.length
-          ? sentAttachments.map((a) => a.path)
-          : undefined,
-      }, {
+      // 续跑轮不追加用户气泡（提问已在历史里），只挂占位助手消息
+      const userBubble = resume
+        ? []
+        : [{
+            id: `user-${requestId}`,
+            role: "user" as const,
+            content,
+            sentAt: new Date().toISOString(),
+            attachmentNames: sentAttachments.length
+              ? sentAttachments.map((a) => a.name)
+              : undefined,
+            attachPaths: sentAttachments.length
+              ? sentAttachments.map((a) => a.path)
+              : undefined,
+          }];
+      return [...rest, ...userBubble, {
         id: assistantId,
         role: "assistant",
         content: "",
@@ -4487,6 +4559,54 @@ export function AgentDetailPage() {
             : x
         )));
       }),
+      // Agent 任意步骤暂停（interrupt）：镜像 approvals 的事件订阅（仅接本次发送）
+      subscribeEvent("agent.chat.interrupt_request", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const pendingId = String(p.pending_id ?? "");
+        if (!pendingId) return;
+        setInterrupts((cur) => [...cur.filter((x) => x.pending_id !== pendingId), {
+          pending_id: pendingId,
+          request_id: requestId,
+          tool_call_id: p.tool_call_id ? String(p.tool_call_id) : undefined,
+          reason: String(p.reason ?? ""),
+          options: Array.isArray(p.options)
+            ? p.options.map((o: unknown) => String(o)).filter(Boolean)
+            : [],
+          status: "pending",
+          ts: p.ts ? String(p.ts) : undefined,
+        }]);
+        const waiting = findRunningTool("builtin:interrupt");
+        if (waiting && waiting.tool.status === "running") {
+          waiting.tool.status = "waiting";
+        }
+        streamStatusRef.current = "Agent 请求在任意步骤暂停，等待你确认…";
+        scheduleFlush();
+      }),
+      subscribeEvent("agent.chat.interrupt_resolved", (p) => {
+        if (String(p.request_id ?? "") !== requestId) return;
+        const pendingId = String(p.pending_id ?? "");
+        const iStatus = p.status === "resumed" || p.status === "stopped"
+          || p.status === "timeout" || p.status === "cancelled"
+          ? p.status : "cancelled";
+        // 补翻状态与答案（本地提交时已先行翻为 resumed/stopped，此处以事件为准合并）
+        setInterrupts((cur) => cur.map((x) => (
+          x.pending_id === pendingId
+            ? {
+                ...x,
+                status: iStatus,
+                answer: p.answer ? String(p.answer) : x.answer,
+                chosen_option: p.chosen_option ? String(p.chosen_option) : x.chosen_option,
+              }
+            : x
+        )));
+        const decided = findRunningTool("builtin:interrupt");
+        if (decided && decided.tool.status === "waiting") {
+          decided.tool.status = iStatus === "resumed" ? "running" : "denied";
+        }
+        streamStatusRef.current = iStatus === "resumed"
+          ? "已确认继续，正在执行…" : "已确认暂停/放弃，正在收尾…";
+        scheduleFlush();
+      }),
       subscribeEvent("agent.chat.error", (p) => {
         if (String(p.request_id ?? "") !== requestId) return;
         streamStatusRef.current = String(p.message ?? p.code ?? "生成失败");
@@ -4523,29 +4643,35 @@ export function AgentDetailPage() {
     let wasCancelled = false;
     let rpcFailed = false;
     try {
-      const r = await sendCommand("agent.chat", {
-        id,
-        request_id: requestId,
-        session_id: sessionId,
-        message: content,
-        options: {
-          mode: chatMode,
-          model: chatModel,
-          reasoning_effort: chatEffort,
-          // 画布模式（未绑定工作流/未勾 canvas 工具时后端自行忽略）
-          canvas_mode: ideCanvasMode,
-        },
-        skills: sentSkills,
-        context_files: sentFiles,
-        attachments: sentAttachments.map((a) => ({
-          name: a.name,
-          type: "file",
-          value: a.path,
-        })),
-        context: debugMode
-          ? { workflow_id: debugWorkflow, node_id: debugNode }
-          : undefined,
-      }, rpcTimeoutMs);
+      const r = resume
+        ? await sendCommand("agent.chat.resume", {
+            id,
+            request_id: requestId,
+            session_id: sessionId,
+          }, rpcTimeoutMs)
+        : await sendCommand("agent.chat", {
+            id,
+            request_id: requestId,
+            session_id: sessionId,
+            message: content,
+            options: {
+              mode: chatMode,
+              model: chatModel,
+              reasoning_effort: chatEffort,
+              // 画布模式（未绑定工作流/未勾 canvas 工具时后端自行忽略）
+              canvas_mode: ideCanvasMode,
+            },
+            skills: sentSkills,
+            context_files: sentFiles,
+            attachments: sentAttachments.map((a) => ({
+              name: a.name,
+              type: "file",
+              value: a.path,
+            })),
+            context: debugMode
+              ? { workflow_id: debugWorkflow, node_id: debugNode }
+              : undefined,
+          }, rpcTimeoutMs);
       const reply = String(r.reply ?? "").trim() || "（模型没有返回内容，请重试）";
       wasCancelled = Boolean((r as { cancelled?: unknown }).cancelled);
       const work = (r.work && typeof r.work === "object" ? r.work : {}) as WorkMeta;
@@ -4823,7 +4949,6 @@ export function AgentDetailPage() {
       && !sending && !stopping
       && idx === normalMsgs.length - 1
     );
-    const resumeNudge = `上一轮因错误（${msg.errorCode}）中断。请从最后一个未完成的步骤继续执行，不要重复已完成的工具操作；如任务已全部完成，请总结结果。`;
     return (
       <div
         className={`agents-chat__msg agents-chat__msg--${msg.role}`}
@@ -4845,7 +4970,7 @@ export function AgentDetailPage() {
                 type="button"
                 className="agents-chat__continue"
                 title="从断点继续执行本轮任务"
-                onClick={() => void doSend(resumeNudge, { attachments: [], skills: [], files: [] })}
+                onClick={() => void doSend("", { attachments: [], skills: [], files: [] }, true)}
               >
                 <Play size={12} /> 继续
               </button>
@@ -6280,6 +6405,67 @@ export function AgentDetailPage() {
                       </div>
                     </div>
                   ))}
+                  {/* Agent 任意步骤暂停（interrupt）：pending 全尺寸卡 + 已解决折叠行 */}
+                  {interrupts.filter((x) => x.status === "pending").map((item) => (
+                    <div className="agents-approval" key={item.pending_id}>
+                      <div className="agents-approval__head">
+                        <span className="agents-approval__icon"><ShieldCheck size={15} /></span>
+                        <div className="agents-approval__title">
+                          <strong>Agent 请求暂停</strong>
+                          <span>{item.reason || "Agent 希望在你确认后再继续"}</span>
+                        </div>
+                        <span className="agents-approval__wait">等待确认</span>
+                      </div>
+                      <div className="agents-approval__actions">
+                        {item.options.length > 0 ? item.options.map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            className="agents-approval__btn agents-approval__btn--allow"
+                            disabled={Boolean(resolvingInterrupt)}
+                            onClick={() => void resolveInterrupt(item, opt)}
+                          >
+                            {resolvingInterrupt === item.pending_id
+                              ? <Loader2 size={12} className="spin" /> : <Check size={12} />}
+                            {opt}
+                          </button>
+                        )) : null}
+                        {item.options.length === 0 ? (
+                          <button
+                            type="button"
+                            className="agents-approval__btn agents-approval__btn--allow"
+                            disabled={Boolean(resolvingInterrupt)}
+                            onClick={() => void resolveInterrupt(item, "")}
+                          >
+                            {resolvingInterrupt === item.pending_id
+                              ? <Loader2 size={12} className="spin" /> : <Play size={12} />}
+                            继续执行
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="agents-approval__btn agents-approval__btn--deny"
+                          disabled={Boolean(resolvingInterrupt)}
+                          onClick={() => void resolveInterrupt(item, "__stop__")}
+                        >放弃 / 停止</button>
+                      </div>
+                    </div>
+                  ))}
+                  {interrupts.filter((x) => x.status !== "pending").length > 0 ? (
+                    <div className="agents-approval agents-approval--resolved">
+                      <div className="agents-approval-resolved__head">
+                        <span className="agents-approval-resolved__icon">
+                          {interrupts.some((x) => x.status === "stopped" || x.status === "cancelled" || x.status === "timeout")
+                            ? <XCircle size={14} /> : <CheckCircle2 size={14} />}
+                        </span>
+                        <span className="agents-approval-resolved__text">
+                          已处理 {interrupts.filter((x) => x.status !== "pending").length} 条暂停
+                          （继续 {interrupts.filter((x) => x.status === "resumed").length}
+                          / 放弃 {interrupts.filter((x) => x.status === "stopped" || x.status === "cancelled" || x.status === "timeout").length}）
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
                   {/* 已处理反问折叠为单行聚合（默认收起），展开可逐条查看；镜像审批卡聚合行 */}
                   {qResolvedRaw.length > 0 ? (
                     <div className="agents-question agents-question--resolved">

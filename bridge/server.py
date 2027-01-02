@@ -196,9 +196,13 @@ UNTETHERED_COMMANDS = frozenset({
     "browser.attach_float", "browser.set_float_rect",
     # 工作流运行只启动后台线程并立即返回，不能占住串行锁
     "workflow.run", "workflow.cancel", "workflow.status",
+    # 暂停/恢复 RPC 必须在运行中立即生效（不排队等待全局写锁）
+    "workflow.pause", "workflow.resume",
     # 工作流画布 Agent 对话可能持续数十秒，不能阻塞菜单/工作流保存
     # （画布语境现由 agent.chat 承载，见下行）
     "agent.chat",
+    # 断点续跑（「继续」）与 agent.chat 同属长事务，不占串行锁
+    "agent.chat.resume",
     # 审批 RPC 必须能在 agent.chat 等待用户确认时立即执行
     "agent.chat.approve",
     # 反问 RPC 必须能在 agent.chat 等待用户作答时立即执行

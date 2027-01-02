@@ -32,6 +32,7 @@ _BUILTIN_OPTIONAL_TOOLS = [
     "builtin:save_memory",
     "builtin:pick_file",
     "builtin:ask_user",
+    "builtin:interrupt",
 ]
 
 
@@ -127,6 +128,20 @@ NODE_SCHEMA: list[dict] = [
     {
         "type": "async_task", "label": "异步任务", "category": "system",
         "default_data": {"timeout": 60, "body": {"nodes": [], "edges": []}},
+    },
+    {
+        # 运行时扇出：按 items 动态并发调度子 Agent / 浏览器自动化 / 子流程，
+        # 子任务状态与结果按 index 聚合到节点输出（见 workflow_service._run_fanout_node）
+        "type": "fanout", "label": "并行扇出", "category": "system",
+        "default_data": {
+            "mode": "agent", "items": "", "concurrency": 3, "timeout": 120,
+            "allow_partial": False,
+            "agent_id": "", "prompt": "", "system_prompt": "", "model": "", "base_url": "",
+            "url": "", "steps": [],
+            "extract_selector": "", "extract_mode": "text", "extract_attr": "",
+            "screenshot": False, "full_page": False,
+            "body": {"nodes": [], "edges": []},
+        },
     },
     # 便利贴：纯注释节点，不连线、不执行、不参与自动布局；子画布禁用
     # width/height：卡片尺寸（width 默认 240；height=0 表示自动高度随内容全展开，

@@ -27,6 +27,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -72,6 +73,15 @@ _WORK_META_MAX_CHARS = 20480
 # 进程中途被杀/崩溃时最多丢「最后一个间隔内」的增量，而非整轮（含 user 消息）
 _PARTIAL_PERSIST_SECONDS = 2.0
 
+# 断点检查点（message 级状态）落盘上限：字符 / 条数；超限从头部裁剪并截断工具结果。
+# 检查点只服务续跑，不追求完整重放，因此工具结果截断到 2000 字足够模型接续上下文。
+_CHECKPOINT_MAX_CHARS = 120_000
+_CHECKPOINT_MAX_MESSAGES = 32
+# 「继续」兜底提示词：会话没有检查点（旧会话 / 早期报错轮）时退化为普通续写轮
+_RESUME_FALLBACK_PROMPT = (
+    "上一轮因错误中断。请从最后一个未完成的步骤继续执行，不要重复已完成的工具操作；"
+    "如任务已全部完成，请总结结果。")
+
 # 手动审批模式下需逐次确认的危险工具（registry 中的全名）
 _APPROVAL_REQUIRED_TOOLS = _READONLY_BLOCKED_TOOLS
 
@@ -107,6 +117,16 @@ _user_inputs_lock = threading.Lock()
 _pending_user_inputs: dict[str, dict] = {}
 # 反问等待超时上限（秒）；测试时可 monkeypatch 此常量缩短等待
 _ASK_USER_TIMEOUT = 600.0
+
+# 任意步骤暂停（interrupt）通道：pending_id -> {request_id, agent_id, tool_call_id,
+#   reason, options, event, resolved, cancelled, answer, chosen_option, created_at}。
+# 与审批同构，但由模型在任意步骤主动请求，不绑定危险工具白名单；
+# 用户选择后以 tool observation 回填，运行循环据此继续或调整。
+_interrupts_lock = threading.Lock()
+_pending_interrupts: dict[str, dict] = {}
+_INTERRUPT_WAIT_SECONDS = 600.0
+# 用户点「放弃/停止」时回填的保留选项值（其余选项与空值均视为继续）
+_INTERRUPT_STOP = "__stop__"
 
 
 # 进行中对话登记表：request_id -> {"cancel_event", "agent_id", "session_id"}；
@@ -169,6 +189,14 @@ def cancel(request_id: str, agent_id: str = "") -> dict:
                 item["resolved"] = True
                 item["cancelled"] = True
                 item["event"].set()
+    # 正在阻塞等待用户确认任意步骤暂停时同步取消，避免 Agent 卡在等待
+    with _interrupts_lock:
+        for pending_id, item in list(_pending_interrupts.items()):
+            if (item.get("request_id") == rid
+                    and not item.get("resolved")):
+                item["resolved"] = True
+                item["cancelled"] = True
+                item["event"].set()
     return {"ok": True, "request_id": rid}
 
 
@@ -206,6 +234,30 @@ def resolve_user_input(pending_id: str, answer: str,
         item["chosen_option"] = str(chosen_option or "")
         item["event"].set()
     return {"ok": True, "pending_id": pid}
+
+
+def resolve_interrupt(pending_id: str, answer: str = "",
+                      chosen_option: str = "", request_id: str = "") -> dict:
+    """用户在前端确认任意步骤暂停（继续 / 放弃）；唤醒正在等待的 interrupt 工具调用。
+
+    pending 不存在或已解决 → AGENT_ASK_INPUT_NOT_FOUND。"""
+    pid = str(pending_id or "").strip()
+    with _interrupts_lock:
+        item = _pending_interrupts.get(pid)
+        if item is None or item.get("resolved"):
+            raise AgentChatError(
+                "AGENT_ASK_INPUT_NOT_FOUND",
+                "暂停请求不存在或已处理")
+        if request_id and item.get("request_id") != request_id:
+            raise AgentChatError("AGENT_ASK_INPUT_MISMATCH",
+                                 "请求与当前对话不匹配")
+        item["resolved"] = True
+        item["answer"] = str(answer or "")
+        item["chosen_option"] = str(chosen_option or "")
+        item["event"].set()
+    return {"ok": True, "pending_id": pid,
+            "chosen_option": item.get("chosen_option") or ""}
+
 
 _ATTACHMENT_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})
 _ATTACHMENT_TEXT_EXTS = frozenset({".txt", ".md", ".json", ".csv", ".yaml", ".yml", ".log"})
@@ -270,12 +322,17 @@ def _load_session(agent_id: str, session_id: str) -> dict:
             and msgs[-1].get("incomplete")
             and not str(msgs[-1].get("content") or "").strip()):
         msgs.pop()
+    # 断点检查点（message 级状态）：仅在本轮未正常收尾时存在，供「继续」续跑
+    ck = data.get("checkpoint")
+    if not (isinstance(ck, dict) and isinstance(ck.get("messages"), list)):
+        ck = None
     return {
         "session_id": session_id,
         "messages": msgs,
         "summary": str(data.get("summary") or ""),
         "title": str(data.get("title") or ""),
         "updated_at": str(data.get("updated_at") or ""),
+        "checkpoint": ck,
     }
 
 
@@ -283,12 +340,14 @@ def _save_session(agent_id: str, session: dict) -> None:
     path = session_path(agent_id, session.get("session_id") or _MAIN_SESSION)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "version": 1,
+        "version": 2,
         "session_id": session.get("session_id") or _MAIN_SESSION,
         "messages": session.get("messages") or [],
         "summary": session.get("summary") or "",
         "title": session.get("title") or "",
         "updated_at": session.get("updated_at") or _now(),
+        # 断点检查点：正常收尾后置 None；报错/取消/崩溃残留时保留供续跑
+        "checkpoint": session.get("checkpoint"),
     }
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".session_")
     try:
@@ -835,21 +894,24 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                options: dict | None = None, attachments: list | None = None,
                context: dict | None = None, skills: list | None = None,
                context_files: list | None = None, request_id: str = "",
-               event_sink=None, cancel_event: threading.Event | None = None) -> dict:
+               event_sink=None, cancel_event: threading.Event | None = None,
+               resume: bool = False) -> dict:
     """执行一轮全局 Agent 对话，并把 user/assistant 文本追加到持久会话。
 
     单轮执行体（不含会话排队/接力）；排队语义由 chat() / enqueue() / _relay_queue() 承担。
 
     skills：请求级临时技能（并入 profile 技能，仅本轮生效，不持久化）。
     context_files：请求级 @ 引用的工作区文件/文件夹（相对 workspace 根），本轮注入系统提示词。
-    request_id：本次请求标识；event_sink(event, payload) 用于向外抛流式增量/阶段事件。"""
+    request_id：本次请求标识；event_sink(event, payload) 用于向外抛流式增量/阶段事件。
+    resume：断点续跑——以会话检查点（message 级状态）接上本轮未完成的工具调用继续执行；
+    无检查点时退化为普通续写轮（兜底提示词）。"""
     aid = agent_profile_service._check_id(agent_id)
     text = str(message or "").strip()
 
     opts = _normalize_options(options)
     safe_attachments = _prepare_attachments(attachments)
-    # 允许纯附件发送（如只发图片）：消息与附件至少有一个非空
-    if not text and not safe_attachments:
+    # 允许纯附件发送（如只发图片）：消息与附件至少有一个非空；续跑轮允许空消息
+    if not resume and not text and not safe_attachments:
         raise AgentChatError("AGENT_CHAT_MESSAGE_EMPTY", "请输入消息或附加文件")
     # 先解析定义：不存在时立即报错，避免创建孤立会话
     profile = agent_profile_service.resolve(aid)
@@ -860,9 +922,29 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     sid = _check_session_id(sid)
 
     session = _load_session(aid, sid)
+    # 断点续跑：取会话检查点；无检查点（旧会话 / 早期报错轮）退化为普通续写轮
+    resume_ckpt: dict | None = None
+    if resume:
+        ck = session.get("checkpoint")
+        if isinstance(ck, dict) and isinstance(ck.get("messages"), list) and ck["messages"]:
+            resume_ckpt = ck
+        else:
+            resume = False
+            text = _RESUME_FALLBACK_PROMPT
+    if resume and resume_ckpt is not None:
+        # 历史只取本轮之前：排除末尾的本轮 user 消息（及其后可能的 incomplete 占位）
+        _last_user = -1
+        for _i in range(len(session["messages"]) - 1, -1, -1):
+            if session["messages"][_i].get("role") == "user":
+                _last_user = _i
+                break
+        _hist_pool = (session["messages"] if _last_user < 0
+                      else session["messages"][:_last_user])
+    else:
+        _hist_pool = session["messages"]
     # 历史消息（保留 ts/work 落盘字段）与已压缩摘要：超阈值时先压缩再交给模型
     hist_source = [
-        m for m in session["messages"]
+        m for m in _hist_pool
         if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()
     ]
     summary = str(session.get("summary") or "")
@@ -980,6 +1062,8 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         data["tools"].append("builtin:save_memory")
         if not opts["unattended"] and opts["mode"] != "full":
             data["tools"].append("builtin:ask_user")
+            # 任意步骤暂停：与 ask_user 同条件提供（无人值守 / 完全自主档不暴露）
+            data["tools"].append("builtin:interrupt")
         data["memory_agent_id"] = aid
     # 画布语境：canvas: 工具条目标定位到绑定工作流的 draft 会话；
     # read 档剥掉 canvas 写工具条目（保留 CANVAS_READONLY_TOOLS 读工具）
@@ -999,6 +1083,77 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     cancel_event = cancel_event if cancel_event is not None else threading.Event()
     with _inflight_lock:
         _inflight[rid] = {"cancel_event": cancel_event, "agent_id": aid, "session_id": sid}
+
+    # ---- 断点检查点：轮内 message 级状态增量落盘 ----
+    # 正常收尾后置 None；报错/取消/崩溃残留时保留，「继续」据此接上未完成的工具调用。
+    # 续跑轮以旧检查点消息为起点；普通轮从空列表开始，由 message_hook 逐条追加。
+    ckpt: dict = {
+        "status": "running", "request_id": rid, "saved_at": _now(),
+        "messages": deepcopy(resume_ckpt["messages"]) if resume_ckpt else [],
+    }
+    ckpt_ts = [0.0]
+
+    def _mask_tool_text(text: str) -> str:
+        try:
+            return workflow_service._mask_secrets({"v": text})["v"]
+        except Exception:  # noqa: BLE001 —— 脱敏失败不阻断落盘
+            return text
+
+    def _trim_ckpt() -> None:
+        """检查点裁剪：条数超限保留首个 user + 尾部窗口（丢弃开头无父 assistant 的 tool）；
+        字符超限把工具结果截断到 2000 字（检查点只服务续跑，不追求完整重放）。"""
+        msgs = ckpt["messages"]
+        if len(msgs) > _CHECKPOINT_MAX_MESSAGES:
+            head = [msgs[0]] if msgs and msgs[0].get("role") == "user" else []
+            rest = msgs[len(head):]
+            tail = rest[-(_CHECKPOINT_MAX_MESSAGES - len(head)):]
+            while tail and tail[0].get("role") == "tool":
+                tail.pop(0)
+            msgs[:] = head + tail
+        while len(json.dumps(ckpt["messages"], ensure_ascii=False)) > _CHECKPOINT_MAX_CHARS:
+            truncated = False
+            for m in ckpt["messages"]:
+                content = str(m.get("content") or "")
+                if m.get("role") == "tool" and len(content) > 2000:
+                    m["content"] = content[:2000] + "…(检查点截断)"
+                    truncated = True
+            if not truncated or len(ckpt["messages"]) <= 2:
+                break
+
+    def _persist_ckpt(force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - ckpt_ts[0] < _PARTIAL_PERSIST_SECONDS:
+            return
+        ckpt_ts[0] = now
+        ckpt["saved_at"] = _now()
+        try:
+            session["checkpoint"] = ckpt
+            session["updated_at"] = ckpt["saved_at"]
+            _save_session(aid, session)
+        except Exception:  # noqa: BLE001 —— 检查点落盘失败不回滚、不打断对话
+            pass
+
+    def _on_message(msg) -> None:
+        if not isinstance(msg, dict):
+            return
+        role = str(msg.get("role") or "")
+        if role not in ("user", "assistant", "tool"):
+            return
+        rec: dict = {"role": role}
+        content = msg.get("content")
+        if role == "tool":
+            rec["content"] = _mask_tool_text(str(content or ""))
+            rec["tool_call_id"] = str(msg.get("tool_call_id") or "")
+            rec["name"] = str(msg.get("name") or "")
+        else:
+            rec["content"] = "" if content is None else str(content)
+            if role == "assistant" and msg.get("tool_calls"):
+                rec["tool_calls"] = deepcopy(msg["tool_calls"])
+        ckpt["messages"].append(rec)
+        _trim_ckpt()
+        # tool 结果落盘即强制写盘：工具执行期间可能长时间停在审批等待
+        _persist_ckpt(force=(role == "tool"))
+
     delta_buffer: dict[int, list[str]] = {}
     reasoning_buffer: dict[int, list[str]] = {}
     last_flush = [time.monotonic()]
@@ -1016,6 +1171,8 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     owned_approvals: set[str] = set()
     # 本轮创建的反问 id：异常/取消退出时统一清理，避免残留 pending
     owned_user_inputs: set[str] = set()
+    # 本轮创建的暂停 id：异常/取消退出时统一清理，避免残留 pending
+    owned_interrupts: set[str] = set()
     # 反问 detail 条目跟踪：tool_call_id -> detail 中 question 条目引用
     question_details: dict[str, dict] = {}
 
@@ -1099,6 +1256,57 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                   chosen_option=chosen or None)
             return {"tool_result": obs}
 
+        # ---- interrupt 拦截：任意步骤暂停，阻塞等待用户确认后再继续 ----
+        if full_name == "builtin:interrupt":
+            reason = str(args.get("reason") or "").strip()
+            options = [str(o).strip() for o in (args.get("options") or [])
+                       if str(o).strip()]
+            pending_id = uuid.uuid4().hex
+            event = threading.Event()
+            with _interrupts_lock:
+                _pending_interrupts[pending_id] = {
+                    "event": event, "resolved": False, "cancelled": False,
+                    "answer": "", "chosen_option": "",
+                    "request_id": rid, "agent_id": aid,
+                    "tool_call_id": str(entry.get("name") or name),
+                    "reason": reason, "options": options,
+                    "created_at": time.monotonic(),
+                }
+            owned_interrupts.add(pending_id)
+            _emit("interrupt_request", pending_id=pending_id, tool=full_name,
+                  reason=reason, options=options,
+                  tool_call_id=str(entry.get("name") or name), status="pending")
+            event.wait(_INTERRUPT_WAIT_SECONDS)
+            with _interrupts_lock:
+                item = _pending_interrupts.pop(pending_id, None)
+            owned_interrupts.discard(pending_id)
+            if item is None:
+                _emit("interrupt_resolved", pending_id=pending_id, status="cancelled")
+                return {"tool_result": {"resumed": False, "reason": "cancelled",
+                                        "note": "运行已停止"}}
+            if item.get("cancelled"):
+                _emit("interrupt_resolved", pending_id=pending_id, status="cancelled")
+                return {"tool_result": {"resumed": False, "reason": "cancelled",
+                                        "note": "运行已停止"}}
+            if not event.is_set():
+                _emit("interrupt_resolved", pending_id=pending_id, status="timeout")
+                return {"tool_result": {"resumed": False, "reason": "timeout",
+                                        "note": "用户未响应，请总结现状并结束本轮"}}
+            answer_text = item.get("answer", "")
+            chosen = item.get("chosen_option", "")
+            resumed = chosen != _INTERRUPT_STOP
+            _emit("interrupt_resolved", pending_id=pending_id,
+                  status="resumed" if resumed else "stopped",
+                  answer=answer_text or None, chosen_option=chosen or None)
+            obs: dict = {"resumed": resumed}
+            if answer_text:
+                obs["answer"] = answer_text
+            if chosen and chosen != _INTERRUPT_STOP:
+                obs["chosen"] = chosen
+            if not resumed:
+                obs["note"] = "用户选择放弃本步，请据此调整或结束，不要继续执行原计划"
+            return {"tool_result": obs}
+
         if opts["mode"] != "manual" or full_name not in _APPROVAL_REQUIRED_TOOLS:
             return {"approved": True}
         pending_id = uuid.uuid4().hex
@@ -1155,6 +1363,17 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
                     item["cancelled"] = True
                     item["event"].set()
         owned_user_inputs.clear()
+
+    def _cleanup_interrupts() -> None:
+        """清理本轮 owned 的暂停 pending：run 异常/取消退出时统一 resolve（cancelled）。"""
+        with _interrupts_lock:
+            for pending_id in list(owned_interrupts):
+                item = _pending_interrupts.pop(pending_id, None)
+                if item is not None and not item.get("resolved"):
+                    item["resolved"] = True
+                    item["cancelled"] = True
+                    item["event"].set()
+        owned_interrupts.clear()
 
     def _flush_deltas(force: bool = False) -> None:
         now = time.monotonic()
@@ -1354,8 +1573,9 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             _persist_partial(force=(name == "tool_start"))
 
     # 历史压缩：历史总字符数超阈值时用模型把较早消息压成摘要（仅保留最近数轮
-    # 原文）；压缩失败回退旧策略（全量截断，不丢消息、不更新摘要）
-    if history_service.needs_compress(hist_source):
+    # 原文）；压缩失败回退旧策略（全量截断，不丢消息、不更新摘要）。
+    # 续跑轮跳过压缩：检查点消息不参与压缩，且 session["messages"] 需保持原状以便收尾替换占位。
+    if not resume and history_service.needs_compress(hist_source):
         comp = None
         try:
             comp = history_service.compress(
@@ -1384,17 +1604,21 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
     # 半成品（incomplete 占位）写盘；进程中途被杀/崩溃只丢最后一个节流间隔内的
     # 增量，而不是整轮（含 user 消息）。轮末收尾用完整消息替换 incomplete 占位。
     user_text = text
-    if safe_attachments:
+    if safe_attachments and not resume:
         names = ", ".join(item["name"] for item in safe_attachments)
         # 纯附件（如只发图片）时不留空行，正文与附件标记自然衔接
         user_text = f"{user_text}\n\n[附件：{names}]" if user_text else f"[附件：{names}]"
-    user_msg: dict = {"role": "user", "content": user_text, "ts": _now()}
-    if safe_attachments:
-        # 附件文件路径落盘：历史回看时渲染图片缩略图（经 /api/local-file 读取）
-        user_msg["attach_paths"] = [str(item.get("value") or "") for item in safe_attachments]
-    session["messages"] = (list(session["messages"]) + [user_msg])[-_MAX_HISTORY:]
-    session["updated_at"] = _now()
-    _save_session(aid, session)
+    if not resume:
+        # 普通轮：轮开始即把 user 消息写盘（崩溃收窄到最后一个节流间隔的增量）
+        user_msg: dict = {"role": "user", "content": user_text, "ts": _now()}
+        if safe_attachments:
+            # 附件文件路径落盘：历史回看时渲染图片缩略图（经 /api/local-file 读取）
+            user_msg["attach_paths"] = [str(item.get("value") or "") for item in safe_attachments]
+        session["messages"] = (list(session["messages"]) + [user_msg])[-_MAX_HISTORY:]
+        session["updated_at"] = _now()
+        _save_session(aid, session)
+    # 续跑轮：user 消息已在会话里；此处只把检查点初始状态落盘
+    _persist_ckpt(force=True)
 
     partial_flush_ts = [0.0]
 
@@ -1430,8 +1654,13 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             pass
 
     # user_message 随 start 事件广播：跨窗口（如对话区在浮窗、发起方在主窗口/工作流）
-    # 收到事件的 JS 实例按需建 live 快照时能还原用户提问，而不是空用户气泡
-    _emit("start", session_id=sid, user_message=user_text)
+    # 收到事件的 JS 实例按需建 live 快照时能还原用户提问，而不是空用户气泡；
+    # 续跑轮广播检查点里的原始提问，并带 resumed 标记
+    _start_user = user_text
+    if resume and resume_ckpt and resume_ckpt["messages"]:
+        _start_user = str(resume_ckpt["messages"][0].get("content") or "")
+    _emit("start", session_id=sid, user_message=_start_user,
+          resumed=bool(resume and resume_ckpt))
     cancelled = False
     # 报错轮标记：非取消类异常（超时 / 模型失败等）先走统一落盘路径保存本轮，
     # 再在保存后冒泡，避免「报错对话记录」在切换菜单 / 重载会话后丢失
@@ -1469,6 +1698,8 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             before_tool=_approve_tool,
             cancel_event=cancel_event,
             agent_chat_sink=event_sink,
+            resume_messages=(resume_ckpt["messages"] if resume and resume_ckpt else None),
+            message_hook=_on_message,
         )
         _flush_deltas(force=True)
     except agent_service.AgentError as e:
@@ -1494,6 +1725,7 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
             _inflight.pop(rid, None)
         _cleanup_approvals()
         _cleanup_user_inputs()
+        _cleanup_interrupts()
 
     reply = str(result.get("content") or "").strip()
     if not reply:
@@ -1540,6 +1772,18 @@ def _chat_turn(agent_id: str, message: str, session_id: str = "",
         msgs[-1] = assistant_msg
     else:
         msgs.append(assistant_msg)
+    # 检查点收尾：正常完成即清除；报错/取消保留本轮 message 状态供「继续」续跑
+    if ckpt is not None:
+        if errored:
+            ckpt["status"] = "error"
+            ckpt["error_code"] = error_code
+        elif cancelled:
+            ckpt["status"] = "cancelled"
+        else:
+            session["checkpoint"] = None
+        if session.get("checkpoint") is not None:
+            ckpt["saved_at"] = _now()
+            session["checkpoint"] = ckpt
     session["session_id"] = sid
     session["messages"] = msgs[-_MAX_HISTORY:]
     session["summary"] = summary
@@ -1674,6 +1918,32 @@ def chat(agent_id: str, message: str, session_id: str = "",
         result = _chat_turn(agent_id, message, session_id, options, attachments,
                             context, skills, context_files, rid, event_sink,
                             cancel_event=cancel_event)
+        _relay_queue(key, event_sink)
+        return result
+    finally:
+        with _queue_lock:
+            _busy_sessions.pop(key, None)
+
+
+def resume(agent_id: str, session_id: str = "", request_id: str = "",
+           event_sink=None) -> dict:
+    """从会话检查点续跑上一轮（「继续」入口）：不新增用户消息，接上本轮未完成的工具调用。
+
+    会话无检查点时退化为普通续写轮（兜底提示词），旧会话 / 早期报错轮仍可继续。
+    与 chat() 共用会话串行门；正常结束后接力该会话队列。"""
+    aid = agent_profile_service._check_id(agent_id)
+    sid = _check_session_id(session_id or _MAIN_SESSION)
+    key = _session_key(aid, sid)
+    rid = str(request_id or uuid.uuid4().hex)
+    with _queue_lock:
+        if key in _busy_sessions:
+            raise AgentChatError(
+                "AGENT_CHAT_SESSION_BUSY",
+                "该会话正在运行（或有排队任务未开始）；请先 agent.chat.cancel 停止当前运行")
+        _busy_sessions[key] = rid
+    try:
+        result = _chat_turn(aid, "", session_id, None, None, None, None, None,
+                            rid, event_sink, resume=True)
         _relay_queue(key, event_sink)
         return result
     finally:

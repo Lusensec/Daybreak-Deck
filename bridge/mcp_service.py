@@ -4,9 +4,9 @@
 支持方法：initialize / notifications/initialized / ping / tools/list / tools/call。
 
 会话选择：
-  - 工具参数传 tab_id 时使用指定标签；
-  - 省略时优先使用当前可见的内置浏览器标签（native_browser.active_tab_id）；
-  - 没有任何浏览器标签时使用隐藏会话 mcp::default（不打扰用户当前页面）。
+  - 工具参数传 tab_id 时精确操作该标签（可经 browser_list_tabs 查询标签）；
+  - 省略时一律使用专属隐藏会话 mcp::default，不触碰任何用户可见标签
+    （防止外部调用误接管用户手动打开的页面）。
 
 所有工具复用 bridge.browser_automation，错误以 MCP `isError: true` 返回，
 消息中保留原错误码，便于 AI 客户端纠正参数。
@@ -73,16 +73,13 @@ def _timeout(args: dict, default: float = 30.0) -> float:
 
 
 def _tab_id(args: dict) -> str:
-    explicit = _str_arg(args, "tab_id").strip()
-    if explicit:
-        return explicit
-    try:
-        active = _native().active_tab_id()
-        if active:
-            return active
-    except Exception:  # noqa: BLE001 —— 浏览器不可用时退回隐藏会话
-        pass
-    return _DEFAULT_TAB
+    """目标标签：显式 tab_id 优先；省略时恒用专属隐藏会话 mcp::default。
+
+    不再回退到当前可见标签（native_browser.active_tab_id）——那是用户可能
+    正在手动浏览的页面，外部调用接管它会覆盖/丢失用户网页。要操作指定
+    标签，调用方先 browser_list_tabs 取 tab_id 再显式传入。
+    """
+    return _str_arg(args, "tab_id").strip() or _DEFAULT_TAB
 
 
 def _tool_open(args: dict) -> dict:
@@ -169,12 +166,12 @@ def _tool_screenshot(args: dict) -> dict:
 _TOOLS: list[dict] = [
     {
         "name": "browser_open",
-        "description": "在内置浏览器中打开网址并等待页面加载完成；省略 tab_id 时操作当前可见标签。",
+        "description": "在内置浏览器中打开网址并等待页面加载完成；省略 tab_id 时操作专属隐藏会话 mcp::default，不影响用户可见标签。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "url": {"type": "string", "description": "要打开的网址（http/https）"},
-                "tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用当前标签"},
+                "tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用专属会话 mcp::default，要操作指定标签请经 browser_list_tabs 取 tab_id 后显式传入"},
                 "timeout": {"type": "number", "description": "加载超时秒数，默认 30"},
             },
             "required": ["url"],
@@ -185,7 +182,7 @@ _TOOLS: list[dict] = [
         "description": "读取内置浏览器当前页面的 URL 与标题。",
         "inputSchema": {
             "type": "object",
-            "properties": {"tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用当前标签"}},
+            "properties": {"tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用专属会话 mcp::default"}},
         },
     },
     {
@@ -202,7 +199,7 @@ _TOOLS: list[dict] = [
                 "selector": {"type": "string", "description": "CSS 选择器"},
                 "visible": {"type": "boolean", "description": "是否要求元素可见，默认 true"},
                 "timeout": {"type": "number", "description": "超时秒数，默认 30"},
-                "tab_id": {"type": "string"},
+                "tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用专属会话 mcp::default"},
             },
             "required": ["selector"],
         },
@@ -216,7 +213,7 @@ _TOOLS: list[dict] = [
                 "selector": {"type": "string", "description": "CSS 选择器"},
                 "use_cdp": {"type": "boolean", "description": "是否使用 CDP 真实鼠标点击，默认 false"},
                 "timeout": {"type": "number"},
-                "tab_id": {"type": "string"},
+                "tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用专属会话 mcp::default"},
             },
             "required": ["selector"],
         },
@@ -230,7 +227,7 @@ _TOOLS: list[dict] = [
                 "selector": {"type": "string", "description": "CSS 选择器"},
                 "text": {"type": "string", "description": "要输入的文本"},
                 "timeout": {"type": "number"},
-                "tab_id": {"type": "string"},
+                "tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用专属会话 mcp::default"},
             },
             "required": ["selector", "text"],
         },
@@ -245,7 +242,7 @@ _TOOLS: list[dict] = [
                 "mode": {"type": "string", "enum": ["text", "attr", "html"], "description": "提取方式，默认 text"},
                 "attr": {"type": "string", "description": "mode=attr 时的属性名"},
                 "timeout": {"type": "number"},
-                "tab_id": {"type": "string"},
+                "tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用专属会话 mcp::default"},
             },
             "required": ["selector"],
         },
@@ -258,7 +255,7 @@ _TOOLS: list[dict] = [
             "properties": {
                 "script": {"type": "string", "description": "要执行的 JS 脚本"},
                 "timeout": {"type": "number"},
-                "tab_id": {"type": "string"},
+                "tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用专属会话 mcp::default"},
             },
             "required": ["script"],
         },
@@ -271,7 +268,7 @@ _TOOLS: list[dict] = [
             "properties": {
                 "full_page": {"type": "boolean", "description": "是否截取整页，默认 false"},
                 "timeout": {"type": "number"},
-                "tab_id": {"type": "string"},
+                "tab_id": {"type": "string", "description": "浏览器标签标识；省略则使用专属会话 mcp::default"},
             },
         },
     },

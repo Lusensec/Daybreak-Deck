@@ -200,6 +200,34 @@ export const NODE_SCHEMA: NodeSchemaItem[] = [
     },
   },
   {
+    type: "fanout",
+    label: "并行扇出",
+    category: "system",
+    defaultData: {
+      "mode": "agent",
+      "items": "",
+      "concurrency": 3,
+      "timeout": 120,
+      "allow_partial": false,
+      "agent_id": "",
+      "prompt": "",
+      "system_prompt": "",
+      "model": "",
+      "base_url": "",
+      "url": "",
+      "steps": [],
+      "extract_selector": "",
+      "extract_mode": "text",
+      "extract_attr": "",
+      "screenshot": false,
+      "full_page": false,
+      "body": {
+        "nodes": [],
+        "edges": []
+      }
+    },
+  },
+  {
     type: "note",
     label: "便利贴",
     category: "system",
@@ -401,6 +429,7 @@ export const NODE_ORDER = [
   "batch",
   "aggregate",
   "async_task",
+  "fanout",
   "note",
   "group",
   "tool",

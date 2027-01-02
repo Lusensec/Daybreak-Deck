@@ -20,3 +20,10 @@ pywin32; sys_platform == "win32"
 #   zhipuai        —— 零 import（旧版遗留）
 #   paramiko       —— 仅 ssh_service.py 使用（SSH 远端主机属终端管理）
 # 更早已移除（v2.1.2）：dashscope / chardet / pycryptodome（均零 import）
+#
+# 可选追踪依赖（OpenTelemetry 全链路追踪，见 bridge/otel_tracing.py）：
+#   未安装时模块自动降级为 No-op，不强制导入、不影响既有运行与测试。
+opentelemetry-api
+opentelemetry-sdk
+# 可选 OTLP HTTP Exporter（仅配置 OTEL_EXPORTER_OTLP_ENDPOINT 时需要；缺失自动降级）：
+# opentelemetry-exporter-otlp-proto-http

@@ -19,7 +19,7 @@
   command_env_paths 「命令搜索路径」——用户自定义的命令搜索目录列表（如 Node.js / Python 安装目录）。
                  MCP stdio 启动命令与 Agent 内置 run_command 工具查找命令时，
                  会将这些目录追加到 PATH 中搜索。默认空列表（仅用系统环境变量）。
-  window_fullscreen 「窗口铺满屏幕」——开启时窗口铺满显示器全屏矩形（rcMonitor，含任务栏区域）
+  window_fullscreen 「窗口铺满屏幕」——开启时窗口铺满显示器**工作区**（rcWork，不盖任务栏），
                  并通过 DwmSetWindowAttribute 关闭 Win11 自动圆角；关闭时沿用「工作区 80% 居中 +
                  系统圆角」。默认 True（用户要求默认铺满屏幕）。仅 Windows 窗口模式生效。
 

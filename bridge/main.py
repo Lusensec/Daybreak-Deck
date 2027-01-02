@@ -61,6 +61,7 @@ from .workflow_service import (list_workflows, get_workflow, create_workflow,
                                list_groups, create_group, rename_group,
                                set_group_color, reorder_groups, delete_group,
                                validate_workflow, run_workflow, cancel_run,
+                               pause_run, resume_run,
                                get_run_status, list_runs, list_running_workflows,
                                debug_node, WorkflowError)
 from . import node_schema
@@ -469,6 +470,22 @@ def _register_builtin_commands() -> None:
         return await asyncio.to_thread(
             _workflow_call, cancel_run, str(p.get("run_id", "")))
 
+    async def _workflow_pause(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _workflow_call, pause_run,
+            str(p.get("run_id", "")),
+            p.get("node_id") if p.get("node_id") else None,
+            str(p.get("reason", "")),
+            str(p.get("actor", "user")),
+        )
+
+    async def _workflow_resume(p, _ws) -> dict:
+        return await asyncio.to_thread(
+            _workflow_call, resume_run,
+            str(p.get("run_id", "")),
+            str(p.get("actor", "user")),
+        )
+
     async def _workflow_status(p, _ws) -> dict:
         run_id = str(p.get("run_id") or "").strip()
         if run_id:
@@ -517,6 +534,8 @@ def _register_builtin_commands() -> None:
     _bus.register("workflow.run", _workflow_run)
     _bus.register("workflow.run_now", _workflow_run_now)
     _bus.register("workflow.cancel", _workflow_cancel)
+    _bus.register("workflow.pause", _workflow_pause)
+    _bus.register("workflow.resume", _workflow_resume)
     _bus.register("workflow.status", _workflow_status)
     _bus.register("workflow.running.list", _workflow_running_list)
 
@@ -651,7 +670,24 @@ def _register_builtin_commands() -> None:
                 agent_chat_service.AgentChatError) as e:
             raise BridgeError(e.code, e.message) from None
 
-    def _chat_sink(event: str, payload: dict) -> None:
+    async def _agent_chat_resume(p, _ws) -> dict:
+        # 断点续跑（「继续」）：与 agent.chat 同样不占全局写锁，可能持续数十秒
+        request_id = str(p.get("request_id") or uuid.uuid4().hex)
+
+        def _sink(event: str, payload: dict) -> None:
+            _bus.emit(f"agent.chat.{event}", payload)
+
+        try:
+            return await asyncio.to_thread(
+                agent_chat_service.resume,
+                str(p.get("id", "")),
+                str(p.get("session_id", "")),
+                request_id,
+                _sink,
+            )
+        except (agent_profile_service.AgentProfileError,
+                agent_chat_service.AgentChatError) as e:
+            raise BridgeError(e.code, e.message) from None
         """agent.chat.* 事件广播（排队任务的自动接力/自动启动也走同一事件流）。"""
         _bus.emit(f"agent.chat.{event}", payload)
 
@@ -731,6 +767,7 @@ def _register_builtin_commands() -> None:
     _bus.register("agent.group.reorder", _agent_group_reorder)
     _bus.register("agent.group.delete", _agent_group_delete)
     _bus.register("agent.chat", _agent_chat)
+    _bus.register("agent.chat.resume", _agent_chat_resume)
     _bus.register("agent.chat.enqueue", _agent_chat_enqueue)
     _bus.register("agent.chat.queue.list", _agent_chat_queue_list)
     _bus.register("agent.chat.queue.remove", _agent_chat_queue_remove)
@@ -744,6 +781,7 @@ def _register_builtin_commands() -> None:
             pass
 
     _bus.set_timeout_hook("agent.chat", _agent_chat_timeout)
+    _bus.set_timeout_hook("agent.chat.resume", _agent_chat_timeout)
     _bus.register("agent.session", _agent_session)
     _bus.register("agent.sessions.list", _agent_sessions_list)
     _bus.register("agent.session.reset", _agent_session_reset)
@@ -784,9 +822,22 @@ def _register_builtin_commands() -> None:
         except agent_chat_service.AgentChatError as e:
             raise BridgeError(e.code, e.message) from None
 
+    async def _agent_interrupt_resolve(p, _ws) -> dict:
+        # 确认任意步骤暂停：唤醒正在阻塞等待的 interrupt 工具调用
+        try:
+            return await asyncio.to_thread(
+                agent_chat_service.resolve_interrupt,
+                str(p.get("pending_id", "")),
+                str(p.get("answer", "")),
+                str(p.get("chosen_option", "")),
+            )
+        except agent_chat_service.AgentChatError as e:
+            raise BridgeError(e.code, e.message) from None
+
     _bus.register("agent.chat.approve", _agent_chat_approve)
     _bus.register("agent.chat.cancel", _agent_chat_cancel)
     _bus.register("agent.ask_user.resolve", _agent_ask_user_resolve)
+    _bus.register("agent.chat.interrupt.resolve", _agent_interrupt_resolve)
 
     async def _agent_running_list(_p, _ws) -> dict:
         # 只读：进行中 Agent 对话快照（前端重载后重建 Agent 黄点），
@@ -1582,7 +1633,7 @@ def _register_builtin_commands() -> None:
             except Exception:
                 pass
         # 「窗口铺满屏幕」切换后即时生效：同步 Win11 窗口圆角（开→直角 / 关→系统圆角），
-        # 并重设窗口几何（开→全屏矩形 / 关→工作区 80% 居中）。
+        # 并重设窗口几何（开→工作区铺满不盖任务栏 / 关→工作区 80% 居中）。
         if "window_fullscreen" in (p or {}):
             def _apply_window_mode():
                 w = _active_window()
@@ -1595,15 +1646,15 @@ def _register_builtin_commands() -> None:
                 if sys.platform != "win32":
                     return
                 try:
+                    work = _window_work_area(w)
+                    if not work:
+                        return
                     if r.get("window_fullscreen"):
-                        rect = _window_screen_rect(w)
-                        if rect:
-                            _set_window_geometry_phys(w, rect[0], rect[1], rect[2], rect[3])
+                        # 铺满 = 整块工作区（不盖任务栏）
+                        _set_window_geometry_phys(w, work[0], work[1], work[2], work[3])
                     else:
-                        work = _window_work_area(w)
-                        if work:
-                            x, y, ww, hh = _restore_geometry_for_work(work)
-                            _set_window_geometry_phys(w, x, y, ww, hh)
+                        x, y, ww, hh = _restore_geometry_for_work(work)
+                        _set_window_geometry_phys(w, x, y, ww, hh)
                 except Exception:
                     pass
             await asyncio.to_thread(_apply_window_mode)
@@ -2514,26 +2565,22 @@ def _monitor_info_safe() -> "list[dict]":
 
 def _fixed_window_geometry() -> "tuple[int, int, int, int]":
     """初始窗口几何（逻辑像素，x, y, w, h）。
-    - 窗口铺满屏幕（settings.window_fullscreen，默认 True）：主屏全屏矩形（rcMonitor，含任务栏区域）
-      → 返回 (0, 0, 主屏全屏宽高)；
-    - 关闭时：主屏工作区（rcWork）的 80% 居中（旧行为）。
+    - 窗口铺满屏幕（settings.window_fullscreen，默认 True）：铺满主屏**工作区**（rcWork，
+      不盖任务栏）→ 返回整块工作区矩形；
+    - 关闭时：工作区 80% 居中（旧行为）。
     不依赖窗口已创建（create_window 前置调用）；枚举失败回退 1280×800（≈1600×1000 屏的 80%）。
     纯计算、无副作用（可单测）。"""
     mons = _monitor_info_safe()
     if mons:
         pick = next((m for m in mons if m.get("primary")), mons[0])
-        if _window_fullscreen_enabled():
-            try:
-                lx, ly, lw, lh = _physical_to_logical(*pick["mon"], mons)
-                return (int(lx), int(ly), int(lw), int(lh))
-            except Exception:  # 换算异常：按物理值直接用（单屏 100% 缩放下二者等价）
-                wl, wt, ww, wh = pick["mon"]
-                return (int(wl), int(wt), int(ww), int(wh))
         wl, wt, ww, wh = pick["work"]
         try:
             lx, ly, lw, lh = _physical_to_logical(wl, wt, ww, wh, mons)
         except Exception:  # 换算异常：按物理值直接用（单屏 100% 缩放下二者等价）
             lx, ly, lw, lh = int(wl), int(wt), int(ww), int(wh)
+        if _window_fullscreen_enabled():
+            # 铺满 = 整块工作区（不盖任务栏）
+            return (int(lx), int(ly), int(lw), int(lh))
         fw = max(1, int(round(lw * _WINDOW_SIZE_RATIO)))
         fh = max(1, int(round(lh * _WINDOW_SIZE_RATIO)))
         return (int(lx) + (int(lw) - fw) // 2, int(ly) + (int(lh) - fh) // 2, fw, fh)
@@ -2865,50 +2912,14 @@ def _window_work_area(w=None) -> "tuple[int, int, int, int] | None":
         return None
 
 
-def _window_screen_rect(w=None) -> "tuple[int, int, int, int] | None":
-    """窗口当前所在显示器的**全屏矩形**（rcMonitor，物理像素，与 GetWindowRect 同一坐标空间）。
-    窗口铺满屏幕模式下的「最大化」目标：含任务栏区域（与 rcWork 的区别）。"""
-    try:
-        import ctypes
-        handle = _handle_int(w if w is not None else _active_window())
-        if not handle:
-            return None
-
-        class _R(ctypes.Structure):
-            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
-                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
-
-        class _MI(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_uint32), ("rcMonitor", _R),
-                        ("rcWork", _R), ("dwFlags", ctypes.c_uint32)]
-
-        user32 = ctypes.windll.user32
-        hmon = user32.MonitorFromWindow(handle, 2)  # MONITOR_DEFAULTTONEAREST
-        if not hmon:
-            return None
-        mi = _MI()
-        mi.cbSize = ctypes.sizeof(_MI)
-        if not user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
-            return None
-        return (mi.rcMonitor.left, mi.rcMonitor.top,
-                mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top)
-    except Exception:
-        return None
-
-
 def _is_window_maximized(w=None) -> bool:
-    """当前窗口几何是否「铺满」所在显示器（±8px；与 flag 无关，页面重载后依然准）。
-    窗口铺满屏幕模式 → 全屏矩形（rcMonitor）；否则 → 工作区（rcWork）。"""
+    """当前窗口几何是否「铺满」所在显示器工作区（±8px；与 flag 无关，页面重载后依然准）。
+    最大化目标恒为工作区（rcWork，不盖任务栏），与 window_fullscreen 开关无关。"""
     if w is None:
         w = _active_window()
     cur = _get_window_phys(w)
     if not cur:
         return False
-    if _window_fullscreen_enabled():
-        scr = _window_screen_rect(w)
-        if scr is not None and _rects_near(cur, scr):
-            return True
-        # 全屏矩形读不到时退回工作区判定（宁可少算一个最大化态，不卡死）
     work = _window_work_area(w)
     if work is None:
         work = _pick_work_area_for_rect(cur, _monitor_info_safe())
@@ -2941,13 +2952,10 @@ def toggle_maximize() -> dict:
         if sys.platform == "win32":
             # v2.2.3：目标显示器由 Win32 MonitorFromWindow 直接给出（副屏不再误判为主屏），
             # 全程用 GetWindowRect/GetMonitorInfoW 的同一坐标空间提交，不再做逻辑↔物理回推。
-            # v3.2.9：窗口铺满屏幕模式 → 最大化目标 = 全屏矩形（rcMonitor）；否则工作区（rcWork）。
+            # v3.2.9：最大化目标恒为工作区（rcWork，不盖任务栏）——「铺满屏幕」即铺满工作区，
+            # window_fullscreen 开关只决定初始几何（100% vs 80% 居中）与圆角，不影响最大化目标。
             cur = _get_window_phys(w)
-            fullscreen = _window_fullscreen_enabled()
-            target = _window_screen_rect(w) if fullscreen else _window_work_area(w)
-            if target is None and fullscreen:
-                # 副屏全屏矩形读失败 → 退回工作区（与旧逻辑一致）
-                target = _window_work_area(w)
+            target = _window_work_area(w)
             if target is None:
                 target = _pick_work_area_for_rect(cur, _monitor_info_safe())
             if cur is None or target is None:
@@ -3748,7 +3756,7 @@ def run_windowed(port: Optional[int] = None) -> None:
         #   并通过 window.set_rect 流驱动 SetWindowPos；后端 min_size 只作最后一道防线。
         fx, fy, fw, fh = _fixed_window_geometry()
         _FIXED_WINDOW_SIZE = (fw, fh)
-        _mode_desc = "主屏全屏矩形（铺满屏幕）" if _window_fullscreen_enabled() else "主屏工作区 80% 居中"
+        _mode_desc = "主屏工作区铺满（不盖任务栏）" if _window_fullscreen_enabled() else "主屏工作区 80% 居中"
         print(f"[bridge] 初始窗口 {fw}×{fh} @({fx},{fy})（{_mode_desc}；可拖边/拖角拉伸，最小 {_WINDOW_MIN_W}×{_WINDOW_MIN_H}）")
         # v2.1.4 关键修复（用户反馈「点界面空白处滑动就把整个窗口带走」）：
         #   pywebview 在 edgechromium + frameless 下 easy_drag 默认 True，会往页面注入

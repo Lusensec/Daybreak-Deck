@@ -1728,6 +1728,391 @@ def test_workflow_call_object_input_passthrough(iso_root):
     assert run["nodes"]["wf1"]["output"]["obj"] == {"a": 1, "b": [2, 3]}
 
 
+# ---- 第二层：工作流任意步骤暂停/恢复 + 操作日志 + 状态持久化 ----
+def test_pause_resume_with_operation_log_and_persistence(iso_root):
+    wf = _persist(
+        [_node("s", "start"),
+         _node("d1", "delay", seconds=0.3),
+         _node("d2", "delay", seconds=0.02),
+         _node("e", "end")],
+        _chain("s", "d1", "d2", "e"))
+    events = []
+    run_id = ws.run_workflow(wf["id"], emit=lambda ev, p: events.append((ev, p)))
+    _wait_node_status(run_id, "d1", "running")
+
+    # 指定节点已开始执行时拒绝「节点前暂停」，避免语义落空
+    with pytest.raises(ws.WorkflowError) as ei:
+        ws.pause_run(run_id, "d1")
+    assert ei.value.code == "RUN_PAUSE_TARGET_INVALID"
+
+    r = ws.pause_run(run_id, "d2", reason="等待人工确认")
+    assert r == {"ok": True, "run_id": run_id, "paused": True,
+                 "pause_target": "d2", "already": False}
+    # 幂等：重复请求同一目标不重复记日志、不重复发事件
+    r2 = ws.pause_run(run_id, "d2", reason="等待人工确认")
+    assert r2["already"] is True
+
+    _wait_node_status(run_id, "d1", "success")
+    time.sleep(0.12)
+    snap = ws.get_run_status(run_id)
+    assert snap["status"] == "running"
+    assert snap["paused"] is True
+    assert snap["pause_target"] == "d2"
+    assert snap["finished_at"] is None
+    assert snap["nodes"]["d2"]["status"] == "pending"
+    assert any("暂停状态" in line for line in snap["nodes"]["d2"]["logs"])
+
+    # 状态持久化：磁盘快照包含暂停标记与操作日志
+    state_file = iso_root / "data" / "run_states" / f"{run_id}.json"
+    assert state_file.is_file()
+    disk = json.loads(state_file.read_text(encoding="utf-8"))
+    assert disk["run_id"] == run_id
+    assert disk["paused"] is True
+    assert disk["pause_target"] == "d2"
+    assert [op["action"] for op in disk["operation_log"]] == ["run_started", "pause"]
+    assert disk["operation_log"][1]["node_id"] == "d2"
+    assert disk["operation_log"][1]["reason"] == "等待人工确认"
+
+    rr = ws.resume_run(run_id)
+    assert rr == {"ok": True, "run_id": run_id, "paused": False, "resumed": True}
+    run = _wait_run(run_id)
+    assert run["status"] == "success"
+    assert run["nodes"]["d2"]["status"] == "success"
+    assert run["paused"] is False
+    assert run["pause_target"] is None
+    assert [op["action"] for op in run["operation_log"]] == [
+        "run_started", "pause", "resume", "run_finished"]
+    assert run["operation_log"][1]["node_id"] == "d2"
+
+    names = [e[0] for e in events]
+    assert "workflow.run.paused" in names
+    assert "workflow.run.resumed" in names
+    paused_evt = next(p for ev, p in events if ev == "workflow.run.paused")
+    assert paused_evt["run_id"] == run_id
+    assert paused_evt["node_id"] == "d2"
+    assert paused_evt["paused"] is True
+    resumed_evt = next(p for ev, p in events if ev == "workflow.run.resumed")
+    assert resumed_evt["paused"] is False
+
+    disk2 = json.loads(state_file.read_text(encoding="utf-8"))
+    assert disk2["status"] == "success"
+    assert disk2["paused"] is False
+    assert [op["action"] for op in disk2["operation_log"]] == [
+        "run_started", "pause", "resume", "run_finished"]
+
+
+def test_pause_immediate_blocks_next_node_and_cancel_releases(iso_root):
+    wf = _persist(
+        [_node("s", "start"),
+         _node("d1", "delay", seconds=0.15),
+         _node("d2", "delay", seconds=10),
+         _node("e", "end")],
+        _chain("s", "d1", "d2", "e"))
+    run_id = ws.run_workflow(wf["id"])
+    r = ws.pause_run(run_id, reason="立即暂停")
+    assert r["paused"] is True and r["pause_target"] is None
+
+    # 立即暂停在下一个节点边界生效：10s 延时节点始终未开始
+    time.sleep(0.45)
+    snap = ws.get_run_status(run_id)
+    assert snap["status"] == "running"
+    assert snap["paused"] is True
+    assert snap["nodes"]["d2"]["status"] == "pending"
+
+    assert ws.cancel_run(run_id) == {"ok": True}
+    run = _wait_run(run_id)
+    assert run["status"] == "cancelled"
+    assert run["paused"] is False
+    assert run["nodes"]["d2"]["status"] in ("cancelled", "skipped")
+    actions = [op["action"] for op in run["operation_log"]]
+    assert actions[:2] == ["run_started", "pause"]
+    assert "cancel" in actions
+    assert actions[-1] == "run_finished"
+    assert run["operation_log"][-1]["status"] == "cancelled"
+
+
+def test_pause_resume_error_cases(iso_root):
+    with pytest.raises(ws.WorkflowError) as ei:
+        ws.pause_run("nope")
+    assert ei.value.code == "RUN_NOT_FOUND"
+    with pytest.raises(ws.WorkflowError) as ei:
+        ws.resume_run("nope")
+    assert ei.value.code == "RUN_NOT_FOUND"
+
+    wf = _persist(
+        [_node("s", "start"), _node("d", "delay", seconds=0.3), _node("e", "end")],
+        _chain("s", "d", "e"))
+    run_id = ws.run_workflow(wf["id"])
+    # 未暂停时恢复：幂等返回 resumed=False
+    rr = ws.resume_run(run_id)
+    assert rr["ok"] is True and rr["resumed"] is False
+    with pytest.raises(ws.WorkflowError) as ei:
+        ws.pause_run(run_id, "ghost")
+    assert ei.value.code == "RUN_NODE_NOT_FOUND"
+    _wait_run(run_id)
+    with pytest.raises(ws.WorkflowError) as ei:
+        ws.pause_run(run_id)
+    assert ei.value.code == "RUN_NOT_RUNNING"
+    with pytest.raises(ws.WorkflowError) as ei:
+        ws.resume_run(run_id)
+    assert ei.value.code == "RUN_NOT_RUNNING"
+
+
+def test_persisted_run_status_fallback_when_evicted(iso_root):
+    wf = _persist(
+        [_node("s", "start"), _node("d", "delay", seconds=0.01), _node("e", "end")],
+        _chain("s", "d", "e"))
+    run_id = ws.run_workflow(wf["id"])
+    _wait_run(run_id)
+    state_file = iso_root / "data" / "run_states" / f"{run_id}.json"
+    assert state_file.is_file()
+
+    saved = dict(ws._runs)
+    try:
+        ws._runs.pop(run_id, None)
+        loaded = ws.get_run_status(run_id)
+        assert loaded is not None
+        assert loaded["run_id"] == run_id
+        assert loaded["status"] == "success"
+        assert loaded["nodes"]["d"]["status"] == "success"
+        assert "operation_log" in loaded and "fanouts" in loaded
+        assert any(item["run_id"] == run_id for item in ws.list_runs(wf["id"]))
+    finally:
+        ws._runs.clear()
+        ws._runs.update(saved)
+
+
+# ---- 第二层：运行时 fan-out（子流程 / 子 Agent / 浏览器）----
+def _fanout_subflow_body() -> dict:
+    return {
+        "nodes": [
+            {"id": "bs", "type": "start", "x": 0, "y": 0, "data": {}},
+            {"id": "be", "type": "end", "x": 0, "y": 0, "data": {
+                "return_mode": "vars",
+                "return_items": [
+                    {"name": "idx", "value": "${fanout.index}"},
+                    {"name": "item", "value": "${fanout.item}"},
+                    {"name": "length", "value": "${fanout.length}"},
+                ],
+            }},
+        ],
+        "edges": [{"id": "be1", "source": "bs", "target": "be"}],
+    }
+
+
+def test_fanout_subflow_concurrent_aggregate_and_persist(iso_root, monkeypatch):
+    import threading as _threading
+
+    wf = _persist(
+        [_node("s", "start"),
+         _node("f", "fanout", mode="subflow",
+               items=[{"key": "a", "v": 1}, {"key": "b", "v": 2}, {"key": "c", "v": 3}],
+               concurrency=3, allow_partial=False, body=_fanout_subflow_body()),
+         _node("e", "end")],
+        _chain("s", "f", "e"))
+    orig = ws._run_subgraph
+    lock = _threading.Lock()
+    state = {"active": 0, "max": 0}
+
+    def wrapped(run, data, extra, label):
+        with lock:
+            state["active"] += 1
+            state["max"] = max(state["max"], state["active"])
+        try:
+            time.sleep(0.06)
+            return orig(run, data, extra, label)
+        finally:
+            with lock:
+                state["active"] -= 1
+
+    monkeypatch.setattr(ws, "_run_subgraph", wrapped)
+    events = []
+    run_id = ws.run_workflow(wf["id"], emit=lambda ev, p: events.append((ev, p)))
+    run = _wait_run(run_id)
+    assert run["status"] == "success"
+    assert state["max"] >= 2  # 多分支真实并发
+
+    out = run["nodes"]["f"]["output"]
+    assert out["status"] == "success"
+    assert out["total"] == 3 and out["succeeded"] == 3 and out["failed"] == 0
+    assert [r["key"] for r in out["results"]] == ["a", "b", "c"]
+    for i, item in enumerate(out["results"]):
+        assert item["status"] == "success"
+        payload = item["output"]["be"]
+        assert payload["idx"] == i
+        assert payload["item"] == {"key": "abc"[i], "v": i + 1}
+        assert payload["length"] == 3
+    assert out["errors"] == []
+
+    entry = run["fanouts"][out["fanout_id"]]
+    assert entry["status"] == "success"
+    assert entry["total"] == 3
+    assert entry["summary"] == {"total": 3, "pending": 0, "running": 0,
+                                "success": 3, "failed": 0, "cancelled": 0}
+    assert all(child["status"] == "success" for child in entry["children"])
+    fans = [p for ev, p in events if ev == "workflow.fanout.updated"]
+    assert fans
+    assert fans[-1]["fanout"]["status"] == "success"
+    assert fans[-1]["fanout"]["summary"]["success"] == 3
+    assert any("并行扇出开始" in line for line in run["nodes"]["f"]["logs"])
+    assert any("并行扇出结束" in line for line in run["nodes"]["f"]["logs"])
+
+    state_file = iso_root / "data" / "run_states" / f"{run_id}.json"
+    disk = json.loads(state_file.read_text(encoding="utf-8"))
+    assert disk["fanouts"][out["fanout_id"]]["status"] == "success"
+
+
+def test_fanout_agent_concurrent_prompt_and_partial(iso_root, monkeypatch):
+    import threading as _threading
+    from bridge import agent_service
+
+    lock = _threading.Lock()
+    state = {"now": 0, "max": 0}
+    calls: list[str] = []
+
+    def fake_run_agent(data, **kwargs):
+        prompt = str(data.get("prompt") or "")
+        with lock:
+            calls.append(prompt)
+            state["now"] += 1
+            state["max"] = max(state["max"], state["now"])
+        try:
+            time.sleep(0.06)
+            if "FAIL" in prompt:
+                raise agent_service.AgentError("LLM_ERROR", "模拟失败")
+            return {"content": f"ok:{prompt}", "model": "m", "usage": {},
+                    "steps": [], "truncated": False, "warnings": []}
+        finally:
+            with lock:
+                state["now"] -= 1
+
+    monkeypatch.setattr(agent_service, "run_agent", fake_run_agent)
+    items = [{"key": "a", "q": "Q1"}, {"key": "b", "q": "FAIL"}, {"key": "c", "q": "Q3"}]
+    common = dict(mode="agent", items=items, concurrency=3, timeout=10,
+                  prompt="处理 ${fanout.item.q} @${fanout.index}",
+                  model="m", base_url="http://local")
+
+    # 严格模式：任一子任务失败 → 节点失败，但保留完整聚合输出
+    wf = _persist(
+        [_node("s", "start"), _node("f", "fanout", **common), _node("e", "end")],
+        _chain("s", "f", "e"))
+    run = _wait_run(ws.run_workflow(wf["id"]))
+    assert run["status"] == "failed"
+    rec = run["nodes"]["f"]
+    assert rec["status"] == "failed"
+    assert rec["error"]["code"] == "NODE_FANOUT_FAILED"
+    out = rec["output"]
+    assert out["status"] == "failed"
+    assert out["total"] == 3 and out["succeeded"] == 2 and out["failed"] == 1
+    assert [r["key"] for r in out["results"]] == ["a", "b", "c"]
+    assert out["results"][0]["output"]["content"] == "ok:处理 Q1 @0"
+    assert out["results"][1]["error"]["message"] == "模拟失败"
+    assert out["errors"] == [{"index": 1, "key": "b", "code": "LLM_ERROR",
+                              "message": "模拟失败"}]
+    assert state["max"] >= 2
+    assert "处理 Q1 @0" in calls and any("FAIL" in c for c in calls)
+    entry = run["fanouts"][out["fanout_id"]]
+    assert entry["status"] == "failed"
+    assert entry["summary"]["success"] == 2 and entry["summary"]["failed"] == 1
+
+    # 允许部分成功：节点与运行均成功，输出 status=partial
+    wf2 = _persist(
+        [_node("s", "start"),
+         _node("f", "fanout", **{**common, "allow_partial": True}),
+         _node("e", "end")],
+        _chain("s", "f", "e"))
+    run2 = _wait_run(ws.run_workflow(wf2["id"]))
+    assert run2["status"] == "success"
+    rec2 = run2["nodes"]["f"]
+    assert rec2["status"] == "success"
+    assert rec2["output"]["status"] == "partial"
+    assert rec2["output"]["succeeded"] == 2 and rec2["output"]["failed"] == 1
+
+
+def test_fanout_browser_isolated_tabs_steps_and_release(iso_root, monkeypatch, win32):
+    tabs: list[str] = []
+    navs: list[tuple] = []
+    released: list[str] = []
+
+    def ensure(tab_id, url="about:blank"):
+        tabs.append(tab_id)
+        return {"tab_id": tab_id}
+
+    def navigate(tab_id, url, timeout=30, cancel_event=None):
+        navs.append((tab_id, url))
+        return {"url": url, "title": f"title:{url}"}
+
+    def extract(tab_id, selector, mode="text", attr="", timeout=15):
+        return {"value": f"{tab_id}|{selector}|{mode}"}
+
+    def release(tab_id):
+        released.append(tab_id)
+        return {"tab_id": tab_id}
+
+    monkeypatch.setattr(ws.browser_automation, "ensure_session", ensure)
+    monkeypatch.setattr(ws.browser_automation, "navigate", navigate)
+    monkeypatch.setattr(ws.browser_automation, "extract", extract)
+    monkeypatch.setattr(ws.browser_automation, "release_session", release)
+
+    items = [{"key": "a", "url": "https://a.example/"},
+             {"key": "b", "url": "https://b.example/"}]
+    wf = _persist(
+        [_node("s", "start"),
+         _node("f", "fanout", mode="browser", items=items, concurrency=2,
+               steps=[{"action": "open", "url": "${fanout.item.url}"},
+                      {"action": "extract", "selector": "h1", "mode": "text"}]),
+         _node("e", "end")],
+        _chain("s", "f", "e"))
+    events = []
+    run_id = ws.run_workflow(wf["id"], emit=lambda ev, p: events.append((ev, p)))
+    run = _wait_run(run_id)
+    assert run["status"] == "success"
+    out = run["nodes"]["f"]["output"]
+    assert out["status"] == "success"
+    assert out["total"] == 2 and out["succeeded"] == 2
+    assert [r["key"] for r in out["results"]] == ["a", "b"]
+
+    # 每个子任务独立 tab 会话（#fan 后缀），互不串扰
+    assert len(set(tabs)) == 2
+    assert all("#fan" in tab for tab in tabs)
+    assert len({tab for tab, _url in navs}) == 2
+    assert {url for _tab, url in navs} == {"https://a.example/", "https://b.example/"}
+    for item in out["results"]:
+        steps = item["output"]["steps"]
+        assert steps[0]["action"] == "open"
+        assert steps[0]["output"]["url"] in ("https://a.example/", "https://b.example/")
+        assert steps[1]["action"] == "extract"
+        assert steps[1]["output"]["value"].endswith("|h1|text")
+    # 完成后释放宿主（登录态在 profile 目录，不受影响）
+    assert len(released) == 2
+    assert set(released) == {tab for tab, _url in navs}
+    assert any(ev == "workflow.fanout.updated" for ev, _p in events)
+
+
+def test_validate_fanout_node_config(iso_root):
+    def _check(node):
+        wf = _wf([_node("s", "start"), node, _node("e", "end")], _chain("s", "f", "e"))
+        return ws.validate_workflow(wf, check_tools=True)
+
+    errors = _check(_node("f", "fanout", mode="bogus", items="[]"))
+    assert any("mode 无效" in e for e in errors)
+
+    errors = _check(_node("f", "fanout", mode="agent", items="[]"))
+    assert any("任务提示词" in e for e in errors)
+    assert any("模型" in e for e in errors)
+    assert any("接口地址" in e for e in errors)
+
+    errors = _check(_node("f", "fanout", mode="browser", items="[]",
+                          steps=[{"action": "click"}]))
+    assert any("缺少 selector" in e for e in errors)
+    errors = _check(_node("f", "fanout", mode="browser", items="[]"))
+    assert any("缺少 steps 或 url" in e for e in errors)
+
+    errors = _check(_node("f", "fanout", mode="subflow", items="[]",
+                          body={"nodes": [], "edges": []}))
+    assert any("缺少子画布节点" in e for e in errors)
+
+
 def test_workflow_call_required_input_missing(iso_root):
     target = _persist([
         _node("bs", "start", variables=[

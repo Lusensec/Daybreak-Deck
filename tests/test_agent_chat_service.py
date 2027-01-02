@@ -1939,3 +1939,130 @@ def test_chat_runs_agent_with_sink(profile, monkeypatch):
     assert all(
         isinstance(payload, dict) and payload["request_id"] for _, payload
         in sink_events)
+
+
+# ---- 断点检查点（message 级状态落盘）与续跑 ----
+
+def _read_session_raw(agent_id: str, sid: str = "main") -> dict:
+    path = agent_chat_service.session_path(agent_id, sid)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_checkpoint_cleared_after_success(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    agent_chat_service.chat(profile["id"], "你好")
+    raw = _read_session_raw(profile["id"])
+    assert raw["version"] == 2
+    # 正常收尾：检查点清除，避免下一轮误续跑
+    assert raw["checkpoint"] is None
+
+
+def test_checkpoint_captures_tool_trace_during_turn(profile, monkeypatch):
+    """轮中 message_hook 把 user/assistant(tool_calls)/tool 全量落进检查点。"""
+    seen: list = []
+
+    def fake(data, **kwargs):
+        hook = kwargs.get("message_hook")
+        assert callable(hook)
+        hook({"role": "user", "content": "打开页面"})
+        hook({"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "function": {"name": "browser:browser_open", "arguments": "{}"}}]})
+        hook({"role": "tool", "tool_call_id": "c1", "name": "browser:browser_open",
+              "content": "页面已打开"})
+        seen.append(_read_session_raw(profile["id"]).get("checkpoint"))
+        return {"content": "done", "steps": [], "usage": {}, "model": "m",
+                "truncated": False, "warnings": []}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake)
+    agent_chat_service.chat(profile["id"], "打开页面")
+    ck = seen[-1]
+    assert ck["status"] == "running"
+    roles = [m["role"] for m in ck["messages"]]
+    assert roles == ["user", "assistant", "tool"]
+    assert ck["messages"][1]["tool_calls"][0]["id"] == "c1"
+    assert ck["messages"][2]["content"] == "页面已打开"
+    # 正常收尾后清除
+    assert _read_session_raw(profile["id"])["checkpoint"] is None
+
+
+def test_resume_continues_from_checkpoint(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    ck_msgs = [
+        {"role": "user", "content": "打开页面"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "function": {"name": "browser:browser_open", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "name": "browser:browser_open",
+         "content": "页面已打开"},
+    ]
+    ck = {"status": "running", "request_id": "old", "saved_at": "t",
+          "messages": ck_msgs}
+    agent_chat_service._save_session(profile["id"], {
+        "session_id": "main",
+        "messages": [{"role": "user", "content": "打开页面"}],
+        "summary": "", "title": "", "updated_at": "t", "checkpoint": ck})
+
+    result = agent_chat_service.resume(profile["id"])
+    assert result["reply"] == "收到"
+    last = calls[-1]
+    # 续跑以检查点消息为起点，不再传 history/prompt
+    assert last.get("resume_messages") == ck_msgs
+    assert last.get("history") == []
+    assert last["data"]["prompt"] == ""
+    # 续跑不新增用户消息：会话里仍只有一条 user
+    sess = agent_chat_service.get_session(profile["id"])
+    assert len([m for m in sess["messages"] if m["role"] == "user"]) == 1
+    assert sess["messages"][-1]["role"] == "assistant"
+
+
+def test_resume_without_checkpoint_falls_back(profile, monkeypatch):
+    calls: list = []
+    _fake_run(monkeypatch, calls)
+    result = agent_chat_service.resume(profile["id"])
+    assert result["reply"] == "收到"
+    last = calls[-1]
+    assert last.get("resume_messages") is None
+    assert "继续" in last["data"]["prompt"]
+
+
+def test_resume_trims_overlong_checkpoint_via_hook(profile, monkeypatch):
+    """检查点裁剪：条数超限保留首个 user + 尾部窗口，且不出现无父 assistant 的开头 tool。"""
+    seen: list = []
+
+    def fake(data, **kwargs):
+        hook = kwargs.get("message_hook")
+        for i in range(agent_chat_service._CHECKPOINT_MAX_MESSAGES + 10):
+            hook({"role": "user", "content": f"u{i}"})
+            hook({"role": "assistant", "content": "", "tool_calls": [
+                {"id": f"c{i}", "function": {"name": "f"}}]})
+            hook({"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 3000})
+        seen.append(_read_session_raw(profile["id"]).get("checkpoint"))
+        return {"content": "done", "steps": [], "usage": {}, "model": "m",
+                "truncated": False, "warnings": []}
+
+    monkeypatch.setattr(agent_service, "run_agent", fake)
+    agent_chat_service.chat(profile["id"], "u0")
+    ck = seen[-1]
+    msgs = ck["messages"]
+    assert len(msgs) <= agent_chat_service._CHECKPOINT_MAX_MESSAGES
+    assert msgs[0]["role"] == "user"
+    # 开头不能是孤儿 tool（其父 assistant 已被裁掉）
+    assert all(m["role"] != "tool" for m in msgs[:1])
+
+
+def test_repair_resume_tail_adds_missing_tool_result():
+    msgs = [
+        {"role": "user", "content": "x"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "function": {"name": "f"}}]},
+    ]
+    out = agent_service._repair_resume_tail(msgs)
+    assert out[-1]["role"] == "tool"
+    assert out[-1]["tool_call_id"] == "c1"
+    assert "未执行" in out[-1]["content"]
+    # 已有 tool 结果时不补
+    msgs2 = msgs + [{"role": "tool", "tool_call_id": "c1", "content": "ok"}]
+    out2 = agent_service._repair_resume_tail(msgs2)
+    assert out2[-1]["role"] == "tool"
+    assert out2[-1]["content"] == "ok"

@@ -2720,3 +2720,607 @@ def test_llm_retry_skipped_when_stream_already_emitted(monkeypatch):
         )
     assert exc.value.code == "LLM_NETWORK_ERROR"
     assert len(calls) == 1  # 已流出增量 → 不重试
+
+
+# ---------------------------- 四阶段状态机（thinking/tool/observe/terminated） ----------------------------
+
+def _final_response(content: str = "完成", model: str = "fake-model",
+                    prompt: int = 1, completion: int = 1) -> dict:
+    return {"content": content, "tool_calls": [],
+            "message": {"role": "assistant", "content": content},
+            "model": model, "usage": _usage(prompt, completion),
+            "finish_reason": "stop"}
+
+
+def _tool_call_response(calls: list, model: str = "fake-model") -> dict:
+    return {"content": "", "tool_calls": calls,
+            "message": {"role": "assistant", "content": "", "tool_calls": calls},
+            "model": model, "usage": _usage(1, 1),
+            "finish_reason": "tool_calls"}
+
+
+def test_run_agent_state_trace_pure_text_and_observer():
+    """纯文本轨迹为 thinking → terminated；observer 与 trace 一致；默认不含 trace 键。"""
+    def fake_chat(messages, **kwargs):
+        return _final_response("最终答案")
+
+    data = {"prompt": "你好", "model": "m", "base_url": "https://fake/v1",
+            "api_key": "sk"}
+    observed: list = []
+    out = agent_service.run_agent(
+        data, chat_fn=fake_chat,
+        state_observer=observed.append, include_trace=True)
+
+    assert [r["state"] for r in out["trace"]] == ["thinking", "terminated"]
+    assert [r["next"] for r in out["trace"]] == ["terminated", "__end__"]
+    assert [r["seq"] for r in out["trace"]] == [1, 2]
+    assert out["trace"] == observed
+    assert out["content"] == "最终答案"
+    assert out["truncated"] is False
+
+    # 默认不传新参数：结果键集合与顺序保持兼容，不含 trace
+    out_default = agent_service.run_agent(data, chat_fn=fake_chat)
+    assert list(out_default.keys()) == [
+        "content", "steps", "usage", "truncated", "model", "warnings"]
+    assert "trace" not in out_default
+
+
+def test_run_agent_state_observer_exception_is_swallowed():
+    """state_observer 抛错不影响运行与结果。"""
+    def fake_chat(messages, **kwargs):
+        return _final_response("ok")
+
+    def boom(record):
+        raise RuntimeError("observer boom")
+
+    out = agent_service.run_agent(
+        {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk"},
+        chat_fn=fake_chat, state_observer=boom)
+    assert out["content"] == "ok"
+    assert "trace" not in out
+
+
+def test_run_agent_state_trace_tool_round_and_events(monkeypatch):
+    """多轮工具轨迹严格为 thinking→tool→observe→thinking→terminated，事件字段不变。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            name = kwargs["tools"][0]["function"]["name"]
+            return _tool_call_response([_tool_call("call_1", name, {"text": "hi"})])
+        return _final_response("已回显")
+
+    events: list = []
+    out = agent_service.run_agent(
+        {"prompt": "回显", "tools": ["plugin:demo:echo"],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat,
+        tool_runner=lambda name, args, timeout: {"echo": args.get("text")},
+        event_fn=events.append,
+        return_messages=True,
+        include_trace=True,
+    )
+
+    assert [r["state"] for r in out["trace"]] == [
+        "thinking", "tool", "observe", "thinking", "terminated"]
+    assert [r["next"] for r in out["trace"]] == [
+        "tool", "observe", "thinking", "terminated", "__end__"]
+    assert [r["round"] for r in out["trace"]] == [1, 1, 1, 2, 2]
+    assert [s["type"] for s in out["steps"]] == ["model", "tool", "model"]
+    assert [m["role"] for m in out["messages"]] == [
+        "system", "user", "assistant", "tool", "assistant"]
+
+    names = [e["event"] for e in events]
+    assert names == [
+        "agent_start", "round_start", "model_end",
+        "tool_start", "tool_end",
+        "round_start", "model_end", "agent_end",
+    ]
+    start = next(e for e in events if e["event"] == "tool_start")
+    end = next(e for e in events if e["event"] == "tool_end")
+    assert start["round"] == 1 and start["kind"] == "plugin"
+    assert start["tool_call_id"] == "call_1"
+    assert start["args"] == {"text": "hi"}
+    assert end["round"] == 1 and end["tool_call_id"] == "call_1"
+    assert end["result_chars"] > 0
+    assert "hi" in end["result_preview"]
+
+
+def test_run_agent_no_tools_config_terminates_one_round():
+    """未配置工具时即使模型返回 tool_calls 也只一轮终止，不执行工具。"""
+    calls = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        calls["n"] += 1
+        return _tool_call_response([_tool_call("c1", "ghost_tool", {})])
+
+    out = agent_service.run_agent(
+        {"prompt": "hi", "tools": [], "model": "m",
+         "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat, include_trace=True)
+
+    assert calls["n"] == 1
+    assert out["truncated"] is False
+    assert [s["type"] for s in out["steps"]] == ["model"]
+    assert [r["state"] for r in out["trace"]] == ["thinking", "terminated"]
+    assert out["trace"][0]["reason"] == "no_tools"
+
+
+def test_run_agent_max_steps_one_truncated(monkeypatch):
+    """max_steps=1：完成一轮工具后截断，不再发起第二轮模型调用。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+    model_calls = {"n": 0}
+    tool_calls = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        model_calls["n"] += 1
+        name = kwargs["tools"][0]["function"]["name"]
+        return _tool_call_response([_tool_call("call_x", name, {})])
+
+    def runner(name, args, timeout):
+        tool_calls["n"] += 1
+        return {"echo": "x"}
+
+    out = agent_service.run_agent(
+        {"prompt": "一直调用工具", "tools": ["plugin:demo:echo"],
+         "max_steps": 1, "model": "m",
+         "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat, tool_runner=runner, include_trace=True)
+
+    assert out["truncated"] is True
+    assert model_calls["n"] == 1
+    assert tool_calls["n"] == 1
+    assert [s["type"] for s in out["steps"]] == ["model", "tool"]
+    assert [r["state"] for r in out["trace"]] == [
+        "thinking", "tool", "observe", "terminated"]
+    assert out["trace"][-2]["next"] == "terminated"
+    assert out["trace"][-2]["reason"] == "max_steps"
+
+
+def test_run_agent_tool_arg_unknown_and_exception_continue(monkeypatch):
+    """参数非法 / 未知工具 / 工具异常均转 observation，回到 thinking 继续。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            name = kwargs["tools"][0]["function"]["name"]
+            calls = [
+                {"id": "c_badjson", "type": "function",
+                 "function": {"name": name, "arguments": "{bad"}},
+                _tool_call("c_unknown", "ghost_tool", {}),
+                _tool_call("c_boom", name, {}),
+            ]
+            return _tool_call_response(calls)
+        tool_msgs = [m for m in messages if m.get("role") == "tool"]
+        assert [m["tool_call_id"] for m in tool_msgs] == [
+            "c_badjson", "c_unknown", "c_boom"]
+        return _final_response("恢复完成")
+
+    def boom_runner(name, args, timeout):
+        raise RuntimeError("boom")
+
+    out = agent_service.run_agent(
+        {"prompt": "测试容错", "tools": ["plugin:demo:echo"],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat, tool_runner=boom_runner, include_trace=True)
+
+    assert out["content"] == "恢复完成"
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert len(tool_steps) == 3
+    assert "JSON" in tool_steps[0]["error"]
+    assert "未知工具" in tool_steps[1]["error"]
+    assert "boom" in tool_steps[2]["error"]
+    assert [r["state"] for r in out["trace"]] == [
+        "thinking", "tool", "observe", "thinking", "terminated"]
+
+
+def test_run_agent_before_tool_denied_and_tool_result_passthrough(monkeypatch):
+    """审批拒绝与 tool_result 直通：均不执行工具，observation 回填后继续。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+    decisions = [
+        {"approved": False, "reason": "用户拒绝执行该操作"},
+        {"tool_result": {"custom": "value"}},
+    ]
+    decision_index = {"n": 0}
+    rounds = {"n": 0}
+
+    def before(entry, name, args):
+        decision = decisions[decision_index["n"]]
+        decision_index["n"] += 1
+        return decision
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            name = kwargs["tools"][0]["function"]["name"]
+            return _tool_call_response([
+                _tool_call("c_deny", name, {"text": "a"}),
+                _tool_call("c_pass", name, {"text": "b"}),
+            ])
+        tool_msgs = [m for m in messages if m.get("role") == "tool"]
+        assert "TOOL_APPROVAL_DENIED" in tool_msgs[0]["content"]
+        assert json.loads(tool_msgs[1]["content"]) == {"custom": "value"}
+        return _final_response("完成")
+
+    executed: list = []
+    out = agent_service.run_agent(
+        {"prompt": "审批", "tools": ["plugin:demo:echo"],
+         "model": "m", "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat,
+        tool_runner=lambda name, args, timeout: executed.append((name, args)) or {"ok": True},
+        before_tool=before,
+    )
+
+    assert executed == []
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert tool_steps[0]["denied"] is True
+    assert json.loads(tool_steps[1]["result"]) == {"custom": "value"}
+    assert out["content"] == "完成"
+
+
+def test_run_agent_tool_cancelled_propagates(monkeypatch):
+    """工具抛 NODE_CANCELLED：tool_end 后透传取消，终态事件只发一次。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+
+    class _ToolCancelled(Exception):
+        code = "NODE_CANCELLED"
+        message = "工具已取消"
+
+    def fake_chat(messages, **kwargs):
+        name = kwargs["tools"][0]["function"]["name"]
+        return _tool_call_response([_tool_call("c1", name, {})])
+
+    def runner(name, args, timeout):
+        raise _ToolCancelled()
+
+    events: list = []
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "取消", "tools": ["plugin:demo:echo"],
+             "model": "m", "base_url": "https://fake/v1", "api_key": "sk"},
+            chat_fn=fake_chat, tool_runner=runner, event_fn=events.append)
+
+    assert exc.value.code == "NODE_CANCELLED"
+    tool_ends = [e for e in events if e["event"] == "tool_end"]
+    assert len(tool_ends) == 1
+    assert "工具已取消" in tool_ends[0]["error"]
+    assert len([e for e in events if e["event"] == "agent_error"]) == 1
+    assert events[-1]["event"] == "agent_error"
+    assert events[-1]["code"] == "NODE_CANCELLED"
+
+
+def test_run_agent_model_error_terminal_event_once():
+    """模型错误：错误码透传，model_error 与终态 agent_error 各只发一次。"""
+    def fake_chat(messages, **kwargs):
+        raise llm_service.LLMError("LLM_HTTP_ERROR", "接口返回 HTTP 401：未授权",
+                                   http_status=401)
+
+    events: list = []
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+             "api_key": "k", "timeout": 60.0},
+            chat_fn=fake_chat, event_fn=events.append)
+
+    assert exc.value.code == "LLM_HTTP_ERROR"
+    terminal = [e["event"] for e in events
+                if e["event"] in ("model_error", "agent_error")]
+    assert terminal == ["model_error", "agent_error"]
+    assert events[-1]["code"] == "LLM_HTTP_ERROR"
+    assert len([e for e in events if e["event"] == "agent_error"]) == 1
+
+
+def test_run_agent_transient_retry_success_trace(monkeypatch):
+    """瞬态错误重试一次后成功：仅一个 thinking 轨迹，model_retry 一次。"""
+    monkeypatch.setattr(agent_service, "_LLM_RETRY_WAITS", (0.01, 0.01, 0.01))
+    calls = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise llm_service.LLMError("LLM_NETWORK_ERROR", "断连")
+        return _final_response("完成")
+
+    events: list = []
+    out = agent_service.run_agent(
+        {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "k", "timeout": 60.0},
+        chat_fn=fake_chat, event_fn=events.append, include_trace=True)
+
+    assert out["content"] == "完成"
+    assert calls["n"] == 2
+    assert [r["state"] for r in out["trace"]] == ["thinking", "terminated"]
+    assert len([e for e in events if e["event"] == "model_retry"]) == 1
+
+
+def test_run_agent_resume_messages_and_message_hook_order():
+    """resume_messages 尾部修复后接续，message_hook 触发顺序与 messages 一致。"""
+    resume = [
+        {"role": "user", "content": "问题"},
+        {"role": "assistant", "content": "半截",
+         "tool_calls": [{"id": "c1", "type": "function",
+                         "function": {"name": "ghost_tool", "arguments": "{}"}}]},
+    ]
+    captured: dict = {}
+
+    def fake_chat(messages, **kwargs):
+        captured["messages"] = [dict(m) for m in messages]
+        return _final_response("最终")
+
+    hooked: list = []
+    out = agent_service.run_agent(
+        {"prompt": "续跑", "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk"},
+        chat_fn=fake_chat,
+        resume_messages=resume,
+        message_hook=hooked.append,
+        return_messages=True,
+    )
+
+    assert [m["role"] for m in captured["messages"]] == [
+        "user", "assistant", "tool"]
+    assert "运行中断" in captured["messages"][2]["content"]
+    assert [m["role"] for m in hooked] == [
+        "user", "assistant", "tool", "assistant"]
+    assert [m["role"] for m in out["messages"]] == [
+        "user", "assistant", "tool", "assistant"]
+    assert out["content"] == "最终"
+
+
+def test_run_agent_subagent_fanout_order_and_usage(subagent_root):
+    """同轮 ≥2 子 Agent 并发预执行：结果按 call 顺序消费、usage 合并。"""
+    subagent_service.save_subagent({"id": "a", "name": "A"})
+    subagent_service.save_subagent({"id": "b", "name": "B"})
+    barrier = threading.Barrier(2)
+    lock = threading.Lock()
+    active = {"n": 0, "peak": 0}
+
+    def runner(entry, args, timeout):
+        task = args.get("task")
+        with lock:
+            active["n"] += 1
+            active["peak"] = max(active["peak"], active["n"])
+        barrier.wait(timeout=2)
+        time.sleep(0.05 if task == "任务A" else 0.01)
+        with lock:
+            active["n"] -= 1
+        return {"content": f"结果-{task}", "model": "child",
+                "steps_count": 1, "truncated": False,
+                "usage": _usage(1, 1) if task == "任务A" else _usage(2, 2),
+                "warnings": []}
+
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            return _tool_call_response([
+                _tool_call("c_a", "subagent_a", {"task": "任务A"}),
+                _tool_call("c_b", "subagent_b", {"task": "任务B"}),
+            ])
+        return _final_response("汇总", prompt=1, completion=1)
+
+    out = agent_service.run_agent(
+        {"prompt": "并发", "tools": ["subagent:a", "subagent:b"],
+         "max_steps": 3, "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk"},
+        chat_fn=fake_chat, subagent_runner=runner, include_trace=True)
+
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert [s["name"] for s in tool_steps] == ["subagent_a", "subagent_b"]
+    assert "结果-任务A" in tool_steps[0]["result"]
+    assert "结果-任务B" in tool_steps[1]["result"]
+    assert active["peak"] == 2
+    # fan-out 预计算分支保持既有行为：observation 原样序列化，父级 usage 仅累计父轮次（2+2）
+    assert out["usage"]["total_tokens"] == 4
+    assert [r["state"] for r in out["trace"]] == [
+        "thinking", "tool", "observe", "thinking", "terminated"]
+
+
+def test_run_agent_total_timeout_node_timeout_event_once(monkeypatch):
+    """总超时：模型耗时超过 timeout 后在 tool 阶段剩余时间检查触发 NODE_TIMEOUT。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+
+    def slow_chat(messages, **kwargs):
+        # timeout 被钳制到最小 1.0s，睡 1.05s 保证剩余时间检查必然超时
+        time.sleep(1.05)
+        name = kwargs["tools"][0]["function"]["name"]
+        return _tool_call_response([_tool_call("c1", name, {})])
+
+    events: list = []
+    started = time.monotonic()
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "超时", "tools": ["plugin:demo:echo"],
+             "model": "m", "base_url": "https://fake/v1", "api_key": "sk"},
+            chat_fn=slow_chat, timeout=1.0, event_fn=events.append,
+            tool_runner=lambda name, args, timeout: {"ok": True})
+
+    assert time.monotonic() - started < 1.5
+    assert exc.value.code == "NODE_TIMEOUT"
+    # 终态 agent_error 只发一次（terminal guard）
+    terminal = [e for e in events if e["event"] == "agent_error"]
+    assert len(terminal) == 1
+    assert terminal[0]["code"] == "NODE_TIMEOUT"
+    assert not [e for e in events if e["event"] == "agent_end"]
+
+
+def test_run_agent_non_dict_response_failed_event_once():
+    """模型返回非 dict：抛 NODE_AGENT_FAILED「模型返回格式异常」，终态事件只发一次。"""
+    def bad_chat(messages, **kwargs):
+        return "oops"
+
+    events: list = []
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "hi", "model": "m", "base_url": "https://fake/v1",
+             "api_key": "sk"},
+            chat_fn=bad_chat, event_fn=events.append)
+
+    assert exc.value.code == "NODE_AGENT_FAILED"
+    assert exc.value.message == "模型返回格式异常"
+    terminal = [e for e in events if e["event"] == "agent_error"]
+    assert len(terminal) == 1
+    assert terminal[0]["code"] == "NODE_AGENT_FAILED"
+    assert not [e for e in events if e["event"] == "agent_end"]
+
+
+def test_run_agent_before_tool_exception_propagates_original(monkeypatch):
+    """before_tool 抛普通异常：原异常类型向调用方传播，终态 agent_error 只发一次。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+
+    def fake_chat(messages, **kwargs):
+        name = kwargs["tools"][0]["function"]["name"]
+        return _tool_call_response([_tool_call("c1", name, {})])
+
+    def before(entry, name, args):
+        raise ValueError("boom")
+
+    events: list = []
+    with pytest.raises(ValueError, match="boom"):
+        agent_service.run_agent(
+            {"prompt": "审批异常", "tools": ["plugin:demo:echo"],
+             "model": "m", "base_url": "https://fake/v1", "api_key": "sk"},
+            chat_fn=fake_chat, before_tool=before, event_fn=events.append)
+
+    terminal = [e for e in events if e["event"] == "agent_error"]
+    assert len(terminal) == 1
+    assert terminal[0]["code"] == "NODE_AGENT_FAILED"
+    assert not [e for e in events if e["event"] == "agent_end"]
+
+
+def test_run_agent_fanout_branch_failure_converted_to_observation(subagent_root):
+    """fan-out 单分支失败（非 AgentError）：转错误 observation/step，另一分支成功并继续汇总。"""
+    subagent_service.save_subagent({"id": "a", "name": "A"})
+    subagent_service.save_subagent({"id": "b", "name": "B"})
+
+    def runner(entry, args, timeout):
+        task = args.get("task")
+        if task == "任务B":
+            raise RuntimeError("子任务失败")
+        return {"content": f"结果-{task}", "model": "child",
+                "steps_count": 1, "truncated": False,
+                "usage": _usage(1, 1), "warnings": []}
+
+    rounds = {"n": 0}
+    seen_tool_ids: list = []
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            return _tool_call_response([
+                _tool_call("c_a", "subagent_a", {"task": "任务A"}),
+                _tool_call("c_b", "subagent_b", {"task": "任务B"}),
+            ])
+        tool_msgs = [m for m in messages if m.get("role") == "tool"]
+        seen_tool_ids.extend(m["tool_call_id"] for m in tool_msgs)
+        return _final_response("汇总")
+
+    out = agent_service.run_agent(
+        {"prompt": "并发容错", "tools": ["subagent:a", "subagent:b"],
+         "max_steps": 3, "model": "m", "base_url": "https://fake/v1",
+         "api_key": "sk"},
+        chat_fn=fake_chat, subagent_runner=runner, include_trace=True)
+
+    assert rounds["n"] == 2
+    assert seen_tool_ids == ["c_a", "c_b"]
+    tool_steps = [s for s in out["steps"] if s["type"] == "tool"]
+    assert [s["name"] for s in tool_steps] == ["subagent_a", "subagent_b"]
+    assert "结果-任务A" in tool_steps[0]["result"]
+    assert "error" not in tool_steps[0]
+    assert tool_steps[1]["error"] == "子任务失败"
+    assert out["content"] == "汇总"
+    assert [r["state"] for r in out["trace"]] == [
+        "thinking", "tool", "observe", "thinking", "terminated"]
+
+
+def test_run_agent_fanout_branch_cancelled_propagates(subagent_root):
+    """fan-out 分支抛 NODE_CANCELLED：向上透传取消，不再继续后续轮次。"""
+    subagent_service.save_subagent({"id": "a", "name": "A"})
+    subagent_service.save_subagent({"id": "b", "name": "B"})
+
+    def runner(entry, args, timeout):
+        task = args.get("task")
+        if task == "任务B":
+            raise agent_service.AgentError("NODE_CANCELLED", "子任务已取消")
+        return {"content": f"结果-{task}", "model": "child",
+                "steps_count": 1, "truncated": False,
+                "usage": _usage(1, 1), "warnings": []}
+
+    rounds = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        rounds["n"] += 1
+        return _tool_call_response([
+            _tool_call("c_a", "subagent_a", {"task": "任务A"}),
+            _tool_call("c_b", "subagent_b", {"task": "任务B"}),
+        ])
+
+    events: list = []
+    with pytest.raises(agent_service.AgentError) as exc:
+        agent_service.run_agent(
+            {"prompt": "并发取消", "tools": ["subagent:a", "subagent:b"],
+             "max_steps": 3, "model": "m", "base_url": "https://fake/v1",
+             "api_key": "sk"},
+            chat_fn=fake_chat, subagent_runner=runner, event_fn=events.append)
+
+    assert exc.value.code == "NODE_CANCELLED"
+    assert rounds["n"] == 1
+    terminal = [e for e in events if e["event"] == "agent_error"]
+    assert len(terminal) == 1
+    assert terminal[0]["code"] == "NODE_CANCELLED"
+    assert not [e for e in events if e["event"] == "agent_end"]
+
+
+def test_run_agent_max_steps_three_truncated(monkeypatch):
+    """max_steps=3：模型每轮都请求工具，3 轮后截断，无多余调用。"""
+    monkeypatch.setattr(plugin_service, "get_plugin",
+                        lambda plugin_id: _echo_manifest())
+    model_calls = {"n": 0}
+    tool_calls = {"n": 0}
+
+    def fake_chat(messages, **kwargs):
+        model_calls["n"] += 1
+        name = kwargs["tools"][0]["function"]["name"]
+        return _tool_call_response([
+            _tool_call(f"call_{model_calls['n']}", name, {})])
+
+    def runner(name, args, timeout):
+        tool_calls["n"] += 1
+        return {"echo": "x"}
+
+    out = agent_service.run_agent(
+        {"prompt": "一直调用工具", "tools": ["plugin:demo:echo"],
+         "max_steps": 3, "model": "m",
+         "base_url": "https://fake/v1", "api_key": "sk"},
+        chat_fn=fake_chat, tool_runner=runner, include_trace=True)
+
+    assert out["truncated"] is True
+    assert model_calls["n"] == 3
+    assert tool_calls["n"] == 3
+    assert [s["type"] for s in out["steps"]] == [
+        "model", "tool", "model", "tool", "model", "tool"]
+    assert [r["state"] for r in out["trace"]] == [
+        "thinking", "tool", "observe",
+        "thinking", "tool", "observe",
+        "thinking", "tool", "observe",
+        "terminated"]
+    assert [r["next"] for r in out["trace"]] == [
+        "tool", "observe", "thinking",
+        "tool", "observe", "thinking",
+        "tool", "observe", "terminated",
+        "__end__"]
+    assert out["trace"][-2]["reason"] == "max_steps"
+    assert out["trace"][-1]["state"] == "terminated"

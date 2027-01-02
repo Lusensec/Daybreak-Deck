@@ -95,7 +95,8 @@ def test_tools_call_browser_js(monkeypatch):
     payload = json.loads(result["result"]["content"][0]["text"])
     assert payload["result"]["ok"] is True
     assert fake.calls[0][0] == "eval_js"
-    assert fake.calls[0][1] == "tab-1"
+    # 回退逻辑已移除：省略 tab_id 恒落专属隐藏会话，不碰可见标签 tab-1
+    assert fake.calls[0][1] == "mcp::default"
 
 
 def test_browser_open_preserves_visible_tab(monkeypatch):
@@ -108,7 +109,27 @@ def test_browser_open_preserves_visible_tab(monkeypatch):
     }))
     assert result["result"]["isError"] is False
     assert fake.calls[0][0] == "navigate"
+    # 省略 tab_id → 专属会话 mcp::default（不再回退当前可见标签 tab-1）
+    assert fake.calls[0][1] == "mcp::default"
     assert fake.calls[0][4] is True  # preserve_visible
+
+
+def test_omitted_tab_id_never_touches_visible_tab(monkeypatch):
+    """回退移除的回归保护：存在可见用户标签（tab-1）时，省略 tab_id 的调用
+    一律落专属会话 mcp::default，绝不落在用户标签上。"""
+    fake = _FakeBrowser()
+    monkeypatch.setattr(mcp_service, "_native", lambda: _FakeNative(active="tab-1"))
+    monkeypatch.setattr(mcp_service, "_browser", lambda: fake)
+    for tool, args in (
+        ("browser_open", {"url": "https://a.example"}),
+        ("browser_js", {"script": "1"}),
+    ):
+        result = mcp_service.handle_message(
+            _msg("tools/call", {"name": tool, "arguments": args}))
+        assert result["result"]["isError"] is False, tool
+    # 两次调用的目标均为 mcp::default，无任何调用触碰 tab-1
+    for call in fake.calls:
+        assert call[1] == "mcp::default"
 
 
 def test_screenshot_path_under_project_root(monkeypatch, tmp_path):
