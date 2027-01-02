@@ -2,7 +2,10 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { Maximize, Copy, Minus, X, Menu, Search, Settings, Sun, Moon, Monitor } from "lucide-react";
 import { useTheme } from "../theme/ThemeProvider";
-import { connectBridge, disconnectBridge, useConnStore, sendCommand, fetchBridgeToken, subscribeEvent } from "../services/ws";
+import {
+  connectBridge, disconnectBridge, useConnStore, sendCommand, fetchBridgeToken,
+  subscribeEvent, isLoopbackHost, AUTH_REQUIRED_EVENT,
+} from "../services/ws";
 import { NavBarRow } from "./DynamicMenuNav";
 import { CommandPalette } from "./CommandPalette";
 import { SideNav } from "./SideNav";
@@ -45,6 +48,8 @@ export default function AppShell() {
   const [token, setToken] = useState(() => localStorage.getItem("daybreak.token") ?? "");
   const [connected, setConnected] = useState(false);
   const [booting, setBooting] = useState(BRIDGE_HOSTED);
+  // 局域网重连 nonce：顶栏「重试连接」时自增，触发下方 bootstrap 重跑（用已存 token 重连）
+  const [connectNonce, setConnectNonce] = useState(0);
   const { open: settingsOpen, closeModal } = useSettingsModal();
   // 设置弹窗可重试懒加载（设置 UI 较重；chunk 加载失败可重新 import，不炸全屏）
   const [SettingsModalLazy, retrySettingsModal] = useRetryableLazy(
@@ -288,10 +293,26 @@ export default function AppShell() {
   }, [menus]);
 
   // 生产模式：挂载时自动取 token + 连接（无需手动粘贴）
+  // 局域网来源例外：/api/token 会 401，token 只能由 /api/lan/login 换取，这里直接用已存 token
   useEffect(() => {
     if (!BRIDGE_HOSTED) return;
     let cancelled = false;
     (async () => {
+      if (!isLoopbackHost()) {
+        const stored = localStorage.getItem("daybreak.token") ?? "";
+        if (cancelled) return;
+        if (stored) {
+          setToken(stored);
+          setBooting(false);
+          setConnected(true);
+          return;
+        }
+        // 没有可用 token → 回登录页重新换取
+        setBooting(false);
+        useConnStore.setState({ lastError: "需要局域网访问口令" });
+        window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+        return;
+      }
       const t = await fetchBridgeToken();
       if (cancelled) return;
       if (t) {
@@ -307,7 +328,7 @@ export default function AppShell() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [connectNonce]);
 
   // 应用级 live 快照聚合器（与 FloatShell 共享，见 features/agent/liveRun）：
   // agent.chat.* SSE → useLiveRun 快照 + 终结事件清 useLiveAgentRun in-flight 标记
@@ -498,9 +519,14 @@ export default function AppShell() {
     return s;
   }
 
-  // 生产模式下手动“重试连接”：重新取 token 并置位自动连接
+  // 生产模式下手动“重试连接”：局域网用已存 token 重跑 bootstrap（无 token 会回登录页）；
+  // 本机重新取 /api/token 并置位自动连接
   async function retryAutoConnect() {
     setBooting(true);
+    if (!isLoopbackHost()) {
+      setConnectNonce((n) => n + 1);
+      return;
+    }
     const t = await fetchBridgeToken();
     if (t) {
       localStorage.setItem("daybreak.token", t);

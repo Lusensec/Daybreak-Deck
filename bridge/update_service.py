@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.100"
+APP_VERSION = "3.2.101"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,15 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.101":
+"""
+局域网访问口令前端链路 + 服务端细节加固：
+1、新增局域网登录页 LanLogin：非回环来源打开时先渲染口令登录页（支持地址 ?lan_code= 预填，不自动提交），口令换 token 成功后才挂载应用；token 失效或口令被重置（401）自动退回登录页
+2、设置页「网络共享」新增局域网访问口令管理：口令掩码展示（可显示/隐藏、单独复制）、复制「地址+口令」链接（登录页自动填入）、重新生成口令（旧口令与旧链接立即失效）；开启共享时无口令自动生成，启动时兜底补生成
+3、局域网重连校验改用 RPC ping（/api/ping 不鉴权验不出 token 有效性），token 无效直接回登录页；设置页补充安全提示（口令等同本机完整控制权，怀疑泄露可重新生成）
+4、服务端细节加固：/api/lan/login 触发 429 节流时先排空请求体，避免 keep-alive 连接串包；_restart_http_server 两条回退路径补传 lan_code_check（修复切换监听后重启服务丢失口令校验）
+5、回归测试：回环来源判定（含 IPv4-mapped IPv6）、非回环 /api/token 401、口令换 token、错误口令拒绝、失败节流 429、CORS 放行清单、/api/mcp 需鉴权；口令持久化与重生成单测
+""",
     "v3.2.100":
 """
 局域网访问安全 + browser_close 浏览器工具 + Gitee 备份连接诊断：

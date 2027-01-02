@@ -300,12 +300,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   // 「窗口铺满屏幕」：开启时窗口铺满显示器全屏矩形 + 关闭 Win11 窗口圆角（window_fullscreen，默认开）
   const [windowFullscreen, setWindowFullscreen] = useState<boolean | null>(null);
   // v3.1.28「允许局域网设备访问」：开关 + 可访问地址（network.info）
+  // v3.2.9：局域网访问口令（lan_access_code）——开启共享后局域网设备须先输口令换 token
   const [networkShare, setNetworkShare] = useState<boolean | null>(null);
   const [networkInfo, setNetworkInfo] = useState<{
-    port?: number; ips?: string[];
+    port?: number; ips?: string[]; lan_code?: string; lan_code_set?: boolean;
   } | null>(null);
   const [networkBusy, setNetworkBusy] = useState(false);
   const [netCopied, setNetCopied] = useState(false);
+  const [lanCodeVisible, setLanCodeVisible] = useState(false);
   // 「命令搜索路径」：用户自定义的 PATH 目录列表，MCP / Agent 命令查找时追加搜索
   const [commandEnvPaths, setCommandEnvPaths] = useState<string[]>([]);
   // 「请求代理」：内置浏览器 PAC 分流 + Agent http_request 默认代理（proxy，存 config/settings.json）
@@ -948,7 +950,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     let alive = true;
     void sendCommand("network.info", {})
       .then((r) => {
-        if (alive) setNetworkInfo(r as { port?: number; ips?: string[] });
+        if (alive) {
+          setNetworkInfo(r as {
+            port?: number; ips?: string[]; lan_code?: string; lan_code_set?: boolean;
+          });
+        }
       })
       .catch(() => {});
     return () => { alive = false; };
@@ -1128,19 +1134,25 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  /** v3.1.28 允许局域网设备访问（network.share.set：重启 HTTP 服务到 0.0.0.0 / 127.0.0.1） */
+  /** v3.1.28 允许局域网设备访问（network.share.set：重启 HTTP 服务到 0.0.0.0 / 127.0.0.1）
+   *  v3.2.9：开启即对局域网开放，无口令时后端会自动生成一个并随响应返回 */
   async function toggleNetworkShare(next: boolean) {
     if (networkShare === next || networkBusy) return;
     setNetworkBusy(true);
     try {
       const r = await sendCommand("network.share.set", { enable: next }) as {
-        ok?: boolean; port?: number; ips?: string[];
+        ok?: boolean; port?: number; ips?: string[]; lan_code?: string;
       };
       setNetworkShare(next);
       if (next) {
-        setNetworkInfo({ port: r.port, ips: r.ips });
+        setNetworkInfo({
+          port: r.port, ips: r.ips, lan_code: r.lan_code, lan_code_set: !!r.lan_code,
+        });
+        setLanCodeVisible(true);
         toast.ok(`已开启局域网共享（端口 ${r.port}）`);
       } else {
+        setNetworkInfo((p) => ({ ...(p ?? {}), lan_code: "", lan_code_set: false }));
+        setLanCodeVisible(false);
         toast.ok("已关闭局域网共享（仅本机可访问）");
       }
     } catch (e) {
@@ -1150,14 +1162,46 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     }
   }
 
-  /** 复制局域网可访问地址到剪贴板 */
+  /** 复制局域网可访问地址（含口令，登录页会自动填入）到剪贴板 */
   async function copyNetAddr() {
     const port = networkInfo?.port;
     const ip = networkInfo?.ips?.[0];
     if (!port) return;
-    const addr = `http://${ip || "127.0.0.1"}:${port}/`;
+    const code = networkInfo?.lan_code ?? "";
+    const addr = `http://${ip || "127.0.0.1"}:${port}/`
+      + (code ? `?lan_code=${encodeURIComponent(code)}` : "");
     try {
       await navigator.clipboard.writeText(addr);
+      setNetCopied(true);
+      setTimeout(() => setNetCopied(false), 1500);
+    } catch {
+      toast.err("复制失败");
+    }
+  }
+
+  /** 重新生成局域网访问口令（旧口令立即失效，已分享的旧链接/旧口令作废） */
+  async function regenerateLanCode() {
+    if (networkBusy) return;
+    setNetworkBusy(true);
+    try {
+      const r = await sendCommand("network.lan_code.regenerate", {}) as { lan_code?: string };
+      const code = String(r.lan_code ?? "");
+      setNetworkInfo((p) => ({ ...(p ?? {}), lan_code: code, lan_code_set: !!code }));
+      setLanCodeVisible(true);
+      toast.ok("已重新生成局域网访问口令，旧口令立即失效");
+    } catch (e) {
+      toast.err(`重新生成失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setNetworkBusy(false);
+    }
+  }
+
+  /** 只复制口令本身（不含地址），便于单独发给对方 */
+  async function copyLanCode() {
+    const code = networkInfo?.lan_code ?? "";
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
       setNetCopied(true);
       setTimeout(() => setNetCopied(false), 1500);
     } catch {
@@ -2089,7 +2133,8 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <div className="settings-row__main">
                     <div className="settings-row__label">允许局域网设备访问</div>
                     <div className="settings-row__desc">
-                      开启后内置服务监听全部网卡（0.0.0.0），同局域网其他设备可用浏览器直接访问本工作台，共享同一套功能；关闭后仅本机可访问。切换即时生效。
+                      开启后内置服务监听全部网卡（0.0.0.0），同局域网其他设备可用浏览器访问本工作台；关闭后仅本机可访问。切换即时生效。
+                      <strong>注意：局域网设备需先输入下方「局域网访问口令」才能进入；拿到口令的人可完全控制本工作台（包括在本机执行命令）。</strong>
                     </div>
                   </div>
                   <label className={"settings-switch" + (networkShare === true ? " is-on" : "")} title="允许局域网设备访问">
@@ -2106,7 +2151,9 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                   <div className="settings-row">
                     <div className="settings-row__main">
                       <div className="settings-row__label">可访问地址</div>
-                      <div className="settings-row__desc">在局域网其他设备的浏览器中打开以下地址即可使用。</div>
+                      <div className="settings-row__desc">
+                        在局域网其他设备的浏览器中打开以下地址，输入口令即可使用（复制的地址已带口令，会自动填入）。
+                      </div>
                     </div>
                     <div className="settings-row__ctrl settings-url">
                       <code className="net-addr">
@@ -2117,7 +2164,49 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                         disabled={networkBusy}
                         onClick={() => void copyNetAddr()}
                       >
-                        {netCopied ? "已复制" : "复制"}
+                        {netCopied ? "已复制" : "复制地址+口令"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {networkShare === true && (
+                  <div className="settings-row">
+                    <div className="settings-row__main">
+                      <div className="settings-row__label">局域网访问口令</div>
+                      <div className="settings-row__desc">
+                        局域网设备换取访问令牌的凭据；重新生成后旧口令与旧链接立即失效。
+                      </div>
+                    </div>
+                    <div className="settings-row__ctrl settings-url">
+                      <code className="net-addr">
+                        {networkInfo?.lan_code
+                          ? (lanCodeVisible ? networkInfo.lan_code : "•".repeat(Math.min(16, networkInfo.lan_code.length)))
+                          : "（未设置）"}
+                      </code>
+                      {networkInfo?.lan_code ? (
+                        <button
+                          className="form-btn"
+                          disabled={networkBusy}
+                          onClick={() => setLanCodeVisible((v) => !v)}
+                          title={lanCodeVisible ? "隐藏口令" : "显示口令"}
+                        >
+                          {lanCodeVisible ? <EyeOff size={13} /> : <Eye size={13} />}
+                        </button>
+                      ) : null}
+                      <button
+                        className="form-btn"
+                        disabled={networkBusy}
+                        onClick={() => void copyLanCode()}
+                        title="只复制口令（不含地址）"
+                      >
+                        {netCopied ? "已复制" : "复制口令"}
+                      </button>
+                      <button
+                        className="form-btn"
+                        disabled={networkBusy}
+                        onClick={() => void regenerateLanCode()}
+                      >
+                        <RefreshCw size={13} /> 重新生成
                       </button>
                     </div>
                   </div>
@@ -2125,6 +2214,11 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
                 {networkShare === true && networkInfo?.ips && networkInfo.ips.length > 0 && networkInfo.ips.length > 1 && (
                   <p className="settings-card__note">
                     检测到多个网卡 IP（{networkInfo.ips.join(" / ")}），请确保设备与本机处于同一局域网。
+                  </p>
+                )}
+                {networkShare === true && (
+                  <p className="settings-card__note">
+                    口令等同于本机的完整控制权，请勿分享给不可信的人；怀疑泄露时点「重新生成」即可作废旧口令。
                   </p>
                 )}
               </section>

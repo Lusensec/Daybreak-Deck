@@ -10,9 +10,15 @@
 协议（保持与旧 WS 一致的信封，前端几乎零改动）：
   POST /api/rpc        {"id","type","payload"}  → {"v":1,"id","type":"ack|err","payload":{...}}
   GET  /api/events     SSE 长连接，每帧 "data: {<事件信封>}\\n\\n"（含心跳注释行保活）
-  GET  /api/token      同源取 token（本地桌面应用，供前端 X-Bridge-Token 使用）
+  GET  /api/token      仅回环来源可取 token（本地桌面应用，供前端 X-Bridge-Token 使用）
+  POST /api/lan/login  {"code": "<局域网访问口令>"} → {"token": "..."}；局域网设备换 token 用
   GET  /api/ping       自检
   GET  /*              web/dist 静态资源 + SPA 兜底（未知路径回 index.html 交给 react-router）
+
+局域网访问（network_share 开启、监听 0.0.0.0 时）：
+  非回环来源拿不到 token —— /api/token 直接 401，必须先 POST /api/lan/login 带口令。
+  口令存 config/bridge_secrets.json（lan_access_code），由设置页生成/展示；
+  回环来源（127.0.0.1 / ::1）不受影响，仍是「打开即用」的零摩擦路径。
 
 线程模型：
   ThreadingHTTPServer（每请求一线程，daemon_threads）
@@ -472,17 +478,19 @@ class _Handler(BaseHTTPRequestHandler):
         """
         peer = str((self.client_address or ("",))[0] or "")
         now = time.time()
-        with _LAN_LOCK:
-            rec = _LAN_FAILS.get(peer)
-            if rec and rec[1] > now and rec[0] >= _LAN_MAX_FAILS:
-                self._send_json({"ok": False, "code": E_LAN_THROTTLED}, status=429)
-                return
-            if rec and rec[1] <= now:
-                _LAN_FAILS.pop(peer, None)
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
+        with _LAN_LOCK:
+            rec = _LAN_FAILS.get(peer)
+            if rec and rec[1] > now and rec[0] >= _LAN_MAX_FAILS:
+                if length > 0:
+                    self.rfile.read(length)  # 排空请求体，避免 keep-alive 连接串包
+                self._send_json({"ok": False, "code": E_LAN_THROTTLED}, status=429)
+                return
+            if rec and rec[1] <= now:
+                _LAN_FAILS.pop(peer, None)
         if length <= 0 or length > 4096:
             self._send_json({"ok": False, "code": E_INTERNAL,
                              "message": "empty or oversized body"}, status=413)

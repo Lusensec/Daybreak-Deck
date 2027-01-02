@@ -13,10 +13,11 @@ from __future__ import annotations
 import json
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import pytest
 
@@ -301,3 +302,133 @@ def test_sse_stream_pushes_broadcast(server: str):
 
 
 _server_bus: list[BridgeBus] = []
+
+
+# ---------------------------------------------------------------------------
+# v3.2.9 局域网访问口令：非回环来源不得直接取 token，须先经 /api/lan/login 换口令
+# ---------------------------------------------------------------------------
+
+LAN_CODE = "lan-code-for-test"
+
+
+def _lan_login(base: str, code: str):
+    body = json.dumps({"code": code}).encode()
+    req = urllib.request.Request(f"{base}/api/lan/login", data=body, method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode("utf-8") or "{}")
+
+
+@pytest.fixture()
+def lan_server(tmp_path: Path):
+    """带局域网口令校验的独立服务（绑定 127.0.0.1，仅本机可达；校验逻辑与真机一致）。"""
+    import bridge.server as srv_mod
+
+    srv_mod._LAN_FAILS.clear()  # 节流计数按来源 IP 全局共享，先清掉避免用例互相污染
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html>shell</html>", encoding="utf-8")
+    bus = BridgeBus()
+
+    async def echo(payload, _ws):
+        return {"echo": payload}
+
+    bus.register("echo", echo)
+    port = _free_port()
+    srv = make_server(dist, port, bus, lambda: TOKEN, lambda t: t == TOKEN,
+                      lan_code_check=lambda c: c == LAN_CODE)
+    serve_in_thread(srv)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_loopback_peer_detection():
+    """来源判定：回环放行、非回环拒绝；IPv4-mapped IPv6 与非法值都要安全处理。"""
+    from bridge.server import _Handler
+
+    def peer(ip: str) -> bool:
+        class _Fake:
+            client_address = (ip, 12345)
+
+        return _Handler._is_loopback_peer(_Fake())
+
+    assert peer("127.0.0.1") is True
+    assert peer("::1") is True
+    assert peer("::ffff:127.0.0.1") is True
+    assert peer("192.168.1.23") is False
+    assert peer("not-an-ip") is False
+
+
+def test_api_token_denied_for_non_loopback(server: str, monkeypatch):
+    """非回环来源 /api/token 返回 401 + LAN_LOGIN_REQUIRED（不再下发 token）。"""
+    import bridge.server as srv_mod
+
+    monkeypatch.setattr(srv_mod._Handler, "_is_loopback_peer", lambda self: False)
+    with pytest.raises(urllib.error.HTTPError) as ei:
+        urllib.request.urlopen(f"{server}/api/token", timeout=5)
+    assert ei.value.code == 401
+    assert json.loads(ei.value.read().decode("utf-8"))["code"] == "LAN_LOGIN_REQUIRED"
+
+
+def test_lan_login_exchanges_code_for_token(lan_server: str):
+    """口令换 token：换到的 token 能直接调 RPC。"""
+    status, body = _lan_login(lan_server, LAN_CODE)
+    assert status == 200 and body["token"] == TOKEN
+    s, b = _rpc(lan_server, "echo", {"x": 1}, token=body["token"])
+    assert s == 200 and b["payload"]["echo"]["x"] == 1
+
+
+def test_lan_login_rejects_wrong_code(lan_server: str):
+    status, body = _lan_login(lan_server, "wrong-code")
+    assert status == 401 and body["code"] == "LAN_CODE_INVALID"
+
+
+def test_lan_login_throttles_repeated_failures(lan_server: str):
+    """同一来源连续失败达阈值 → 429 冷却（防口令爆破）。"""
+    import bridge.server as srv_mod
+
+    peer = "127.0.0.1"
+    saved = srv_mod._LAN_FAILS.pop(peer, None)
+    try:
+        srv_mod._LAN_FAILS[peer] = [srv_mod._LAN_MAX_FAILS, time.time() + 300]
+        status, body = _lan_login(lan_server, "whatever")
+        assert status == 429 and body["code"] == "LAN_THROTTLED"
+    finally:
+        srv_mod._LAN_FAILS.pop(peer, None)
+        if saved is not None:
+            srv_mod._LAN_FAILS[peer] = saved
+
+
+def test_cors_allowlist(server: str):
+    """CORS 收敛：陌生 Origin 拿不到 ACAO（防任意网页读桥接响应）；自身源/dev 源放行。"""
+    port = int(urlparse(server).port)
+    # 自身源（同源 POST 也会带 Origin）→ 回显
+    req = urllib.request.Request(f"{server}/api/ping")
+    req.add_header("Origin", f"http://127.0.0.1:{port}")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.headers.get("Access-Control-Allow-Origin") == f"http://127.0.0.1:{port}"
+    # 陌生 Origin → 不下发 ACAO
+    req = urllib.request.Request(f"{server}/api/ping")
+    req.add_header("Origin", "https://evil.example")
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.headers.get("Access-Control-Allow-Origin") is None
+    # 无 Origin（非浏览器客户端）→ 不需要 CORS 头
+    with urllib.request.urlopen(f"{server}/api/ping", timeout=5) as r:
+        assert r.headers.get("Access-Control-Allow-Origin") is None
+
+
+def test_api_mcp_info_requires_token(server: str):
+    """/api/mcp 的 GET 信息接口也要鉴权（此前免鉴权白送工具清单）。"""
+    with pytest.raises(urllib.error.HTTPError) as ei:
+        urllib.request.urlopen(f"{server}/api/mcp", timeout=5)
+    assert ei.value.code == 401
+    req = urllib.request.Request(f"{server}/api/mcp")
+    req.add_header("X-Bridge-Token", TOKEN)
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert json.loads(r.read().decode("utf-8"))["ok"] is True

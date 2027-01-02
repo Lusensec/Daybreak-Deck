@@ -1,7 +1,9 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Routes, Route } from "react-router";
 import AppShell from "./components/AppShell";
 import FloatShell from "./features/floating/FloatShell";
+import { LanLogin } from "./components/LanLogin";
+import { AUTH_REQUIRED_EVENT, hasStoredToken, isLoopbackHost } from "./services/ws";
 import { PlaceholderPage } from "./pages/PlaceholderPage";
 import { HomePage } from "./pages/HomePage";
 
@@ -40,13 +42,29 @@ function AgentDetailRoute() {
 const IS_FLOAT_WINDOW =
   typeof window !== "undefined" && new URLSearchParams(window.location.search).get("float") === "1";
 
+/** 非回环来源（局域网经 http://<IP>:端口 访问）才需要局域网访问口令登录 */
+const NEEDS_LAN_LOGIN = typeof window !== "undefined" && !isLoopbackHost();
+
 export default function App() {
+  // 局域网登录态：无已存 token → 先渲染登录页，登录成功后才挂载应用
+  const [lanAuthed, setLanAuthed] = useState(() => !NEEDS_LAN_LOGIN || hasStoredToken());
+  useEffect(() => {
+    if (!NEEDS_LAN_LOGIN) return;
+    // 桥接回 401（口令被重置/token 失效）→ 退回登录页
+    const onAuthRequired = () => setLanAuthed(false);
+    window.addEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+    return () => window.removeEventListener(AUTH_REQUIRED_EVENT, onAuthRequired);
+  }, []);
+
   if (IS_FLOAT_WINDOW) {
     return (
       <Suspense fallback={<PageLoader />}>
         <FloatShell />
       </Suspense>
     );
+  }
+  if (NEEDS_LAN_LOGIN && !lanAuthed) {
+    return <LanLogin onSuccess={() => setLanAuthed(true)} />;
   }
   return (
     <Suspense fallback={<PageLoader />}>

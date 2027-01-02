@@ -121,6 +121,63 @@ export function bridgeToken(): string {
   return _token;
 }
 
+// ---------------------------------------------------------------------------
+// 局域网访问（network_share 开启、经 http://<局域网IP>:端口 访问时）
+// 非回环来源的 /api/token 不再下发 token，须先 POST /api/lan/login 用口令换。
+// ---------------------------------------------------------------------------
+
+/** 桥接要求重新登录（token 失效/口令被重置）时派发，登录页监听后重新弹出 */
+export const AUTH_REQUIRED_EVENT = "daybreak:auth-required";
+
+/** 当前页面是否回环来源（桌面壳 / 本机浏览器 / dev vite）——决定是否需要局域网口令登录 */
+export function isLoopbackHost(): boolean {
+  const h = window.location.hostname;
+  return h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
+}
+
+/** 本地是否已存过 token（局域网登录成功后写入） */
+export function hasStoredToken(): boolean {
+  try {
+    return !!(localStorage.getItem("daybreak.token") ?? "");
+  } catch {
+    return false;
+  }
+}
+
+/** 局域网设备用访问口令换 token：成功写盘并返回 true */
+export async function lanLogin(code: string): Promise<boolean> {
+  try {
+    const r = await fetch(apiUrl("/api/lan/login"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: String(code ?? "").trim() }),
+    });
+    if (!r.ok) return false;
+    const j = (await r.json()) as { token?: string };
+    if (typeof j.token === "string" && j.token) {
+      _token = j.token;
+      try { localStorage.setItem("daybreak.token", j.token); } catch { /* 隐私模式忽略 */ }
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** 清掉本地 token 并通知登录页（仅非回环来源；本机 token 失效交给「重试连接」） */
+function requestLanReauth(): void {
+  if (isLoopbackHost()) return;
+  _token = "";
+  try { localStorage.removeItem("daybreak.token"); } catch { /* 隐私模式忽略 */ }
+  window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+}
+
+/** RPC 返回鉴权错误时：局域网来源直接回登录页（避免后续请求一直 401） */
+function handleAuthError(code: string): void {
+  if (code === "TOKEN_INVALID" || code === "LAN_LOGIN_REQUIRED") requestLanReauth();
+}
+
 /** 是否已连上（SSE 处于 OPEN 且拿到过 token） */
 function isOnline(): boolean {
   return !!_es && _es.readyState === EventSource.OPEN;
@@ -230,6 +287,7 @@ export async function sendCommandFast(
       : {};
     const code = String(errPayload.code || "");
     const detail = errPayload.message || code || msg.type || `HTTP ${resp.status}`;
+    handleAuthError(code);
     throw new BridgeCommandError(code || "BRIDGE_ERROR", String(detail), errPayload);
   } catch (e) {
     if ((e as Error).name === "AbortError") throw new Error(`cmd ${type} timeout`);
@@ -358,8 +416,19 @@ export async function connectBridge(opts: BridgeOpts = {}): Promise<void> {
   _token = token;
 
   try {
-    const r = await fetch(apiUrl("/api/ping"), { cache: "no-store" });
-    if (!r.ok) throw new Error(`ping ${r.status}`);
+    if (isLoopbackHost()) {
+      const r = await fetch(apiUrl("/api/ping"), { cache: "no-store" });
+      if (!r.ok) throw new Error(`ping ${r.status}`);
+    } else {
+      // 局域网：/api/ping 不鉴权，验不出 token 是否有效；改用 RPC ping 验证（401 → 回登录页）
+      const resp = await fetch(apiUrl("/api/rpc"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Bridge-Token": token },
+        body: JSON.stringify({ v: 1, id: genId(), type: "ping", payload: {} }),
+      });
+      if (resp.status === 401) { requestLanReauth(); return; }
+      if (!resp.ok) throw new Error(`ping ${resp.status}`);
+    }
   } catch (e) {
     useConnStore.setState({ status: "disconnected", lastError: `桥接服务不可达：${String(e)}` });
     return;

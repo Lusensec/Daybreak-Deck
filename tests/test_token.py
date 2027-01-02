@@ -17,10 +17,11 @@ import bridge.token as token_mod  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
-    """把密钥文件路径指到临时目录（旧文件不存在 → 迁移分支为 no-op），并清空 token 缓存。"""
+    """把密钥文件路径指到临时目录（旧文件不存在 → 迁移分支为 no-op），并清空 token/口令缓存。"""
     monkeypatch.setattr(token_mod, "_SECRETS_FILE", tmp_path / "config" / "bridge_secrets.json")
     monkeypatch.setattr(token_mod, "_LEGACY_TOKEN_FILE", tmp_path / "config" / "bridge_token.json")
     token_mod._TOKEN["value"] = ""
+    token_mod._LAN_CODE["value"] = ""
     yield
 
 
@@ -60,3 +61,38 @@ def test_legacy_token_file_migrated():
     assert token_mod.get_token() == "legacy-token-abc"
     data = json.loads(token_mod._SECRETS_FILE.read_text(encoding="utf-8"))
     assert data["token"] == "legacy-token-abc"
+
+
+# ---- v3.2.9 局域网访问口令（lan_access_code）----
+
+def test_lan_code_default_empty_and_set():
+    """未配置口令时校验恒 False（不会误放行）；传空串生成 16 位口令。"""
+    assert token_mod.get_lan_code() == ""
+    assert token_mod.validate_lan_code("anything") is False
+    code = token_mod.set_lan_code("")
+    assert len(code) == 16 and all(c in "0123456789abcdef" for c in code)
+    assert token_mod.validate_lan_code(code) is True
+    assert token_mod.validate_lan_code("wrong") is False
+
+
+def test_lan_code_persisted_and_survives_token_write():
+    """口令与 token 同文件共存：写口令不能把 token 抹掉；清缓存后仍能读回。"""
+    t = token_mod.get_token()
+    assert token_mod.set_lan_code("my-lan-code") == "my-lan-code"
+    data = json.loads(token_mod._SECRETS_FILE.read_text(encoding="utf-8"))
+    assert data["token"] == t and data["lan_access_code"] == "my-lan-code"
+    # 模拟进程重启（内存缓存丢失）
+    token_mod._TOKEN["value"] = ""
+    token_mod._LAN_CODE["value"] = ""
+    assert token_mod.get_token() == t
+    assert token_mod.get_lan_code() == "my-lan-code"
+    assert token_mod.validate_lan_code("my-lan-code") is True
+
+
+def test_regenerate_lan_code_changes_and_invalidates_old():
+    """重新生成后旧口令立即失效（已分享的旧链接/旧口令作废）。"""
+    old = token_mod.set_lan_code("old-code")
+    new = token_mod.regenerate_lan_code()
+    assert new != old
+    assert token_mod.validate_lan_code(old) is False
+    assert token_mod.validate_lan_code(new) is True

@@ -1661,11 +1661,15 @@ def _register_builtin_commands() -> None:
     async def _network_info(_p, _ws):
         from . import settings_service as _ss
         share = bool(_ss.get_all().get("network_share"))
+        code = _token_mod.get_lan_code()
         return {
             "share_enabled": share,
             "host": "0.0.0.0" if share else "127.0.0.1",
             "port": _ACTIVE_PORT,
             "ips": await asyncio.to_thread(_lan_ips),
+            # 局域网访问口令：仅 share 开启时有意义；前端设置页展示口令 / 复制带口令地址
+            "lan_code": code if share else "",
+            "lan_code_set": bool(code),
         }
 
     async def _network_share_set(p, _ws):
@@ -1673,6 +1677,9 @@ def _register_builtin_commands() -> None:
         from . import settings_service as _ss
         want = bool((p or {}).get("enable"))
         r = await asyncio.to_thread(_ss.set, {"network_share": want})
+        # 开启共享即对局域网开放：无口令时立即生成一个，避免「开了就能裸用」
+        if want and not _token_mod.get_lan_code():
+            await asyncio.to_thread(_token_mod.set_lan_code, "")
         host = "0.0.0.0" if want else "127.0.0.1"
         ok = await asyncio.to_thread(_restart_http_server, host)
         if not ok:
@@ -1682,10 +1689,17 @@ def _register_builtin_commands() -> None:
             raise BridgeError("NETWORK_SHARE_FAILED", "切换监听地址失败，已回退原设置")
         await _bus.broadcast("settings.changed", r)  # 多客户端同步
         return {"ok": True, "share_enabled": want, "host": host, "port": _ACTIVE_PORT,
-                "ips": await asyncio.to_thread(_lan_ips)}
+                "ips": await asyncio.to_thread(_lan_ips),
+                "lan_code": _token_mod.get_lan_code() if want else ""}
+
+    async def _network_lan_code_regenerate(_p, _ws):
+        """重新生成局域网访问口令（旧口令立即失效，已登录的局域网客户端需重新登录）。"""
+        code = await asyncio.to_thread(_token_mod.regenerate_lan_code)
+        return {"ok": True, "lan_code": code}
 
     _bus.register("network.info", _network_info)
     _bus.register("network.share.set", _network_share_set)
+    _bus.register("network.lan_code.regenerate", _network_lan_code_regenerate)
 
     # ---- 应用形态 / 自定义窗口控件（v2.0.8 无边框窗口：web 顶栏驱动 移动/最大化/拉伸/关闭）----
     async def _app_env(_p, _ws):
@@ -2250,7 +2264,9 @@ def start_bridge(port: int, host: str = "127.0.0.1"):
 
     v2.1.4：取代旧的 build_app() + uvicorn.Config/Server —— 服务端零第三方框架依赖。
     v3.1.28：新增 host 参数（默认 127.0.0.1）；network_share 开启时传 0.0.0.0，
-    局域网设备可经浏览器访问同一套前端与后端（鉴权仍走 X-Bridge-Token，机制不变）。
+    局域网设备可经浏览器访问同一套前端与后端。
+    v3.2.9：局域网访问不再裸开——非回环来源的 /api/token 返回 401，须先经
+    /api/lan/login 用 lan_access_code 换 token（回环来源保持零摩擦，行为不变）。
     """
     global _ACTIVE_PORT, _http_srv, _http_host
     _ACTIVE_PORT = port
@@ -2261,6 +2277,14 @@ def start_bridge(port: int, host: str = "127.0.0.1"):
     schedule_service.start_scheduler(_bus.emit)  # 工作流定时执行（应用内 daemon 线程）
     backup_service.start_backup_scheduler(_bus)   # Gitee 备份定时执行（应用内 daemon 线程）
     _token_mod.get_token()     # 确保 token 已生成（同源 /api/token 供前端读取）
+    # 局域网共享已开启但还没有口令 → 立即生成一个（否则局域网设备全被挡在登录页外，
+    # 且用户不知道去哪找口令；设置页会展示它）
+    try:
+        from . import settings_service as _ss_boot
+        if _ss_boot.get_all().get("network_share") and not _token_mod.get_lan_code():
+            _token_mod.set_lan_code("")
+    except Exception:
+        pass
     dist = _bridge_dist()
     srv = make_server(dist, port, _bus, _token_mod.get_token, _token_mod.validate,
                       host=host, lan_code_check=_token_mod.validate_lan_code)
@@ -2309,7 +2333,8 @@ def _restart_http_server(host: str) -> bool:
         try:
             fb = make_server(
                 _bridge_dist(), _ACTIVE_PORT, _bus,
-                _token_mod.get_token, _token_mod.validate, host=old_host)
+                _token_mod.get_token, _token_mod.validate, host=old_host,
+                lan_code_check=_token_mod.validate_lan_code)
             serve_in_thread(fb)
             if wait_ready(_ACTIVE_PORT, 5.0):
                 _http_srv = fb
@@ -2324,7 +2349,8 @@ def _restart_http_server(host: str) -> bool:
         try:
             fb = make_server(
                 _bridge_dist(), _ACTIVE_PORT, _bus,
-                _token_mod.get_token, _token_mod.validate, host=old_host)
+                _token_mod.get_token, _token_mod.validate, host=old_host,
+                lan_code_check=_token_mod.validate_lan_code)
             serve_in_thread(fb)
             if wait_ready(_ACTIVE_PORT, 5.0):
                 _http_srv = fb
