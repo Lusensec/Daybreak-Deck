@@ -802,6 +802,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
   // 备份管理：激活时加载配置，并订阅备份完成事件刷新状态
   useEffect(() => {
     if (tab !== "backup") return;
+    // 重新进入页签恢复干净的初始态：清掉上一段会话的残留（测试连接结果 / 文件列表报错 /
+    // 文件勾选 / 持久化的 last_error）；本次会话新失败的错误仍会随 backup.done 合并重新出现
+    setBackupTestResult(null);
+    setBackupListError("");
+    setBackupFileList([]);
+    setRestoreSelected([]);
     const un = subscribeEvent("backup.done", () => {
       void sendCommand("backup.get", {})
         .then((r) => mergeBackupConfig(r))
@@ -812,7 +818,12 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
       void backupListFiles();
     });
     void sendCommand("backup.get", {})
-      .then((r) => mergeBackupConfig(r))
+      .then((r) => {
+        mergeBackupConfig(r);
+        // 打开页签时清掉上次会话持久化的错误文案（「上次备份」时间/状态行保留），
+        // 本次会话新失败会由 backup.done 重新合并展示
+        setBackupConfig((prev) => ({ ...prev, last_error: "" }));
+      })
       .catch(() => { /* 读取失败保留默认值 */ });
     return () => { un(); unRestore(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps

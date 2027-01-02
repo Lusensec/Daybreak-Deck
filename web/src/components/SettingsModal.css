@@ -183,12 +183,29 @@
 .wf-pluginlib.is-embedded .wf-pluginlib__head { cursor: default; }
 .wf-pluginlib.is-embedded .wf-pluginlib__head:active { cursor: default; }
 /* 工具管理 / 更新检查（tools/update）在 --fill 下撑满全屏，消除下方固定留白 */
-.settings-content--fill > .settings-tools,
-.settings-content--fill > .settings-update {
+/* 工具管理：内部 mgmt-table 自己滚动，外层保持不滚 */
+.settings-content--fill > .settings-tools {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
 }
+/* 备份管理 / 更新检查（update 布局）：铺满剩余高度并支持整体垂直滚动，
+   否则「还原备份」等下方区域被裁切无法触达（v3.2.9 备份页滚动修复） */
+.settings-content--fill > .settings-update {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.settings-content--fill > .settings-update::-webkit-scrollbar { width: 10px; }
+.settings-content--fill > .settings-update::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: var(--radius-sm);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.settings-content--fill > .settings-update::-webkit-scrollbar-thumb:hover { background: var(--color-text-secondary); background-clip: content-box; }
+.settings-content--fill > .settings-update::-webkit-scrollbar-track { background: transparent; }
 .settings-content--fill > .settings-tools .mgmt-table {
   flex: 1 1 auto;
   min-height: 0;

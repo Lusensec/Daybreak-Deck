@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useToast } from "../../components/toast";
 import { confirmOpen } from "../../components/ConfirmDialog";
+import { promptOpen } from "../../components/PromptDialog";
 import { PromptOptimizeDialog, type PromptOptimizeKind } from "../../components/PromptOptimizeDialog";
 import { useDraggable } from "../../hooks/useDraggable";
 import { useAnchoredPicker } from "../../hooks/useAnchoredPicker";
@@ -284,7 +285,7 @@ function useSplitWidth(opts: {
 }
 
 /** 知识库内容浏览：左目录树 + 右编辑器（点开文本文件可查看并修改保存）。
- *  左侧文件列表支持右键菜单：空白处→库级操作（刷新/重命名/上传），文件行→文件级操作（复制内容/路径）。 */
+ *  左侧文件列表支持右键菜单：空白处→库级操作（刷新/重命名/新建文件/上传），文件行→文件级操作（复制内容/路径）。 */
 export function KnowledgeFileViewer({
   baseId, onRefresh, onRename, onImportFile, onImportFolder, canImport = false, embedded = false,
 }: {
@@ -320,15 +321,36 @@ export function KnowledgeFileViewer({
   const [ctx, setCtx] = useState<{ x: number; y: number; file: KbFileItem | null } | null>(null);
   const toast = useToast();
 
-  /** 库级右键项：刷新 / 重命名 / 上传文件 / 上传文件夹（按回调与 canImport 过滤） */
+  /** 库级右键项：刷新 / 重命名 / 新建文件 / 上传（按回调与 canImport 过滤；
+   *  新建文件可带子目录（如 notes/想法.md，子目录自动创建、放文件后目录才可见），等价「新建文件夹」 */
   const baseCtxItems = useMemo<CtxItem[]>(() => {
     const items: CtxItem[] = [];
     if (onRefresh) items.push({ label: "刷新", icon: "refresh", run: () => { onRefresh(); } });
     if (onRename) items.push({ label: "重命名知识库", icon: "pencil", run: () => { onRename(); } });
-    if (canImport && onImportFile) items.push({ label: "上传文件", icon: "plus", run: () => { onImportFile(); } });
-    if (canImport && onImportFolder) items.push({ label: "上传文件夹", icon: "folder", run: () => { onImportFolder(); } });
+    if (canImport && onRefresh) items.push({
+      label: "新建文件", icon: "plus",
+      run: async () => {
+        const raw = await promptOpen("新建文件（可带子目录，如 notes/想法.md；无扩展名默认 .md）", "新文件.md");
+        if (raw === null) return;
+        let rel = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!rel) { toast.err("文件名不能为空"); return; }
+        if (!/\.[a-z0-9]+$/i.test(rel.split("/").pop() ?? "")) rel = `${rel}.md`;
+        try {
+          await sendCommand("knowledge.create_file", { id: baseId, path: rel, content: "" });
+          toast.ok(`已新建「${rel}」`);
+          onRefresh();
+        } catch (e) {
+          toast.err(`新建失败：${errText(e)}`);
+        }
+      },
+    });
+    if (canImport) {
+      items.push({ label: "", sep: true });
+      if (onImportFile) items.push({ label: "上传文件", icon: "plus", run: () => { onImportFile(); } });
+      if (onImportFolder) items.push({ label: "上传文件夹", icon: "folder", run: () => { onImportFolder(); } });
+    }
     return items;
-  }, [onRefresh, onRename, onImportFile, onImportFolder, canImport]);
+  }, [onRefresh, onRename, onImportFile, onImportFolder, canImport, baseId, toast]);
 
   /** 文件级右键项：复制文件内容（按需读取）/ 复制文件路径 / 保存修改（仅未保存时） */
   function fileCtxItems(f: KbFileItem): CtxItem[] {

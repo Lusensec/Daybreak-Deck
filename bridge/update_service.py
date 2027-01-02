@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.102"
+APP_VERSION = "3.2.103"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,13 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.103":
+"""
+知识库新建文件 + 备份页签状态重置 + 备份/更新面板滚动修复：
+1、知识库支持新建文本文件：新增 knowledge.create_file RPC（复用 agent_write_file 校验，仅本地库、防越界，子目录自动创建）；文件浏览左树右键菜单新增「新建文件」（支持带子目录路径如 notes/想法.md，无扩展名默认 .md），创建后自动刷新
+2、设置页备份页签进入时重置上一会话残留状态（测试连接结果 / 文件列表报错 / 文件勾选 / 持久化的 last_error）；本次会话新失败仍随 backup.done 事件重新合并展示
+3、备份管理 / 更新检查设置面板布局修复：铺满剩余高度并支持整体垂直滚动（还原备份等下方区域不再被裁切，含自定义滚动条样式）；工具管理保持内部表格滚动
+""",
     "v3.2.102":
 """
 Agent 四阶段状态机 + 工作流并行扇出 + 运行暂停/恢复 + OpenTelemetry 全链路追踪：

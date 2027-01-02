@@ -1227,9 +1227,15 @@ def _register_builtin_commands() -> None:
             str(p.get("id", "")), str(p.get("path", "")))
 
     async def _knowledge_save_file(p, _ws) -> dict:
-        """把编辑后的内容写回知识库内文本文件（仅本地库，防越界）"""
+        """把编辑后的文件内容写回知识库内已有文本文件（仅本地库，防越界）"""
         return await asyncio.to_thread(
             _knowledge_call, knowledge_service.save_base_file,
+            str(p.get("id", "")), str(p.get("path", "")), str(p.get("content", "")))
+
+    async def _knowledge_create_file(p, _ws) -> dict:
+        """新建知识库内文本文件（仅本地库；子目录自动创建；复用 agent_write_file 的校验）"""
+        return await asyncio.to_thread(
+            _knowledge_call, knowledge_service.agent_write_file,
             str(p.get("id", "")), str(p.get("path", "")), str(p.get("content", "")))
 
     # ---- 知识库分组（config/knowledge_groups.json）----
@@ -1288,6 +1294,7 @@ def _register_builtin_commands() -> None:
     _bus.register("knowledge.files", _knowledge_files)
     _bus.register("knowledge.read_file", _knowledge_read_file)
     _bus.register("knowledge.save_file", _knowledge_save_file)
+    _bus.register("knowledge.create_file", _knowledge_create_file)
     _bus.register("knowledge.group.list", _knowledge_group_list)
     _bus.register("knowledge.group.create", _knowledge_group_create)
     _bus.register("knowledge.group.rename", _knowledge_group_rename)
