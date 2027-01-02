@@ -609,7 +609,14 @@ export function SettingsModal({ open, onClose }: { open: boolean; onClose: () =>
     setBackupTesting(true);
     setBackupTestResult(null);
     try {
-      const r = await sendCommand("backup.test", { url: backupConfig.gitee_url, token: backupConfig.token }) as { ok?: boolean; message?: string };
+      // 去首尾空白再发：从密码管理器复制的令牌常带末尾换行，Gitee 会当成「令牌不存在」回 401
+      const url = backupConfig.gitee_url.trim();
+      const token = backupConfig.token.trim();
+      if (!url || !token) {
+        setBackupTestResult({ ok: false, message: "请先填写 Gitee 仓库 URL 与访问令牌" });
+        return;
+      }
+      const r = await sendCommand("backup.test", { url, token }) as { ok?: boolean; message?: string };
       setBackupTestResult({ ok: !!r.ok, message: r.message ?? (r.ok ? "连接成功" : "测试连接失败") });
     } catch (e) {
       setBackupTestResult({ ok: false, message: e instanceof Error ? e.message : String(e) });

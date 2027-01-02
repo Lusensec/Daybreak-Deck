@@ -1195,6 +1195,26 @@ def test_agent_browser_set_clipboard_branch(iso_root, monkeypatch):
     assert out["ok"] is True and out["pasted"] is True
 
 
+def test_agent_browser_close_branch(iso_root, monkeypatch):
+    """browser_close：释放当前 Agent 会话（回收内存），回传「登录态保留」说明。"""
+    captured: dict = {}
+
+    def _fake_release(tab_id):
+        captured["tab_id"] = tab_id
+        return {"ok": True}
+
+    monkeypatch.setattr(agent_service.browser_automation, "release_session", _fake_release)
+    ctx = {"agent_id": "agent-1"}
+    out = agent_service._run_browser_tool(
+        "browser_close", {}, 30000, None, "浏览器::Agent-agent1", ctx)
+    assert captured["tab_id"] == "浏览器::Agent-agent1"
+    assert out["ok"] is True and out["tab_id"] == "浏览器::Agent-agent1"
+    assert "登录态" in out["note"]
+    # 已收录进浏览器白名单，且是无参工具
+    spec = agent_service._BROWSER_TOOLS["browser_close"]
+    assert spec["required"] == [] and spec["properties"] == {}
+
+
 def test_screenshot_image_part_compresses_or_none(iso_root, monkeypatch):
     """_screenshot_image_part：真实 PNG → 压缩 JPEG data-url；文件缺失 → None。"""
     from PIL import Image

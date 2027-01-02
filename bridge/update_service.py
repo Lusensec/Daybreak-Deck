@@ -14,7 +14,7 @@ import urllib.parse
 import urllib.request
 
 #: 应用当前版本（检查更新时与 Release latest 对比）
-APP_VERSION = "3.2.99"
+APP_VERSION = "3.2.100"
 
 #: 默认更新源（GitHub）；用户可在「工作台设置 → 更新设置」切换为 Gitee
 DEFAULT_SOURCE = "github"
@@ -290,6 +290,14 @@ def start_install(path: str) -> None:
 
 
 _VERSIONS = {
+    "v3.2.100":
+"""
+局域网访问安全 + browser_close 浏览器工具 + Gitee 备份连接诊断：
+1、局域网访问安全：config/bridge_secrets.json 新增 lan_access_code（可自动生成 16 位十六进制口令、重新生成）；非回环来源不得直接调用 /api/token，必须先经 /api/lan/login 用口令换 token；口令错误按来源 IP 节流（300s 内最多 8 次，防爆破），常量时间比较
+2、CORS 收敛：不再无条件 Access-Control-Allow-Origin:*，仅放行桥接自身源与 Vite 开发源（localhost/127.0.0.1/::1:5173），并带 Vary: Origin，防止任意网页跨源调用本机桥接
+3、Agent 浏览器新增 browser_close 工具：关闭当前页面并释放 WebView2 宿主回收内存，不清除 profile 登录态（Cookie）；前端浏览器标签在 tool_end 后同步收起，browser_close 的 tool_start 不再把浏览器面板拉到前台；补 browser_close 白名单与无参工具单测
+4、Gitee 备份连接测试：前后端对仓库 URL 与 token 去首尾空白（修复密码管理器复制带换行导致的 401）；401/403/404 错误信息区分令牌无效、令牌无权、仓库不存在/无权限，并透传 Gitee 原始 message
+""",
     "v3.2.99":
 """
 Windows 窗口铺满屏幕（默认开启）：

@@ -185,7 +185,15 @@ def _gitee_put_content(owner: str, repo: str, path: str,
 # ============================ 连接测试 ============================
 
 def test_connection(url: str, token: str) -> dict:
-    """→ {"ok": bool, "message": str}"""
+    """→ {"ok": bool, "message": str}
+
+    注意：url/token 必须先去首尾空白——用户常从密码管理器/网页复制，末尾会带换行或空格，
+    Gitee 会把带空白的 token 当成「不存在」直接回 401（与 save_config 的 strip 保持一致）。
+    """
+    url = str(url or "").strip()
+    token = str(token or "").strip()
+    if not url or not token:
+        return {"ok": False, "message": "请先填写 Gitee 仓库 URL 与访问令牌"}
     parsed = parse_repo_url(url)
     if not parsed["ok"]:
         return {"ok": False, "message": "仓库 URL 格式错误"}
@@ -193,12 +201,15 @@ def test_connection(url: str, token: str) -> dict:
                               token, parsed["owner"], parsed["repo"])
     if status == 0:
         return {"ok": False, "message": "网络不可达，请检查网络连接"}
-    if status in (401, 403):
-        return {"ok": False, "message": "访问令牌无效"}
+    detail = str(resp.get("message") or "") if isinstance(resp, dict) else ""
+    if status == 401:
+        return {"ok": False, "message": f"访问令牌无效（Gitee：{detail}）".strip()}
+    if status == 403:
+        return {"ok": False, "message": f"令牌无权访问该仓库（Gitee：{detail}）".strip()}
     if status == 404:
-        return {"ok": False, "message": "仓库不存在或无权访问"}
+        return {"ok": False, "message": "仓库不存在或无权访问（私有仓库需令牌具备 projects 权限）"}
     if status != 200:
-        msg = str(resp.get("message") or "")
+        msg = detail
         return {"ok": False, "message": f"连接失败（HTTP {status}）{msg}".strip()}
     return {"ok": True, "message": "连接成功"}
 

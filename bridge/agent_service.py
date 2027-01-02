@@ -164,6 +164,13 @@ _BROWSER_TOOLS = {
         },
         "required": ["url"],
     },
+    "browser_close": {
+        "description": "关闭当前页面并释放浏览器宿主（回收内存）。不清除登录态："
+                       "再次 browser_open 会复用同一 profile 的 Cookie，但页面是全新的、"
+                       "需重新导航。仅在浏览器任务确实结束后调用，操作中途勿调",
+        "properties": {},
+        "required": [],
+    },
     "browser_wait": {
         "description": "等待页面元素出现并可见；成功时附带页面状态（url/title/readyState），"
                        "据此判断是否可执行下一步操作，无需重复 wait。到 timeout 仍不满足"
@@ -2072,6 +2079,13 @@ def _run_browser_tool(browser_name: str, args: dict, remaining: float,
         info = info if isinstance(info, dict) else {}
         return {"url": str(info.get("url") or url),
                 "title": str(info.get("title") or "")}
+    if browser_name == "browser_close":
+        # 释放宿主即回收 WebView2 内存；profile 目录不动，登录态（Cookie）保留。
+        # release_session 内部走 close()，对不存在的会话是幂等 no-op。
+        browser_automation.release_session(tab_id)
+        return {"ok": True, "tab_id": tab_id,
+                "note": "页面与宿主已释放（内存回收），登录态保留在 profile 中；"
+                        "再次 browser_open 会复用 Cookie，但页面是全新的，需重新导航"}
     if browser_name == "browser_wait":
         selector = _require_str(args, "selector")
         visible = args.get("visible")

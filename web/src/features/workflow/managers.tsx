@@ -1624,6 +1624,7 @@ export const AGENT_BUILTIN_TOOLS: { name: string; label: string; desc: string }[
 
 export const AGENT_BROWSER_TOOLS: { name: string; label: string }[] = [
   { name: "browser_open", label: "打开网页" },
+  { name: "browser_close", label: "关闭网页" },
   { name: "browser_wait", label: "等待元素" },
   { name: "browser_click", label: "点击元素" },
   { name: "browser_input", label: "输入文本" },

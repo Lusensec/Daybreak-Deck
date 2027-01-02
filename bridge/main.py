@@ -2262,7 +2262,8 @@ def start_bridge(port: int, host: str = "127.0.0.1"):
     backup_service.start_backup_scheduler(_bus)   # Gitee 备份定时执行（应用内 daemon 线程）
     _token_mod.get_token()     # 确保 token 已生成（同源 /api/token 供前端读取）
     dist = _bridge_dist()
-    srv = make_server(dist, port, _bus, _token_mod.get_token, _token_mod.validate, host=host)
+    srv = make_server(dist, port, _bus, _token_mod.get_token, _token_mod.validate,
+                      host=host, lan_code_check=_token_mod.validate_lan_code)
     serve_in_thread(srv)
     _http_srv = srv
     if wait_ready(port, 5.0):
@@ -2292,7 +2293,8 @@ def _restart_http_server(host: str) -> bool:
                 pass
         new_srv = make_server(
             _bridge_dist(), _ACTIVE_PORT, _bus,
-            _token_mod.get_token, _token_mod.validate, host=host)
+            _token_mod.get_token, _token_mod.validate, host=host,
+            lan_code_check=_token_mod.validate_lan_code)
         serve_in_thread(new_srv)
         if wait_ready(_ACTIVE_PORT, 5.0):
             _http_srv = new_srv

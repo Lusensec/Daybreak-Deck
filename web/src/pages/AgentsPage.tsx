@@ -744,6 +744,7 @@ const CANVAS_CONTEXT_TOOLS = [
 
 const BROWSER_TOOLS = [
   { name: "browser_open", label: "打开网页", desc: "browser_open" },
+  { name: "browser_close", label: "关闭网页", desc: "browser_close 关闭当前页面并释放宿主（回收内存）；不清除登录态，再次打开需重新导航" },
   { name: "browser_wait", label: "等待元素", desc: "browser_wait" },
   { name: "browser_click", label: "点击元素", desc: "browser_click（手动模式需确认）" },
   { name: "browser_input", label: "输入文本", desc: "browser_input（手动模式需确认）" },
@@ -766,6 +767,14 @@ const COMPUTER_TOOLS = [
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/** 该 Agent 专属浏览器标签的 id（与后端 agent_chat_service.agent_browser_tab 同规则）：
+ *  浏览器::Agent-<aid 前 8 位>[·<profile>]，按 Agent 隔离；未绑 profile 用默认目录。 */
+function agentBrowserTabId(agentId: string, profileId?: string): string {
+  const base = `浏览器::Agent-${agentId.slice(0, 8)}`;
+  const p = profileId && profileId !== "shared" ? profileId : "";
+  return p ? `${base}·${p}` : base;
 }
 
 function formatTime(value: string): string {
@@ -3709,7 +3718,8 @@ export function AgentDetailPage() {
       const name = String(p.name ?? "");
       const base = name.includes(":") ? name.split(":").pop()! : name;
       if (base.startsWith("browser_")) {
-        if (ev === "tool_start") {
+        // browser_close 是收尾动作，不该反过来把浏览器面板拉到前台
+        if (ev === "tool_start" && base !== "browser_close") {
           setIdeTabs((cur) => ({ ...cur, browserOpen: true, active: "browser" }));
         }
         return;
@@ -4365,11 +4375,9 @@ export function AgentDetailPage() {
             const st = useBrowserStore.getState();
             const url = normalizeUrl(args.url);
             // 与该 Agent 的 native 会话键保持一致（浏览器::Agent-<aid 前 8 位>[·profile]），按 Agent 隔离
-            const agentTabName = `Agent-${id.slice(0, 8)}`;
             const agentProfile = doc?.browser_profile_id && doc.browser_profile_id !== "shared" ? doc.browser_profile_id : "";
-            const agentTabId = agentProfile ? `浏览器::${agentTabName}·${agentProfile}` : `浏览器::${agentTabName}`;
-            st.ensureTab("浏览器", agentTabName, url, agentProfile || undefined);
-            st.syncTabUrl(agentTabId, url);
+            st.ensureTab("浏览器", `Agent-${id.slice(0, 8)}`, url, agentProfile || undefined);
+            st.syncTabUrl(agentBrowserTabId(id, agentProfile), url);
           }
         } else if (event === "tool_end") {
           const toolName = String(p.name ?? "");
@@ -4384,6 +4392,13 @@ export function AgentDetailPage() {
             if (target.tool.resultPreview || target.tool.error) {
               timelineExpandedRef.current[target.key] = true;
             }
+          }
+          // Agent 主动关闭页面：宿主已由 browser_close 释放，这里同步收起工作区里
+          // 那个已失效的 Agent 浏览器标签（只清前端标签，不再发 browser.close）
+          const closeBase = toolName.includes(":") ? toolName.split(":").pop()! : toolName;
+          if (closeBase === "browser_close" && !p.error && !p.denied) {
+            const agentProfile = doc?.browser_profile_id && doc.browser_profile_id !== "shared" ? doc.browser_profile_id : "";
+            useBrowserStore.getState().closeTab(agentBrowserTabId(id, agentProfile));
           }
         } else if (event === "model_retry") {
           // 模型调用瞬态错误自动重试：把转圈提示换成「正在重试」，让用户知情而非干等

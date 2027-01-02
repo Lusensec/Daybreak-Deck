@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import ipaddress
 import json
 import logging
 import queue
@@ -57,6 +58,16 @@ E_INTERNAL = "INTERNAL"
 E_NOT_FOUND = "NOT_FOUND"
 E_BUSY = "BRIDGE_BUSY"
 E_TIMEOUT = "COMMAND_TIMEOUT"
+# 局域网访问：非回环来源不得直接取 token，必须先经 /api/lan/login 换口令
+E_LAN_LOGIN_REQUIRED = "LAN_LOGIN_REQUIRED"
+E_LAN_CODE_INVALID = "LAN_CODE_INVALID"
+E_LAN_THROTTLED = "LAN_THROTTLED"
+
+# 局域网口令错误重试节流：同一来源连续失败达阈值后冷却，防口令爆破
+_LAN_MAX_FAILS = 8
+_LAN_FAIL_WINDOW_S = 300.0
+_LAN_FAILS: Dict[str, list] = {}
+_LAN_LOCK = threading.Lock()
 
 # 浮动子窗口「拖动 bootstrap」内联脚本：float_service 创建的独立窗口加载的 SPA 在
 # React 启动完成前（JS 冷启动 / 懒加载 chunk / 桥接 SSE 握手期）标题栏没有任何拖动
@@ -327,6 +338,8 @@ class _Handler(BaseHTTPRequestHandler):
     dist: Optional[Path] = None
     token_getter: Callable[[], str] = staticmethod(lambda: "")
     token_check: Callable[[str], bool] = staticmethod(lambda _t: False)
+    # 局域网访问口令校验（未注入 → 非回环来源一律无法登录）
+    lan_code_check: Callable[[str], bool] = staticmethod(lambda _c: False)
 
     # ---- 日志：静音（避免每个请求一行 stderr 污染 daybreak.log）----
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
@@ -342,11 +355,44 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _cors_origin(self) -> str:
+        """跨源放行的 Origin：只认「桥接自身源」与 dev 的 vite 5173。
+        此前无条件下发 Access-Control-Allow-Origin: *，配合免鉴权的 /api/token，
+        等于任意网页都能从用户浏览器打本机桥接；收敛后非白名单源读不到响应。
+        注：同源请求（含局域网页面访问本机 LAN IP）本就不需要 CORS 头，此处兜底
+        把自身 Host 也列进来，避免个别客户端对同源 POST 也校验 ACAO。"""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return ""
+        port = getattr(self.server, "server_port", 0) or 0
+        host = self.headers.get("Host") or ""
+        allowed = {
+            f"http://127.0.0.1:{port}", f"http://localhost:{port}",
+            "http://localhost:5173", "http://127.0.0.1:5173", "http://[::1]:5173",
+        }
+        if host:
+            allowed.add(f"http://{host}")
+        return origin if origin in allowed else ""
+
     def _cors(self) -> None:
-        # dev（vite 5173 → 48765）跨源需要；仅监听 127.0.0.1，无外部可达面
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin = self._cors_origin()
+        if not origin:
+            return  # 同源请求无需 CORS 头（桌面壳/同源 fetch 不发 Origin）
+        self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Bridge-Token")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Vary", "Origin")
+
+    def _is_loopback_peer(self) -> bool:
+        """请求是否来自回环地址（桌面壳 / 本机浏览器 / dev vite）。
+        非回环 = 局域网设备：token 不直接下发，须先经 /api/lan/login 换口令。"""
+        try:
+            ip = ipaddress.ip_address(str((self.client_address or ("",))[0] or ""))
+        except ValueError:
+            return False
+        if ip.version == 6 and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback
 
     def _authed(self) -> bool:
         tok = self.headers.get("X-Bridge-Token") or self._query_token() or ""
@@ -374,6 +420,9 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/agent/upload":
             self._serve_agent_upload()
+            return
+        if path == "/api/lan/login":
+            self._serve_lan_login()
             return
         if path != "/api/rpc":
             self._send_json({"ok": False, "code": E_NOT_FOUND}, status=404)
@@ -412,6 +461,56 @@ class _Handler(BaseHTTPRequestHandler):
                              "payload": {"code": E_INTERNAL,
                                          # 异常 str 可能为空（如 TimeoutError()），兜底类名
                                          "message": str(e) or e.__class__.__name__}})
+
+    # ---- 局域网访问口令登录 ----
+    def _serve_lan_login(self) -> None:
+        """POST /api/lan/login {"code": "..."} → {"token": "..."}。
+
+        局域网设备（非回环来源）换取 token 的唯一入口：/api/token 对非回环来源不再
+        下发 token，必须先在这里用口令换。口令错 → 401（不回显原因）；
+        同一来源连续失败 _LAN_MAX_FAILS 次后冷却 _LAN_FAIL_WINDOW_S 秒（429）。
+        """
+        peer = str((self.client_address or ("",))[0] or "")
+        now = time.time()
+        with _LAN_LOCK:
+            rec = _LAN_FAILS.get(peer)
+            if rec and rec[1] > now and rec[0] >= _LAN_MAX_FAILS:
+                self._send_json({"ok": False, "code": E_LAN_THROTTLED}, status=429)
+                return
+            if rec and rec[1] <= now:
+                _LAN_FAILS.pop(peer, None)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 4096:
+            self._send_json({"ok": False, "code": E_INTERNAL,
+                             "message": "empty or oversized body"}, status=413)
+            return
+        raw = self.rfile.read(length)
+        try:
+            msg = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self._send_json({"ok": False, "code": E_INTERNAL, "message": "bad json"},
+                            status=400)
+            return
+        code = str((msg or {}).get("code") or "").strip()
+        try:
+            ok = bool(self.lan_code_check(code))
+        except Exception:
+            ok = False
+        if not ok:
+            with _LAN_LOCK:
+                rec = _LAN_FAILS.get(peer)
+                if rec and rec[1] > now:
+                    rec[0] += 1
+                else:
+                    _LAN_FAILS[peer] = [1, now + _LAN_FAIL_WINDOW_S]
+            self._send_json({"ok": False, "code": E_LAN_CODE_INVALID}, status=401)
+            return
+        with _LAN_LOCK:
+            _LAN_FAILS.pop(peer, None)
+        self._send_json({"token": self.token_getter()})
 
     # ---- 画布 Agent 附件上传 ----
     def _serve_agent_upload(self) -> None:
@@ -548,10 +647,17 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/mcp":
             from . import mcp_service
 
+            if not self._authed():
+                self._send_json({"ok": False, "code": E_TOKEN_INVALID}, status=401)
+                return
             self._send_json({"ok": True, **mcp_service.server_info()})
             return
         if path == "/api/token":
-            self._send_json({"token": self.token_getter()})
+            if self._is_loopback_peer():
+                self._send_json({"token": self.token_getter()})
+            else:
+                # 局域网设备不得直接取 token：先经 /api/lan/login 用口令换
+                self._send_json({"ok": False, "code": E_LAN_LOGIN_REQUIRED}, status=401)
             return
         if path == "/proxy.pac":
             self._serve_pac()
@@ -821,11 +927,13 @@ class _Handler(BaseHTTPRequestHandler):
 def make_server(dist: Optional[Path], port: int, bus: BridgeBus,
                 token_getter: Callable[[], str],
                 token_check: Callable[[str], bool],
-                host: str = "127.0.0.1") -> ThreadingHTTPServer:
+                host: str = "127.0.0.1",
+                lan_code_check: Optional[Callable[[str], bool]] = None) -> ThreadingHTTPServer:
     """构建并返回（未启动的）HTTP 服务；调用方负责 serve_forever 线程。
 
     host：绑定地址。默认 "127.0.0.1"（仅本机，安全）；置 "0.0.0.0" 时监听全部网卡，
     供局域网设备以浏览器访问同一套前端与后端（narrow network share）。
+    lan_code_check：局域网访问口令校验；缺省（None）时非回环来源一律无法登录。
     """
 
     class Handler(_Handler):
@@ -835,6 +943,7 @@ def make_server(dist: Optional[Path], port: int, bus: BridgeBus,
     Handler.dist = dist
     Handler.token_getter = staticmethod(token_getter)
     Handler.token_check = staticmethod(token_check)
+    Handler.lan_code_check = staticmethod(lan_code_check or (lambda _c: False))
     srv = ThreadingHTTPServer((host, port), Handler)
     srv.daemon_threads = True
     return srv

@@ -297,6 +297,16 @@ export const useLiveRun = create<LiveRunState>((set, get) => ({
               run.expanded[target.key] = true;
             }
           }
+          // Agent 主动关闭页面：宿主已由 browser_close 释放，同步收起工作区浏览器标签
+          const endBase = String(p.name ?? "").includes(":")
+            ? String(p.name).split(":").pop()!
+            : String(p.name ?? "");
+          if (endBase === "browser_close" && !p.error && !p.denied) {
+            const st = useBrowserStore.getState();
+            const prefix = `浏览器::Agent-${run.agent_id.slice(0, 8)}`;
+            const ids = st.tabs.filter((t) => t.id.startsWith(prefix)).map((t) => t.id);
+            if (ids.length) st.closeMany(ids);
+          }
         }
         break;
       }
